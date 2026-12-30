@@ -87,7 +87,7 @@ pub enum FromEngine {
 }
 
 @derive(Eq, std.Show, std.Json)
-pub struct Status { pub process: u32, pub windows: u64, pub threads: Vec<ThreadStatus> }
+pub struct Status { pub process: u32, pub windows: u64, pub threads: Vec<ThreadStatus>, pub terminals: u64 = 0 }
 
 @derive(Eq, std.Show, std.Json)
 pub struct ThreadStatus {

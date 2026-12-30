@@ -35,6 +35,8 @@ pub enum Command {
     Project(ProjectCommand)
     /// Add, list and update other computers. Every command can run there with --on
     Computer(ComputerCommand)
+    /// See if there's a newer Gush, put it in place, or go back
+    Update(UpdateAsk)
     /// How to use gush, for people and for agents
     Guide(Guide)
     /// Start, stop or look at the engine that keeps agents running
@@ -231,6 +233,12 @@ pub struct ComputerAdd {
 
 @derive(cli.Command)
 pub struct ComputerNamed { @cli.Command(positional: true, value_name: "COMPUTER", help: "see: gush computer ls") computer: str }
+
+@derive(cli.Command)
+pub struct UpdateAsk {
+    @cli.Command(positional: true, value_name: "WHAT", help: "now puts the newest in place, back returns to the one before; without it, it only looks") what: Option<str>
+    @cli.Command(help: "print it as JSON") json: bool
+}
 
 @derive(Copy, cli.Command)
 pub struct EngineRestart { @cli.Command(help: "only when no agent is working") when_idle: bool }

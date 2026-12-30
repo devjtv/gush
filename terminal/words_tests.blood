@@ -27,6 +27,17 @@ test "efforts and permissions in the words people use" {
     for a in AGENTS { assert agent_called(agent_word(a))? == a && agent_called(a.title())? == a }
 }
 
+test "an engine with something going on says what" {
+    let one = still_going(gush.engine.Busy { agents: 1 })
+    let both = still_going(gush.engine.Busy { agents: 2, terminals: 1 })
+    assert one.starts_with("1 agent still working, so") && both.starts_with("2 agents still working and 1 terminal open, so")
+}
+
+test "news can't act on the terminal either" {
+    assert news_lines([gush.core.WhatsNew { version: "1.0.0", lines: ["Tidier", "Bad \u{1b}[31mred"] }]).starts_with("- Tidier\n- Bad ")
+    assert !news_lines([gush.core.WhatsNew { version: "1.0.0", lines: ["Bad \u{1b}[31mred"] }]).contains("\u{1b}")
+}
+
 test "nothing an agent says can act on the terminal" {
     assert plain("a\u{1b}[31mb\u{7}\u{9b}2J\tc\r\nd\u{202e}e") == "ab2J\tc\nde"
     assert short("one\n two   three", 9) == "one two…"

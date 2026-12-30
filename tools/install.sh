@@ -2,6 +2,7 @@
 # Installs Gush for you alone, from the folder this file is in. Nothing needs an administrator, and nothing starts by itself.
 #
 #   sh install.sh             install, or put a newer one in place of the old
+#   sh install.sh --only-command    only gush for the terminal, without the window, as on a server
 #   sh install.sh --remove    take it away again. Your threads and settings stay
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); bin="$HOME/.local/bin"; lib="$HOME/.local/lib/gush"
@@ -16,7 +17,8 @@ if [ "${1:-}" = "--remove" ]; then
     if [ "$system" = Darwin ] && [ -d "$apps/Gush.app" ]; then rm -rf "$apps/Gush.app"; fi
     echo "Gush is gone. Your threads and settings are still there."; exit 0
 fi
-[ $# -eq 0 ] || { echo "Use: sh install.sh [--remove]" >&2; exit 1; }
+only=; if [ "${1:-}" = "--only-command" ]; then only=1; shift; fi
+[ $# -eq 0 ] || { echo "Use: sh install.sh [--only-command | --remove]" >&2; exit 1; }
 
 # Nothing is touched before every file is known to be whole.
 cd "$here"
@@ -26,7 +28,9 @@ $sum -c SHA256SUMS >/dev/null 2>&1 || { echo "Some files are damaged or missing.
 [ "$(./gush --version 2>/dev/null | cut -c1-5)" = "gush " ] || { echo "This Gush doesn't run on this computer ($system, $(uname -m)). Nothing was installed." >&2; exit 1; }
 
 mkdir -p "$bin"
-if [ "$system" = Darwin ]; then
+if [ -n "$only" ]; then
+    cp gush "$bin/.gush.new"; mv -f "$bin/.gush.new" "$bin/gush"; echo "Installed gush in $bin."
+elif [ "$system" = Darwin ]; then
     mkdir -p "$apps"; rm -rf "$apps/.Gush.new"; cp -R Gush.app "$apps/.Gush.new"
     rm -rf "$apps/Gush.app"; mv "$apps/.Gush.new" "$apps/Gush.app"
     cp gush "$bin/.gush.new"; mv -f "$bin/.gush.new" "$bin/gush"

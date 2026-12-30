@@ -71,12 +71,21 @@ priv fn run(command: Command) -> u8 needs { Everything, Screens } fails { Wrong 
         .Agents(x) => agents(x)?
         .Project(x) => project(x)?
         .Computer(x) => computer(x)?
+        .Update(x) => update(x)?
         .Guide(x) => if x.install is .Some(a) { install_guide(a)? } else { say_part(guide_page(x.topic ?? "")?); DONE }
         .Engine(x) => engine(x)?
         .Service(x) => service(x)?
         .Start => engine(.Start)?
         .Install(_) | .Account(_) | .Serve | .Connect | .Tools => DONE
     }
+}
+
+/// Why the engine goes on as it is for now.
+fn still_going(b: gush.engine.Busy) -> str {
+    let parts: Vec<str> = []
+    if b.agents > 0 { parts.push("${gush.core.counted(b.agents, "agent")} still working") }
+    if b.terminals > 0 { parts.push("${gush.core.counted(b.terminals, "terminal")} open") }
+    "${std.text.join(parts, " and ")}, so the engine there goes on as it is. When they're done, `gush engine restart` starts the new one"
 }
 
 priv fn engine(c: EngineCommand) -> u8 needs { Everything } fails { Wrong } {
@@ -88,8 +97,8 @@ priv fn engine(c: EngineCommand) -> u8 needs { Everything } fails { Wrong } {
             .Status => gush.engine.print_status(data)?
             .Stop => gush.engine.stop(data)?
             .Restart(x) => {
-                let busy = if x.when_idle { gush.engine.working(data)? } else { 0 }
-                if busy > 0 { fail gush.engine.Trouble { why: "${gush.core.counted(busy, "agent")} still working, so the engine there goes on as it is. When they're done, `gush engine restart` starts the new one" } }
+                let busy = if x.when_idle { gush.engine.working(data)? } else { gush.engine.Busy {} }
+                if busy.agents + busy.terminals > 0 { fail gush.engine.Trouble { why: still_going(busy) } }
                 let _ = gush.engine.stop(data)?; let _ = gush.engine.start_engine(own, data)?
                 say("started")
                 DONE

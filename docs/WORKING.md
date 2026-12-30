@@ -317,3 +317,13 @@ project's own files (`core/project.blood` says which file wins). A new window in
 - `app/prose.blood` draws what agents write. Everything that's drawn is a `Piece`, also a cell of a table or a line of code,
   so all of it can be selected. Only `https` addresses become links. `live_check.py … --chat --reading` clicks through it.
 - `python tools/live_check.py out\gush-window.exe out\names --chat --names` goes through all of it.
+
+## Updating itself
+
+- `core/version.blood` has the one version number, `core/release.blood` what a release says about itself, and `terminal/update.blood` does
+  the work: `gush update`, `gush update now`, `gush update back`. Releases are on this repo's own page, with a checksum for each file.
+- The download is the same package as anyone's, and its own `install.ps1` or `install.sh` puts it in place. A Gush without its
+  installer beside it, such as one you built, never changes itself.
+- The old version restarts the engine itself, and only when no agent works and no terminal is open. Not through a helper program:
+  Windows ends what a helper started together with the helper.
+- `python tools/update_check.py out/gush.exe` goes forwards and back with made-up releases, and tries every download that can go wrong.

@@ -16,10 +16,15 @@ priv fn ask_status(data: str) -> gush.link.Status
     fail Trouble { why: "the engine is running but doesn't answer" }
 }
 
-/// How many agents are in the middle of something. 0 when it isn't running.
-pub fn working(data: str) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Process } fails { Trouble, std.sys.IoError } {
-    if !is_running(data) { return 0 }
-    [t.last for t in ask_status(data)?.threads if t.working].len()
+/// What would be cut off if the engine ended now: agents in the middle of something, and open terminals.
+@derive(Copy)
+pub struct Busy { pub agents: u64 = 0, pub terminals: u64 = 0 }
+
+/// Nothing when it isn't running.
+pub fn working(data: str) -> Busy needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    if !is_running(data) { return Busy {} }
+    let s = ask_status(data)?
+    Busy { agents: [t.last for t in s.threads if t.working].len(), terminals: s.terminals }
 }
 
 pub fn print_status(data: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, std.sys.Process } fails { Trouble, std.sys.IoError } {
@@ -38,20 +43,20 @@ pub fn print_status(data: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.
 }
 
 pub fn stop(data: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, std.sys.Process } fails { Trouble, std.sys.IoError } {
-    if !is_running(data) {
-        print("not running")?
-        return 0
-    }
+    print(if end_engine(data)? { "stopped" } else { "not running" })?
+    0
+}
+
+/// Ends every agent, then the engine. False when it wasn't running.
+pub fn end_engine(data: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    if !is_running(data) { return false }
     let c = gush.link.Client.new(data)?
     defer c.close()
     c.ask(.Shutdown)
     let until = std.sys.Clock.now() + 20_000_000_000
     while std.sys.Clock.now() < until {
         let _ = c.wait(50_000_000)
-        if !is_running(data) {
-            print("stopped")?
-            return 0
-        }
+        if !is_running(data) { return true }
     }
     fail Trouble { why: "the engine is still running" }
 }

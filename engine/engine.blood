@@ -733,5 +733,5 @@ priv fn Hub.status(h: Hub) -> gush.link.Status needs { std.sys.Fs } {
             threads.push(gush.link.ThreadStatus { setup, running: false, working: false, last })
         }
     }
-    gush.link.Status { process: h.contact.process, windows, threads }
+    gush.link.Status { process: h.contact.process, windows, threads, terminals: h.terms.len_linear() }
 }

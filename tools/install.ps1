@@ -4,7 +4,7 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Remove    take it away again. Your threads and settings stay
 param([switch]$Remove, [string]$To = (Join-Path $env:LOCALAPPDATA "Programs\Gush"), [switch]$NoPath)
 $ErrorActionPreference = "Stop"
-$menu = Join-Path ([Environment]::GetFolderPath("Programs")) "Gush.lnk"
+$menu = if ($NoPath) { "" } else { Join-Path ([Environment]::GetFolderPath("Programs")) "Gush.lnk" }
 
 function Get-UserPath { @(([Environment]::GetEnvironmentVariable("Path", "User") -split ";") | Where-Object { $_ }) }
 

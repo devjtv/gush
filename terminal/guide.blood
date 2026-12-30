@@ -133,7 +133,7 @@ pub fn guide_page(topic: str) -> str fails { Wrong } {
 }
 
 /// What follows a command's own help.
-const EXAMPLES: [(str, str); 18] = [
+const EXAMPLES: [(str, str); 19] = [
     ("new", "  gush new \"fix the failing tests\"\n  gush new --bg --agent codex \"review src/ and list what's wrong\"\n  gush new --permission plan --project ferry \"how does the timetable work?\"\n  echo \"a long task\" | gush new --bg -\n\nPrints the answer when it's done. With --bg it prints the thread's name and comes back at once.\nWithout someone at the terminal it stays 100 seconds at most, and the agent goes on after that.\nEnds with 0 done, 1 failed, 2 needs an answer, 3 still working. A wrong name starts nothing."),
     ("ls", "  gush ls\n  gush ls --project ferry\n  gush ls --all --search login\n\nPrints: thread, what it's doing, agent, project, how long ago, title."),
     ("open", "  gush open t3\n\nFor a person at a terminal. Without one, use read, send and wait."),
@@ -149,6 +149,7 @@ const EXAMPLES: [(str, str); 18] = [
     ("account", "  gush account ls\n  gush account add claude --name Work\n  gush account use claude Work\n  gush account use claude first\n  gush account rm claude Work\n\nFor claude and codex. `first` is the account the agent had before Gush. Only a person changes accounts."),
     ("project", "  gush project ls\n  gush project add ~/code/ferry\n  gush project show ferry\n  gush project set ferry --picture ~/code/ferry/logo.png\n  gush project set ferry --picture found --name Ferry\n  gush project rm ferry"),
     ("computer", "  gush computer add hub\n  gush computer ls\n  gush ls --on hub\n  gush computer update hub\n\nHOST is what you'd give ssh. More: gush guide computers"),
+    ("update", "  gush update\n  gush update now\n  gush update back\n  gush update now --on hub\n\nOnly a person puts another one in place. Threads and settings stay as they are."),
     ("service", "  gush service on\n  gush service status\n  gush service off\n\nFor a computer that others should always reach. Your user only, no administrator."),
     ("guide", "  gush guide\n  gush guide handing-over\n  gush guide --install claude"),
     ("engine", "  gush engine status\n  gush engine restart"),

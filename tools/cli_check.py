@@ -210,7 +210,7 @@ def examples():
     run, home, env = place("examples"); host = hosts(os.path.dirname(home), env); far = host("hub")
     run("computer", "add", "hub", "--install"); host.started("hub"); run("project", "add", os.path.join(far, "code", "ferry"), "--on", "hub"); run("new", "--on", "hub", "hello")
     pages = {"guide " + t: run("guide", *t.split())[1] for t in ("", "handing-over", "choosing", "computers", "scripts")}
-    for c in ("new", "ls", "open", "send", "wait", "read", "answer", "stop", "close", "agents", "install", "account", "project", "computer", "service", "guide", "terminal", "engine"):
+    for c in ("new", "ls", "open", "send", "wait", "read", "answer", "stop", "close", "agents", "install", "account", "project", "computer", "service", "guide", "terminal", "engine", "update"):
         r = run(c, "--help"); ok("help for " + c, r[0] == 0 and "Examples:" in r[1], r); pages[c + " --help"] = r[1].split("Examples:")[1]
     r = run("--help"); ok("help", r[0] == 0 and "gush guide" in r[1], r); pages["--help"] = r[1]
     ok("no page is too long for one look", all(p.count("\n") < 60 for p in pages.values()), {k: p.count("\n") for k, p in pages.items()})
@@ -225,7 +225,7 @@ def examples():
             if not m or m.group(2) in done or line.strip().startswith("gush runs"): continue
             done.add(m.group(2))
             words = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', m.group(2))][1:]
-            if words[:1] in (["engine"], ["open"], ["install"], ["terminal"], ["service"]) or (words[:1] == ["account"] and words[1] != "ls") or "--install" in words[:2]: continue
+            if words[:1] in (["engine"], ["open"], ["install"], ["terminal"], ["service"], ["update"]) or (words[:1] == ["account"] and words[1] != "ls") or "--install" in words[:2]: continue
             words = [w.replace("MODEL", "pretend-one").replace("~", os.path.join(ROOT, "examples")) for w in words]
             if words[:2] == ["project", "rm"]: run("project", "add", "--name", "lone", os.path.join(ROOT, "examples", "code", "ferry")); words[2] = "lone"
             # Any thread can be in any state here. What counts is that the words are understood.

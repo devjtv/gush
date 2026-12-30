@@ -76,6 +76,9 @@ if ($Task -eq "pack") {
     $lines = Get-ChildItem $root -Recurse -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash, $_.FullName.Substring($root.Length + 1) }
     [IO.File]::WriteAllLines("$root\SHA256SUMS", $lines)
     Compress-Archive -Path $to -DestinationPath "$to.zip" -Force
+    # What Gush downloads when it updates itself.
+    & "$env:SystemRoot\System32\tar.exe" -C out\pack -czf "$to.tar.gz" gush-windows-x64
+    if ($LASTEXITCODE -ne 0) { Write-Host "tar failed"; exit 1 }
     Write-Host ("packed {0} ({1:N1} MB)" -f "$to.zip", ((Get-Item "$to.zip").Length / 1MB))
 }
 if ($Task -eq "shots") {
