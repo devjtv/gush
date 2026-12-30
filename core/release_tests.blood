@@ -1,7 +1,5 @@
 namespace gush.core
 
-priv const SECRET: [u8; 32] = [7; 32]
-
 priv fn made() -> Release {
     Release {
         version: "0.2.1"
@@ -10,9 +8,7 @@ priv fn made() -> Release {
     }
 }
 
-priv fn key() -> str { std.enc.hex_32(std.crypto.ed25519_public(SECRET)) }
-
-priv fn refused(text: str, key: str) -> str { match (try read_release(text, key)) { .Err(NotOurs { why }) => why.clone(), .Ok(r) => "took ${r.version}" } }
+priv fn refused(text: str) -> str { match (try read_release(text)) { .Err(NoRelease { why }) => why.clone(), .Ok(r) => "took ${r.version}" } }
 
 test "versions count up as numbers" {
     assert is_newer("0.2.10", "0.2.9") && is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.99.99")
@@ -23,31 +19,33 @@ test "versions count up as numbers" {
     assert !next_version(VERSION).is_empty()
 }
 
-test "a signed release comes back as it was" {
-    let r = read_release(sign_release(made(), SECRET), key())?
+test "a release comes back as it was" {
+    let r = read_release(std.json.encode(made()))?
     assert r == made() && r.for_computer("mac", "arm64") is .Some(d) && d.file == "gush-mac-arm64.tar.gz" && r.for_computer("linux", "x64") is .None
     assert r.since("0.2.0").len() == 1 && r.since("0.1.0").len() == 2 && r.since("0.2.1").is_empty()
 }
 
-test "anything that was changed, or signed by someone else, isn't ours" {
-    let good = sign_release(made(), SECRET)
-    assert refused(good.replace("Tidier", "Nastier"), key()) == "The signature isn't Gush's"
-    assert refused(good.replace("0.2.1", "9.2.1"), key()) == "The signature isn't Gush's"
-    let other: [u8; 32] = [8; 32]
-    assert refused(sign_release(made(), other), key()) == "The signature isn't Gush's"
-    assert refused(good, "") == "It isn't signed" && refused(good, "zz".repeat(32)) == "It isn't signed"
-    for odd in ["", "{}", "<html>not found</html>", "{\"release\":\"{}\",\"signature\":\"\"}"] { assert !refused(odd, key()).starts_with("took") }
+test "a page that isn't a release is refused" {
+    for odd in ["", "{}", "[]", "<html>not found</html>", "{\"version\":\"new\"}", "{\"version\":\"0.2.1\",\"downloads\":[{}]}"] { assert !refused(odd).starts_with("took") }
 }
 
-test "a signed release still can't name a file somewhere else" {
+test "a release can't name a file somewhere else" {
     for name in ["../gush.tar.gz", "/etc/passwd", "a/b.tar.gz", "a\\b", "C:x", ".hidden", "", "Gush.tar.gz"] {
         let r = made()
         r.downloads[0].file = name.clone()
-        assert refused(sign_release(r, SECRET), key()) == "The release names a file that can't be right"
+        assert refused(std.json.encode(r)) == "The release names a file that can't be right"
     }
     let big = made()
     big.downloads[0].size = MOST_DOWNLOAD + 1
-    assert !refused(sign_release(big, SECRET), key()).starts_with("took")
+    assert !refused(std.json.encode(big)).starts_with("took")
+}
+
+test "a checksum has to be one" {
+    for sum in ["", "ab", "zz".repeat(32), "ab".repeat(33)] {
+        let r = made()
+        r.downloads[0].sum = sum.clone()
+        assert !refused(std.json.encode(r)).starts_with("took")
+    }
 }
 
 test "the news keeps the last ten versions" {

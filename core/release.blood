@@ -1,4 +1,5 @@
-/// A Gush that can be installed, and how to be sure that it's really Gush's own.
+/// A Gush that can be installed. It comes from Gush's own page on GitHub over a secure connection, and what's downloaded has to
+/// match the checksum that the release gives.
 namespace gush.core
 
 /// One file to download: everything for one kind of computer.
@@ -25,16 +26,8 @@ pub struct Release {
     pub news: Vec<WhatsNew> = []
 }
 
-/// How a release travels: its exact text with the signature over it, in one file, so there's never one without the other.
-@derive(Eq, std.Show, std.Json)
-pub struct SignedRelease { pub release: str, pub signature: str }
-
-/// It's no release of Gush's, or not one that can be used.
-pub struct NotOurs { pub why: str }
-
-/// The other half of the key that signs releases. Whoever has that one can put programs on every computer with Gush, so it's
-/// never in this folder.
-pub const RELEASE_KEY: str = "3f9571f4ac23cf58218acd7e4a4de533e331078fde2de78938033388b52ea754"
+/// It's no release, or not one that can be used.
+pub struct NoRelease { pub why: str }
 
 /// The most a download may weigh.
 pub const MOST_DOWNLOAD: u64 = 200_000_000
@@ -79,19 +72,12 @@ priv fn is_plain_name(text: str) -> bool {
     true
 }
 
-/// Reads what was downloaded. Nothing in it counts before the signature has been checked with `key`.
-pub fn read_release(text: str, key: str) -> Release fails { NotOurs } {
-    let signed = std.json.decode<SignedRelease>(text) catch { std.json.Bad { .. } => fail NotOurs { why: "What came isn't a release" } }
-    if !is_hex_of(key, 32) || !is_hex_of(signed.signature, 64) { fail NotOurs { why: "It isn't signed" } }
-    let public: [u8; 32] = [0; 32]
-    let signature: [u8; 64] = [0; 64]
-    let _ = std.enc.hex_decode(key, mut public) catch { std.Malformed { .. } => fail NotOurs { why: "It isn't signed" } }
-    let _ = std.enc.hex_decode(signed.signature, mut signature) catch { std.Malformed { .. } => fail NotOurs { why: "It isn't signed" } }
-    if std.crypto.ed25519_verify_bytes(public, std.bytes.of_str(signed.release), signature) != .Valid { fail NotOurs { why: "The signature isn't Gush's" } }
-    let r = std.json.decode<Release>(signed.release) catch { std.json.Bad { .. } => fail NotOurs { why: "This Gush can't read the release" } }
-    if version_parts(r.version) is .None { fail NotOurs { why: "The release has no version" } }
+/// Reads what a release says about itself.
+pub fn read_release(text: str) -> Release fails { NoRelease } {
+    let r = std.json.decode<Release>(text) catch { std.json.Bad { .. } => fail NoRelease { why: "What came isn't a release" } }
+    if version_parts(r.version) is .None { fail NoRelease { why: "The release has no version" } }
     for d in r.downloads {
-        if !is_plain_name(d.file) || !is_hex_of(d.sum, 32) || d.size == 0 || d.size > MOST_DOWNLOAD { fail NotOurs { why: "The release names a file that can't be right" } }
+        if !is_plain_name(d.file) || !is_hex_of(d.sum, 32) || d.size == 0 || d.size > MOST_DOWNLOAD { fail NoRelease { why: "The release names a file that can't be right" } }
     }
     r
 }
@@ -110,11 +96,4 @@ pub fn add_news(old: Vec<WhatsNew>, now: WhatsNew) -> Vec<WhatsNew> {
     let out = [now.clone()]
     for n in old { if n.version != now.version && out.len() < MOST_NEWS { out.push(n.clone()) } }
     out
-}
-
-/// The text a release is made of, signed with the secret half.
-pub fn sign_release(r: Release, secret: [u8; 32]) -> str {
-    let release = std.json.encode(r)
-    let signature = std.crypto.ed25519_sign_bytes(secret, std.bytes.of_str(release))
-    std.json.encode(SignedRelease { signature: std.enc.hex_str(signature), release })
 }
