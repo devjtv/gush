@@ -1,0 +1,104 @@
+/// A project's own menu, from a right-click on it: its name, its picture, and putting it away.
+namespace gush
+
+pub struct ProjectMenu {
+    pub project: u64 = 0
+    /// Where the pointer was, once the window has looked.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub placed: bool = false
+    /// What's typed as its new name, while it's being renamed.
+    pub name: Option<str> = .None
+    /// The first click on taking it out asks.
+    pub sure: bool = false
+    pub note: str = ""
+}
+
+priv const MENU_W: f32 = 236.0
+priv const MENU_ROW: f32 = 32.0
+
+/// One line of the menu: what it does, its icon, and its words.
+struct MenuLine { does: Msg, icon: str, says: str, bad: bool = false }
+
+fn State.project_lines(s: State, at: u64) -> Vec<MenuLine> {
+    let p = s.projects[at]
+    let out: Vec<MenuLine> = [MenuLine { does: .NewIn(at), icon: "plus", says: "New thread" }, MenuLine { does: .ProjectDo(.Rename), icon: "pencil", says: "Rename" }]
+    // On another computer only, there's no list here that could keep it.
+    if p.folder.is_empty() { return [out[0].clone()] }
+    if s.chooses || !s.live { out.push(MenuLine { does: .ProjectDo(.Picture), icon: "upload", says: "Choose a picture" }) }
+    if !p.picture.is_empty() { out.push(MenuLine { does: .ProjectDo(.Found), icon: "undo-2", says: "Use the logo in its folder" }) }
+    if p.picture != gush.core.ITS_LETTERS { out.push(MenuLine { does: .ProjectDo(.Letters), icon: "type", says: "Use its letters, ${gush.core.letters(p.name)}" }) }
+    if p.awake && !s.has_open(at) { out.push(MenuLine { does: .ProjectDo(.Sleep), icon: "moon", says: "Put to sleep" }) }
+    // One with threads stays: its chats belong to it.
+    if !s.threads.any({ t => t.project == at }) { out.push(MenuLine { does: .ProjectDo(.TakeOut), icon: "x", says: if s.menu.sure { "Click again to take it out" } else { "Take out of the list" }, bad: s.menu.sure }) }
+    out
+}
+
+pub fn State.project_do(mut s: State, what: ProjectDo) {
+    let at = s.menu.project
+    if at >= s.projects.len() { s.over = .None; return }
+    s.menu.note = ""
+    match what {
+        .Rename => { s.menu.name = .Some(s.projects[at].name.clone()); s.to_field = true; return }
+        .Save => if s.menu.name is .Some(text) && !text.trim().is_empty() { s.projects[at].name = text.trim().clone() }
+        // The answer comes later, and the list may have changed by then.
+        .Picture => if !s.choosing { s.picture_for = s.projects[at].folder.clone(); s.ask_file = .Some(NEW_ONE) }
+        .Letters => s.projects[at].picture = gush.core.ITS_LETTERS.clone()
+        .Found => s.projects[at].picture = ""
+        .Sleep => s.projects[at].awake = false
+        .TakeOut => {
+            if s.threads.any({ t => t.project == at }) { return }
+            if !s.menu.sure { s.menu.sure = true; return }
+            s.drop_project(at)
+        }
+    }
+    s.over = .None
+    s.to_field = true
+}
+
+fn project_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
+    let at = s.menu.project
+    if at >= s.projects.len() || !s.menu.placed { return }
+    let l = s.look
+    let live = s.over == .Project
+    let lines = s.project_lines(at)
+    let note_h: f32 = if s.menu.note.is_empty() { 0.0 } else { 62.0 }
+    let tall = lines.len().to_f32() * (MENU_ROW + 1.0) + 10.0 + note_h
+    let x = std.f32.clamp(s.menu.x, 8.0, std.num.max(8.0, w - MENU_W - 8.0))
+    let y = std.f32.clamp(s.menu.y, 8.0, std.num.max(8.0, h - tall - 8.0))
+    let card = v.style(ui.Style {
+        bg: .Some(l.raised), radius: 12.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 }
+        scale: 0.96 + 0.04 * seen, anchor_x: 0.0, anchor_y: 0.0
+    })
+    v.col("over", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, opacity: seen, blocks_input: live }) }) { mut v =>
+        if live { v.on_click(.CloseOver); v.on_right_click(.CloseOver) }
+        v.key(.Escape, ui.Mods {}, .CloseOver)
+        v.describe_label("Close the menu")
+        v.col("box", ui.Box { w: .Fixed { pt: MENU_W }, gap: 1.0, pad: ui.Insets.all(5.0), style: card }) { mut v =>
+            if live { v.on_click(.Nothing) }
+            if !s.menu.note.is_empty() { v.col("note", ui.Box { h: .Fixed { pt: note_h - 1.0 }, pad: ui.Insets.xy(9.0, 4.0) }) { mut v => paragraph(l, mut v, "t", s.menu.note, MENU_W - 28.0, 12.5, 18.0, TEXT, l.failed) } }
+            for i in 0..lines.len() {
+                let line = lines[i]
+                if i == 1 && s.menu.name is .Some(text) { rename_line(s, mut v, text); continue }
+                let row = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.raised, 0.08)), overlay: true })
+                v.row("m$i", ui.Box { h: .Fixed { pt: MENU_ROW }, align: .Center, gap: 10.0, pad: ui.Insets.xy(9.0, 0.0), style: row }) { mut v =>
+                    if live { v.on_click(line.does.clone()) }
+                    v.describe_label(line.says)
+                    icon(s, mut v, "i", line.icon, .Quiet)
+                    v.text_box("t", fit(mut v, line.says, ui.Font.sized(13.0, TEXT_MEDIUM), MENU_W - 54.0), .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT_MEDIUM), color: .Some(if line.bad { l.failed } else { l.ink }), overlay: true }))
+                }
+            }
+        }
+    }
+}
+
+priv fn rename_line(s: State, mut v: ui.View<Msg>, text: str) {
+    let l = s.look
+    let field = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT_MEDIUM), color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(l.raised), pad: ui.Insets.xy(1.0, 0.0), overlay: true })
+    v.row("rename", ui.Box { h: .Fixed { pt: MENU_ROW }, align: .Center, gap: 10.0, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(l.tint(l.raised, 0.05)), overlay: true }) }) { mut v =>
+        icon(s, mut v, "i", "pencil", .Quiet)
+        v.field("name", "The project's name", text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move typed => .ProjectCalled(move typed) }
+        v.on_key(.Enter, ui.Mods {}, .ProjectDo(.Save))
+        v.on_key(.Escape, ui.Mods {}, .CloseOver)
+    }
+}

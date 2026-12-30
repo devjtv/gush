@@ -1,0 +1,129 @@
+{"way":"to","msg":{"id":"1","type":"get_state"}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-1","method":"setStatus","statusKey":"gush","statusText":"asks:all"}}
+{"way":"from","msg":{"id":"1","type":"response","command":"get_state","success":true,"data":{"model":{"type":"chat","id":"nvidia/nemotron-3.5-lightning:free","name":"NVIDIA: Nemotron 3.5 Lightning (free)","api":"openai-completions","provider":"openrouter","reasoning":true,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":1000000,"maxTokens":65536},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"id-2","autoCompactionEnabled":true,"messageCount":0,"pendingMessageCount":0}}}
+{"way":"to","msg":{"id":"2","type":"prompt","message":"Use your bash tool to run exactly: mkdir tides. Then answer with one short sentence."}}
+{"way":"from","msg":{"id":"2","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}}
+{"way":"from","msg":{"type":"agent_start"}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Use your bash tool to run exactly: mkdir tides. Then answer with one short sentence."}]}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Use your bash tool to run exactly: mkdir tides. Then answer with one short sentence."}]}}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"pending"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"The"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user asks"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to use"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" bash tool to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" run exactly:"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" mkdir tides"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Then answer"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with one short"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" sentence.\n\nSo"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" I need to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" execute bash"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" command \""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"mkdir tides"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\". Then answer"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with one short"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" sentence.\n\nLet"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"'s do that"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"call-3","toolName":"bash"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":"{\"command\": \"mkdir tides\"}"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"The user asks to use bash tool to run exactly: mkdir tides. Then answer with one short sentence.\n\nSo I need to execute bash command \"mkdir tides\". Then answer with one short sentence.\n\nLet's do that."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":{"type":"toolCall","id":"call-3","name":"bash","arguments":{"command":"mkdir tides"}}}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The user asks to use bash tool to run exactly: mkdir tides. Then answer with one short sentence.\n\nSo I need to execute bash command \"mkdir tides\". Then answer with one short sentence.\n\nLet's do that."},{"type":"toolCall","id":"call-3","name":"bash","arguments":{"command":"mkdir tides"}}],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":2074,"output":73,"cacheRead":2112,"cacheWrite":0,"reasoning":46,"totalTokens":4259,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":true}},"stopReason":"toolUse","rawStopReason":"tool_calls","durationMs":1656,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"tool_execution_start","toolCallId":"call-3","toolName":"bash","args":{"command":"mkdir tides"}}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-4","method":"select","title":"{\"gush\":{\"step\":\"call-3\",\"tool\":\"bash\",\"outside\":false,\"input\":{\"command\":\"mkdir tides\"}}}","options":["once","always","no"]}}
+{"way":"to","msg":{"type":"extension_ui_response","id":"id-4","value":"no"}}
+{"way":"from","msg":{"type":"tool_execution_end","toolCallId":"call-3","toolName":"bash","result":{"content":[{"type":"text","text":"The person refused this. Don't try it another way; ask them what to do instead."}],"details":{}},"isError":true}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"toolResult","toolCallId":"call-3","toolName":"bash","content":[{"type":"text","text":"The person refused this. Don't try it another way; ask them what to do instead."}],"details":{},"isError":true}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"toolResult","toolCallId":"call-3","toolName":"bash","content":[{"type":"text","text":"The person refused this. Don't try it another way; ask them what to do instead."}],"details":{},"isError":true}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"pending"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"The"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" system says"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"The person"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" refused this."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Don't try"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" it another way"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"; ask them"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" what to do"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" instead.\""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\n\nSo the"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user request"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" was refused by"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" the system?"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Actually the user"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" asked"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" run mkdir"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" tides."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" But the system"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" blocked it"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Maybe there"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"'s a policy"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" or something"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":".\n\nThe"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" instruction"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" says: \""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Use your"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" bash tool to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" run exactly:"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" mkdir tides"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Then answer"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with one short"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" sentence.\"\n\nBut"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" the bash"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" tool returned a"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" refusal."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" So"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" I"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" need to respond"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" accordingly"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Perhaps ask"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" what to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" do instead."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\n\nI should respond"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":":"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" The"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" command"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" was refused."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Ask the"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user what they"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"'d like to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" do instead."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\n\nOne"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" short sentence:"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"The mkdir"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" command was refused"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"—please let"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" me know how"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" you"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"'d like to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" proceed.\"\n\nBut"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" the user"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" wants"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" one"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" short sentence answer"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Might be"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" okay."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\n\nLet's respond"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":1}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"The mkdir"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":" command was refused"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"—please let"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":" me know how"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":" you'd like"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":" to proceed."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"The system says \"The person refused this. Don't try it another way; ask them what to do instead.\"\n\nSo the user request was refused by the system? Actually the user asked to run mkdir tides. But the system blocked it. Maybe there's a policy or something.\n\nThe instruction says: \"Use your bash tool to run exactly: mkdir tides. Then answer with one short sentence.\"\n\nBut the bash tool returned a refusal. So I need to respond accordingly. Perhaps ask user what to do instead.\n\nI should respond: The command was refused. Ask the user what they'd like to do instead.\n\nOne short sentence: \"The mkdir command was refused—please let me know how you'd like to proceed.\"\n\nBut the user wants one short sentence answer. Might be okay.\n\nLet's respond."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"The mkdir command was refused—please let me know how you'd like to proceed."}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The system says \"The person refused this. Don't try it another way; ask them what to do instead.\"\n\nSo the user request was refused by the system? Actually the user asked to run mkdir tides. But the system blocked it. Maybe there's a policy or something.\n\nThe instruction says: \"Use your bash tool to run exactly: mkdir tides. Then answer with one short sentence.\"\n\nBut the bash tool returned a refusal. So I need to respond accordingly. Perhaps ask user what to do instead.\n\nI should respond: The command was refused. Ask the user what they'd like to do instead.\n\nOne short sentence: \"The mkdir command was refused—please let me know how you'd like to proceed.\"\n\nBut the user wants one short sentence answer. Might be okay.\n\nLet's respond."},{"type":"text","text":"The mkdir command was refused—please let me know how you'd like to proceed."}],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":70,"output":182,"cacheRead":4224,"cacheWrite":0,"reasoning":163,"totalTokens":4476,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":true}},"stopReason":"stop","rawStopReason":"stop","durationMs":2403,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"agent_end","messages":[],"willRetry":false}}
+{"way":"from","msg":{"type":"agent_settled","aborted":false}}

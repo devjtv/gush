@@ -1,0 +1,46 @@
+/// The check that every window and the command line get the same list of projects and threads.
+namespace gush.standin
+
+/// The newest news about a thread, once `fits` says it's the one.
+/// `other` gets to talk meanwhile.
+priv fn Window.lists(mut w: Window, mut other: Window, what: str, fits: fn(gush.core.ListedThread) -> bool) -> gush.core.ListedThread needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while std.sys.Clock.now() < until {
+        for m in w.news { if m is .List { news } { for t in news.threads { if fits(t) { return t.clone() } } } }
+        other.look(SECOND / 100)
+        w.look(SECOND / 50)
+    }
+    fail Wrong { what: "the list never said $what; ${w.news.len()} pieces of news" }
+}
+
+fn one_list(p: Place) -> str needs { Everything } fails { Wrong } {
+    let a = opened(p, "t1")?
+    defer a.close()
+    a.look(SECOND / 2)
+    let b = window(p, "t1", 0)?
+    defer b.close()
+    b.client.ask(.List { ask: .Watch })
+    let first = b.lists(mut a, "that t1 is there", { t => t.id == "t1" })?
+    make_sure(first.number == 1 && first.title.is_empty() && first.folder == setup(p, "t1").folder, "it's listed wrong: $first")?
+    b.news = []
+    a.say("t1", "m1", "hello there")
+    let _ = b.lists(mut a, "that it works", { t => t.doing == .Working && t.title == "hello there" })?
+    let done = b.lists(mut a, "that it's done", { t => t.doing == .Nothing && t.last > 1 && t.at_ms > 0 })?
+    // What one window changes, the other hears.
+    b.news = []
+    let mine = done.clone()
+    mine.title = "Say hello"
+    mine.seen = done.last
+    a.client.ask(.List { ask: .Thread { thread: mine }, change: 1 })
+    let _ = b.lists(mut a, "the new title", { t => t.title == "Say hello" && t.seen > 0 })?
+    // And it's still so after the engine started again, with the next number for the next thread.
+    end_engine(p)
+    let _ = run_own(p, "start", [])?
+    let c = opened(p, "t2")?
+    defer c.close()
+    c.client.ask(.List { ask: .Watch })
+    let second = c.lists(mut b, "t2", { t => t.id == "t2" })?
+    let old = c.lists(mut b, "t1 after a new start", { t => t.id == "t1" })?
+    make_sure(second.number == 2 && old.number == 1 && old.title == "Say hello" && old.doing == .Nothing, "it came back wrong: $old, $second")?
+    ""
+}

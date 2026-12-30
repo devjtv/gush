@@ -1,0 +1,177 @@
+namespace gush.link
+
+/// A window's side of the conversation with one engine, whatever carries the bytes. It remembers what the
+/// window has and what it asked for, so after a lost connection `begin` picks up exactly where it was.
+pub struct Session {
+    priv lines: LineReader
+    priv out: Outbox
+    priv ready: bool
+    priv refused: str
+    priv level: u64
+    /// Threads being followed, and the number of the newest entry the window has.
+    priv has: Map<str, u64>
+    /// Threads that were opened but haven't been heard from. Opening twice does nothing, so they're repeated.
+    priv opened: Vec<gush.core.Setup>
+    /// Messages that haven't come back as an entry. The engine ignores one it already has.
+    priv unsure: Vec<gush.core.Order>
+    /// Asked for while there was no connection.
+    priv held: Vec<ToEngine>
+    priv terms: Vec<gush.core.Order>
+    /// The last `Projects`, which a new connection needs again.
+    priv projects: Option<ToEngine>
+    /// Someone wants the list, so every new connection asks for all of it.
+    priv lists: bool
+    /// Set when an agent in one of the threads is asking.
+    priv key: str
+}
+
+pub fn Session.new() -> Session {
+    Session {
+        lines: LineReader.new(MAX_LINE), out: Outbox.new(), ready: false, refused: "", level: 0,
+        has: Map.new<str, u64>(), opened: [], unsure: [], held: [], terms: [], projects: .None, lists: false, key: "",
+    }
+}
+
+/// For an agent in a thread: from now on it says whose it is.
+pub fn Session.comes_from(mut s: Session, key: str) { s.key = key.clone() }
+
+/// Call this for every new connection.
+pub fn Session.begin(mut s: Session) {
+    s.lines = LineReader.new(MAX_LINE)
+    s.out = Outbox.new()
+    s.ready = false
+    s.refused = ""
+    s.out.add_line(write_line(Hello { gush: VERSION, key: s.key.clone() }))
+}
+
+pub fn Session.is_ready(s: Session) -> bool { s.ready }
+
+/// See `LEVEL`.
+pub fn Session.engine_level(s: Session) -> u64 { s.level }
+
+/// Why the engine won't talk to this window, or empty.
+pub fn Session.why_refused(s: Session) -> view str { s.refused }
+
+priv fn Session.put(mut s: Session, message: ToEngine) { s.out.add_line(write_line(message)) }
+
+pub fn Session.ask(mut s: Session, message: ToEngine) {
+    match message {
+        .Order { order } => s.order(order),
+        // Asked again on every new connection, so it never waits for one.
+        .Models { .. } => if s.ready && s.level >= 3 { s.put(message) },
+        .Projects { .. } => {
+            s.projects = .Some(message.clone())
+            if s.ready && s.level >= 7 { s.put(message) }
+        },
+        // Old by the time there's a connection. The window asks again.
+        .Past { .. } => if s.ready && s.level >= 9 { s.put(message) },
+        .Files { .. } | .Skills { .. } => if s.ready && s.level >= 16 { s.put(message) },
+        .Computer { .. } => if s.ready && s.level >= 17 { s.put(message) },
+        .Account { .. } => if s.ready && s.level >= 10 { s.put(message) },
+        .Picture { .. } => if s.ready && s.level >= 14 { s.put(message) },
+        // What's lost with a connection is worked out again from the whole list.
+        .List { ask, .. } => {
+            if ask is .Watch { s.lists = true }
+            if s.ready && s.level >= 11 { s.put(message) }
+        },
+        .Status | .Shutdown => if s.ready { s.put(message) } else { s.held.push(message.clone()) },
+    }
+}
+
+pub fn Session.order(mut s: Session, order: gush.core.Order) {
+    let keep = false
+    // Old news by the time there's a connection, and an older engine wouldn't understand it.
+    if order is .Repo { .. } && (!s.ready || s.level < 2) { return }
+    if order is .Term { thread, kind, ask } {
+        s.remember(thread, kind, ask)
+        // Typing into a lost link is lost too. Coming late, it could do something nobody wants any more.
+        if s.ready && s.level >= 5 { s.put(.Order { order: order.clone() }) }
+        return
+    }
+    match order {
+        .Open(setup) => {
+            s.opened.push(setup.clone())
+            keep = true
+        },
+        .Send { thread, .. } => if s.has.contains(thread) {
+            s.unsure.push(order.clone())
+            keep = true
+        },
+        .Follow { thread, after } => {
+            s.has.insert(thread.clone(), after)
+            keep = true
+        },
+        .Unfollow { thread } => {
+            let _ = s.has.remove(thread)
+            keep = true
+        },
+        .BringBack(_) | .TakeBack { .. } | .SendNow { .. } | .Pause { .. } | .Answer { .. } | .Stop { .. } | .Close { .. } | .Repo { .. } | .Term { .. } => {},
+    }
+    if s.ready { s.put(.Order { order: order.clone() }) } else if !keep { s.held.push(.Order { order: order.clone() }) }
+}
+
+/// Takes in what the engine sent. Entries come out once each and in order.
+pub fn Session.take(mut s: Session, bytes: [u8]) -> Vec<FromEngine> {
+    s.lines.add(bytes)
+    let news: Vec<FromEngine> = []
+    while s.lines.next() is .Some(line) {
+        let .Whole(text) = line else { continue }
+        let .Some(message) = read_line<FromEngine>(text) else { continue }
+        match message {
+            .Welcome { level, .. } => { s.level = level; s.welcome() },
+            .Refused { why } => s.refused = why.clone(),
+            .Entry { entry } => if s.is_new(entry) { news.push(message.clone()) },
+            .Problem { about, .. } => {
+                s.unsure.retain({ o => !(o is .Send { id, .. } && id == about) })
+                news.push(message.clone())
+            },
+            .Term { thread, kind, says } => {
+                if says is .Ended { .. } { s.remember(thread, kind, .Close) }
+                news.push(message.clone())
+            },
+            .Status { .. } | .Repo { .. } | .Models { .. } | .Project { .. } | .Logo { .. } | .Past { .. } | .Files { .. } | .Skills { .. } | .Computer { .. } | .Account { .. } | .AccountSays { .. } | .Picture { .. } | .List { .. } => news.push(message.clone()),
+        }
+    }
+    news
+}
+
+/// Terminals this window shows, so they come back with the connection, in the size they have now.
+priv fn Session.remember(mut s: Session, thread: str, kind: gush.core.TermKind, ask: gush.core.TermAsk) {
+    let at = s.terms.find_index({ o => o is .Term { thread: t, kind: k, .. } && t == thread && k == kind })
+    match ask {
+        .Open { .. } => {
+            let o: gush.core.Order = .Term { thread: thread.clone(), kind, ask: ask.clone() }
+            if at is .Some(i) { s.terms[i] = o } else { s.terms.push(o) }
+        },
+        .Size { rows, cols } => if at is .Some(i) && s.terms[i] is .Term { ask: .Open { ink, paper, .. }, .. } {
+            s.terms[i] = .Term { thread: thread.clone(), kind, ask: .Open { rows, cols, ink, paper } }
+        },
+        .Close => if at is .Some(i) { let _ = s.terms.remove(i) ?? return },
+        _ => {},
+    }
+}
+
+priv fn Session.welcome(mut s: Session) {
+    s.ready = true
+    for setup in s.opened.clone() { s.put(.Order { order: .Open(setup.clone()) }) }
+    for (thread, after) in s.has.clone().into_entries() { s.put(.Order { order: .Follow { thread: thread.clone(), after } }) }
+    if s.level >= 5 { for o in s.terms.clone() { s.put(.Order { order: o.clone() }) } }
+    if s.level >= 7 && s.projects is .Some(p) { s.put(p.clone()) }
+    if s.level >= 11 && s.lists { s.put(.List { ask: .Watch }) }
+    for message in s.unsure.clone() { s.put(.Order { order: message.clone() }) }
+    for message in std.mem.take(mut s.held) { s.put(message) }
+}
+
+priv fn Session.is_new(mut s: Session, e: gush.core.Entry) -> bool {
+    let .Some(last) = s.has.lookup(e.thread) else { return false }
+    if e.number <= last { return false }
+    if e.number > last + 1 {
+        // Something is missing in between, which shouldn't happen. Ask for it again instead of showing a hole.
+        s.put(.Order { order: .Follow { thread: e.thread.clone(), after: last } })
+        return false
+    }
+    s.has.insert(e.thread.clone(), e.number)
+    s.opened.retain({ o => o.thread != e.thread })
+    if e.what is .Sent { id, .. } | .Waits { id, .. } { s.unsure.retain({ o => !(o is .Send { id: theirs, .. } && theirs == id) }) }
+    true
+}

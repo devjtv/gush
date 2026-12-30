@@ -1,0 +1,154 @@
+namespace gush.engine
+
+/// Everything that happened in one thread, in a file with one entry to a line. The lines are exactly what
+/// windows are sent, so catching up is copying part of the file. An entry counts from the moment it's in
+/// the file: windows are only ever sent what's read back from there.
+pub linear struct History {
+    priv fd: std.os.Fd
+    /// The newest entry's number. They start at 1 and never skip.
+    pub last: u64
+    /// Where the next entry goes.
+    pub end: u64
+    /// Where every `MARK_EVERY`th entry starts, beginning with the first.
+    priv marks: Vec<u64>
+}
+
+const MARK_EVERY: u64 = 64
+const READ_STEP: u64 = 262_144
+
+pub fn history_path(folder: str) -> str { gush.link.join(folder, "history.jsonl") }
+
+/// Opens or starts the history in `folder`, and brings `turn` up to where it left off. An entry that was only half written, because the computer or
+/// the engine stopped, is taken off the end.
+pub fn History.open(folder: str, mut turn: Turn) -> History needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = history_path(folder)
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let last: u64 = 0
+    let end: u64 = 0
+    let marks: Vec<u64> = []
+    let held = std.bytes.Bytes.new()
+    let read_to: u64 = 0
+    let searched: u64 = 0
+    let good = true
+    while good && read_to < size {
+        let n = std.sys.Fs.read_at(fd, read_to, READ_STEP, mut held)?
+        if n == 0 { break }
+        read_to += n
+        let start: u64 = 0
+        while good {
+            let stop = std.bytes.find_byte(held.view_of(), searched, held.len(), 10)
+            searched = stop
+            if stop == held.len() { break }
+            match entry_in(held.view_of()[start..stop]) {
+                .Some(e) if e.number == last + 1 => {
+                    if last % MARK_EVERY == 0 { marks.push(end) }
+                    turn.remember(e.what)
+                    last += 1
+                    end += stop + 1 - start
+                    start = stop + 1
+                    searched = start
+                },
+                _ => good = false,
+            }
+        }
+        held.consume(start)
+        searched -= start
+    }
+    if end < size {
+        // Half a line is what a stop in the middle of writing leaves. Anything more is damage, so keep a copy.
+        if !good { let _ = std.sys.Fs.copy_file(path, "$path.damaged-$size")? }
+        std.sys.Fs.truncate(fd, end)?
+    }
+    History { fd: move fd, last, end, marks }
+}
+
+fn entry_in(line: [u8]) -> Option<gush.core.Entry> {
+    match gush.link.read_line<gush.link.FromEngine>(std.text.from_utf8_lossy(line)) {
+        .Some(.Entry { entry }) => .Some(entry.clone()),
+        _ => .None,
+    }
+}
+
+pub fn History.close(move h: History) needs { std.sys.Fs } {
+    let History { fd, .. } = move h
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Gives `what` the next number and writes it down.
+pub fn History.add(mut h: History, thread: str, at_ms: u64, what: gush.core.Happening) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let line = line_of(thread, h.last + 1, at_ms, what)
+    if line.len() >= gush.link.MAX_LINE {
+        line = line_of(thread, h.last + 1, at_ms, .Notice { text: "Something here was too big to keep." })
+    }
+    line.push("\n")
+    let _ = std.sys.Fs.write_at(h.fd, h.end, std.bytes.of_str(line)) catch {
+        e => {
+            // A full disk can leave part of the line behind.
+            std.sys.Fs.truncate(h.fd, h.end) ?? ()
+            fail e
+        },
+    }
+    if h.last % MARK_EVERY == 0 { h.marks.push(h.end) }
+    h.last += 1
+    h.end += line.len()
+}
+
+priv fn line_of(thread: str, number: u64, at_ms: u64, what: gush.core.Happening) -> str {
+    gush.link.write_line(gush.link.FromEngine.Entry { entry: gush.core.Entry { thread: thread.clone(), number, at_ms, what: what.clone() } })
+}
+
+/// Where the entry after number `after` starts.
+pub fn History.place_after(h: History, after: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if after >= h.last { return h.end }
+    let mark = after / MARK_EVERY
+    let at = h.marks[mark]
+    let skip = after - mark * MARK_EVERY
+    let held = std.bytes.Bytes.new()
+    while skip > 0 {
+        held.clear()
+        if std.sys.Fs.read_at(h.fd, at, READ_STEP, mut held)? == 0 { return h.end }
+        let from: u64 = 0
+        while skip > 0 {
+            let stop = std.bytes.find_byte(held.view_of(), from, held.len(), 10)
+            if stop == held.len() { break }
+            from = stop + 1
+            skip -= 1
+        }
+        at += if skip == 0 { from } else { held.len() }
+    }
+    at
+}
+
+/// Copies whole entries from `from` on into `out`: as many as fit in `room`, but at least one. Returns where
+/// the next one starts.
+pub fn History.copy_out(h: History, from: u64, room: u64, mut out: gush.link.Outbox) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let want = std.num.min(h.end - from, room)
+    let held = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Fs.read_at(h.fd, from + held.len(), want - held.len(), mut held)?
+        if std.bytes.rfind_byte(held.view_of(), 10) is .Some(stop) {
+            out.add(held.view_of()[0..stop + 1])
+            return from + stop + 1
+        }
+        if n == 0 { return h.end }
+        want = std.num.min(h.end - from, want * 2)
+    }
+}
+
+/// How many entries the history in `folder` has, without reading what's in them.
+pub fn count_entries(folder: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(history_path(folder), .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let n: u64 = 0
+    let at: u64 = 0
+    let held = std.bytes.Bytes.new()
+    loop {
+        held.clear()
+        let got = std.sys.Fs.read_at(fd, at, READ_STEP, mut held)?
+        if got == 0 { return n }
+        at += got
+        for b in held.view_of() { if b == 10 { n += 1 } }
+    }
+}

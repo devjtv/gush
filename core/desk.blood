@@ -1,0 +1,37 @@
+/// What a window keeps between runs: the projects, and what each thread is called and set to. What was said
+/// is in the engine's own history.
+namespace gush.core
+
+@derive(Eq, std.Show, std.Json)
+pub struct KeptProject { pub name: str, pub folder: str, pub folded: bool = false, pub source: str = "", pub awake: bool = false, pub on: str = "", pub picture: str = "", pub here: str = "", pub there: str = "" }
+
+@derive(Eq, std.Show, std.Json)
+pub struct KeptThread {
+    pub id: str
+    pub title: str
+    /// The project's folder.
+    pub folder: str
+    pub agent: Agent
+    pub model: str = ""
+    pub effort: str = ""
+    pub permission: str = ""
+    pub at_ms: u64 = 0
+    /// The newest entry someone has looked at.
+    pub seen: u64 = 0
+    pub draft: str = ""
+    pub files: Vec<str> = []
+    pub closed: bool = false
+    /// The computer it's on, when it isn't this one.
+    pub on: str = ""
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct Desk {
+    pub projects: Vec<KeptProject> = []
+    pub threads: Vec<KeptThread> = []
+    /// The threads on screen, left to right.
+    pub shown: Vec<str> = []
+}
+
+pub fn Desk.text(d: Desk) -> str { std.json.encode(d) }
+pub fn read_desk(text: str) -> Desk fails { std.json.Bad } { std.json.decode<Desk>(text)? }

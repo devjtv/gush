@@ -1,0 +1,60 @@
+{"way":"to","msg":{"id":"1","type":"get_state"}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-1","method":"setStatus","statusKey":"gush","statusText":"asks:all"}}
+{"way":"from","msg":{"id":"1","type":"response","command":"get_state","success":true,"data":{"model":{"type":"chat","id":"nvidia/nemotron-3.5-lightning:free","name":"NVIDIA: Nemotron 3.5 Lightning (free)","api":"openai-completions","provider":"openrouter","reasoning":true,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":1000000,"maxTokens":65536},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"id-2","autoCompactionEnabled":true,"messageCount":0,"pendingMessageCount":0}}}
+{"way":"to","msg":{"id":"2","type":"prompt","message":"Write a story of 300 words about a ferry. Don't use any tools."}}
+{"way":"from","msg":{"id":"2","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}}
+{"way":"from","msg":{"type":"agent_start"}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Write a story of 300 words about a ferry. Don't use any tools."}]}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Write a story of 300 words about a ferry. Don't use any tools."}]}}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"pending"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"The"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user asks"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to \"Write"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" a story of"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" 30"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"0 words about"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" a ferry."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Don't use"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" any tools.\""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" I need to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" produce a story"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" about"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" a"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" ferry, exactly"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" or around"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" 30"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"0 words."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" I should not"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" use any tools"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":";"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" just output"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" the"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" story. Ensure"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" about"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" 30"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"0 words,"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" maybe 3"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"00 exactly"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" or close"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". I'll"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" produce"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" about 3"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"00 words"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". I must"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" not use any"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" tool"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" calls. So"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" just respond"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with text."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":1}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"The ferry slipped"}}}
+{"way":"to","msg":{"id":"3","type":"abort"}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":" out"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"The user asks to \"Write a story of 300 words about a ferry. Don't use any tools.\" I need to produce a story about a ferry, exactly or around 300 words. I should not use any tools; just output the story. Ensure about 300 words, maybe 300 exactly or close. I'll produce about 300 words. I must not use any tool calls. So just respond with text."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"The ferry slipped out"}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The user asks to \"Write a story of 300 words about a ferry. Don't use any tools.\" I need to produce a story about a ferry, exactly or around 300 words. I should not use any tools; just output the story. Ensure about 300 words, maybe 300 exactly or close. I'll produce about 300 words. I must not use any tool calls. So just respond with text."},{"type":"text","text":"The ferry slipped out"}],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"aborted","errorMessage":"Request was aborted","durationMs":2343,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"agent_end","messages":[],"willRetry":false}}
+{"way":"from","msg":{"type":"agent_settled","aborted":true}}

@@ -1,0 +1,31 @@
+namespace gush
+
+test "finds words from the newest back, and selects them" {
+    let s = sample(Look.graphite())
+    s.page = .Threads
+    let t = s.shown()
+    s.threads[t].items = [.You { text: "Is the Ferry late?" }, .Says { text: "The ferry is **late**.\n\n| Ferry |\n|--|\n| ferry FERRY |" }]
+    update(mut s, .Do(.Find))
+    assert s.find is .Some(_) && s.pick is .None
+    update(mut s, .FindText("ferry"))
+    assert s.find is .Some(f) && f.hits.len() == 5 && f.at == 0
+    assert s.picked_text() == "FERRY"
+    update(mut s, .Find(.Newer))
+    assert s.picked_text() == "Ferry" && s.pick is .Some(p) && p.from.item == 0
+    update(mut s, .Find(.Older))
+    assert s.picked_text() == "FERRY"
+    // Across what's bold, as it's read.
+    update(mut s, .FindText("is late."))
+    assert s.find is .Some(f) && f.hits.len() == 1
+    update(mut s, .FindText("nowhere"))
+    assert s.find is .Some(f) && f.hits.is_empty() && s.pick is .None
+    update(mut s, .Find(.Older))
+    // Something new was said meanwhile, and the place stays the same.
+    update(mut s, .FindText("ferry"))
+    update(mut s, .Find(.Older))
+    s.threads[t].items.push(.Says { text: "A ferry." })
+    update(mut s, .Find(.Older))
+    assert s.find is .Some(f) && f.at == 3
+    update(mut s, .ShowPage(.New))
+    assert s.find is .None
+}

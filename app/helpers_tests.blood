@@ -1,0 +1,38 @@
+/// Which chats follow their newest message, and which helpers are in the list.
+namespace gush
+
+test "a chat follows its newest message only while you're at its end" {
+    // Just opened, or another thread than before.
+    assert goes_to_end(.None, 900.0, 0.0, false)
+    // It grew while the end was in view, or almost.
+    assert goes_to_end(.Some(900.0), 940.0, 900.0, false) && goes_to_end(.Some(900.0), 940.0, 880.0, false)
+    // Reading further up, or nothing new: it stays.
+    assert !goes_to_end(.Some(900.0), 940.0, 500.0, false) && !goes_to_end(.Some(900.0), 900.0, 900.0, false)
+    // Something you opened stays where you clicked.
+    assert !goes_to_end(.Some(900.0), 1400.0, 900.0, true)
+}
+
+test "helpers are in the list while they work, and next to their asker when that one's on screen" {
+    let s = sample(Look.graphite())
+    s.panes = [0]
+    s.threads[0].id = "a1"
+    let helper = s.threads[0].clone()
+    helper.id = "h1"
+    helper.parent = s.threads[0].id.clone()
+    helper.status = .Finished
+    s.threads.push(helper)
+    let at = s.threads.len() - 1
+    assert s.in_list(at)
+    s.panes = [1]
+    assert !s.in_list(at)
+    s.threads[at].status = .Working
+    assert s.in_list(at)
+}
+
+test "the marked row of a long menu stays in sight" {
+    // Already there: nothing moves.
+    assert row_in_view(100.0, 200.0, 35.0, 300.0) == 100.0
+    // Below and above, with one more row beside it.
+    assert row_in_view(0.0, 350.0, 35.0, 300.0) == 120.0 && row_in_view(200.0, 105.0, 35.0, 300.0) == 70.0
+    assert row_in_view(200.0, 0.0, 35.0, 300.0) == 0.0
+}

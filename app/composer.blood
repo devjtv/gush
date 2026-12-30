@@ -1,0 +1,342 @@
+/// The message box: one rounded line that grows with what you write. What waits for the agent sits above it, and
+/// what the agent asks is part of it.
+namespace gush
+
+priv const BOX_PAD: f32 = 7.0
+priv const ROUND: f32 = 32.0
+priv const GAP_IN: f32 = 6.0
+
+/// The one button that says how the thread runs. `more` is said a little quieter.
+priv struct How { label: str, more: str, free: bool, w: f32 }
+
+/// The words on it give way when the box is narrow: first the effort, then the model.
+priv fn how_it_runs(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, width: f32) -> How {
+    let font = ui.Font.sized(13.0, TEXT_MEDIUM)
+    let free = t.permission == "Full access"
+    let bare = 10.0 + ICON_PT + 5.0 + ICON_PT + 8.0 + (if free { ICON_PT + 6.0 } else { 0.0 })
+    let label = fit(mut v, s.model_said(t.agent, t.model), font, 190.0)
+    let more = s.effort_said(t.agent, t.model, t.effort)
+    let named = bare + 7.0 + v.measure_text(label, font)
+    let full = named + (if more.is_empty() { 0.0 } else { 6.0 + v.measure_text(more, font) })
+    let room = width - BOX_PAD * 2.0 - ROUND * 2.0 - GAP_IN * 3.0 - 190.0
+    if full <= room { How { label, more, free, w: full } } else if named <= room { How { label, more: "", free, w: named } } else { How { label: "", more: "", free, w: bare } }
+}
+
+/// A file on this computer is no use to an agent on another one.
+fn State.can_attach(s: State, t: gush.core.Thread) -> bool { !(s.live && t.computer > 0) }
+
+/// What's before the text: the button for files, or as much room as the question above it has.
+priv fn State.lead_w(s: State, t: gush.core.Thread) -> f32 { if s.can_attach(t) { ROUND } else { 3.0 } }
+
+priv fn write_room(how: How, width: f32, lead: f32) -> f32 { width - BOX_PAD * 2.0 - ROUND - lead - GAP_IN * 3.0 - how.w - 4.0 }
+
+/// How high the line itself is, with the files on it. Menus open right above or below that.
+pub fn line_h(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, width: f32) -> f32 {
+    let how = how_it_runs(s, mut v, t, width)
+    let lines = written(mut v, s.writing(side), write_room(how, width, s.lead_w(t))).lines.len()
+    (if t.files.is_empty() && s.drop_on != .Some(side) { 0.0 } else { FILES_H }) + BOX_PAD * 2.0 + text_h(lines)
+}
+
+priv const FILES_H: f32 = 56.0
+priv const FILE_H: f32 = 46.0
+
+priv fn text_h(lines: u64) -> f32 { std.num.max(ROUND, std.num.min(lines, MOST_LINES).to_f32() * WRITE_H + 10.0) }
+
+/// `side` is which of the threads beside each other this box belongs to.
+pub fn composer(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, width: f32) {
+    let l = s.look
+    let box = v.style(ui.Style {
+        bg: .Some(l.raised), radius: 24.0, border_w: 1.0, border: .Some(if s.drop_on == .Some(side) { l.quiet } else { l.line }), animate: true, transition: .Curve(TOUCH.enter)
+        shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if l.dark { 0.22 } else { 0.07 }
+    })
+    let hint = match t.status {
+        .Working => "Add something while it works"
+        .NeedsYou => "Or say what to do instead"
+        _ => if t.items.is_empty() { "Describe what you want done" } else { "Reply to ${t.agent.title()}" }
+    }
+    let how = how_it_runs(s, mut v, t, width)
+    let room = write_room(how, width, s.lead_w(t))
+    let w = s.writing(side)
+    let text = written(mut v, w, room)
+    v.col("composer", ui.Box { w: .Fixed { pt: width }, align: .Center }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: width }, style: box }) { mut v =>
+            waiting(s, mut v, t, side, width)
+            question(s, mut v, t, side, width)
+            unfold(mut v, "files", !t.files.is_empty() || s.drop_on == .Some(side), FILES_H) { mut v => attached(s, mut v, t, side, width) }
+            let tall = v.spring("tall", text_h(text.lines.len()), TOUCH)
+            v.row("line", ui.Box { h: .Fixed { pt: tall + BOX_PAD * 2.0 }, align: .End, gap: GAP_IN, pad: ui.Insets.all(BOX_PAD) }) { mut v =>
+                if s.can_attach(t) { round(s, mut v, "add", "plus", "Attach a file", false, .Attach(side)) } else { v.spacer("add", .Fixed { pt: s.lead_w(t) }, .Fixed { pt: ROUND }) }
+                v.col("say", ui.Box { w: .Fixed { pt: room + 4.0 }, h: .Fixed { pt: text_h(text.lines.len()) }, justify: .Center, pad: ui.Insets { left: 2.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+                    write_box(s, mut v, side, w, text, s.named_at(w.owner, w.text), hint, room)
+                    v.on_key(.Escape, ui.Mods {}, if s.offer is .Some(_) { .ShutOffer } else { .CloseOver })
+                }
+                how_button(s, mut v, t, how, side)
+                let stops = t.status == .Working && t.draft.trim().is_empty()
+                round(s, mut v, "send", if stops { "" } else { "arrow-up" }, if stops { "Stop" } else { "Send" }, true, if stops { .Stop(side) } else { .Send(side) })
+            }
+        }
+    }
+}
+
+/// A round button on the line. The one that sends is filled. Without an icon it shows a square, for Stop.
+priv fn round(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, filled: bool, move msg: Msg) {
+    let l = s.look
+    let st = v.style(ui.Style {
+        corners: .Circle, bg: if filled { .Some(l.ink) } else { .None }
+        hover_bg: .Some(if filled { ui.Color.mix_srgb(l.ink, l.sheet, 0.14) } else { l.tint(l.raised, 0.08) })
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: ROUND }, h: .Fixed { pt: ROUND }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(says)
+        if name.is_empty() { v.rect("stop", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 }, style: v.style(ui.Style { bg: .Some(l.sheet), radius: 2.5 }) }) }
+        else { icon(s, mut v, "i", name, if filled { .OnInk } else { .Quiet }) }
+    }
+}
+
+priv fn how_button(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, how: How, side: u64) {
+    let l = s.look
+    let open = s.over == .Pick && s.picking == .Model && (s.page == .New || s.focus == side)
+    let st = v.style(ui.Style { radius: 16.0, bg: if open { .Some(l.tint(l.raised, 0.10)) } else { .None }, hover_bg: .Some(l.tint(l.raised, 0.07)) })
+    v.row("how", ui.Box { w: .Fixed { pt: how.w }, h: .Fixed { pt: ROUND }, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: st }) { mut v =>
+        v.on_click(.PickIn { side, what: .Model })
+        v.describe_label("${t.agent.title()}, ${s.model_said(t.agent, t.model)} ${how.more}, ${t.permission}")
+        if how.free { icon(s, mut v, "free", "shield", .Ink); v.spacer("g0", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 }) }
+        icon(s, mut v, "a", agent_icon(t.agent), .Ink)
+        if !how.label.is_empty() { v.spacer("g1", .Fixed { pt: 7.0 }, .Fixed { pt: 1.0 }); v.text_box("t", how.label, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.ink))) }
+        if !how.more.is_empty() { v.spacer("g2", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 }); v.text_box("m", how.more, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.faint))) }
+        v.space()
+        icon(s, mut v, "o", "chevron-down", .Faint)
+    }
+}
+
+/// The files that go with the message. Those that don't fit are counted.
+priv fn attached(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, width: f32) {
+    let l = s.look
+    let font = ui.Font.sized(12.5, TEXT_MEDIUM)
+    let st = v.style(ui.Style { radius: 12.0, bg: .Some(l.tint(l.raised, 0.06)) })
+    let over = s.drop_on == .Some(side)
+    v.row("row", ui.Box { h: .Fixed { pt: FILES_H }, align: .End, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let left = width - 24.0 - 40.0 - (if over { DROP_W } else { 0.0 })
+        for i in 0..t.files.len() {
+            let name = fit(mut v, gush.core.folder_name(t.files[i]), font, std.num.min(180.0, width - 130.0))
+            let wide = std.f32.ceil(v.measure_text(name, font)) + 85.0
+            if wide > left { v.row("more", ui.Box { w: .Hug, h: .Fixed { pt: FILE_H }, align: .Center }) { mut v => v.text_box("t", "+${t.files.len() - i}", .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet))) }; break }
+            left -= wide + 6.0
+            v.row("f-${t.files[i]}", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: FILE_H }, align: .Center, gap: 8.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: st }) { mut v =>
+                file_face(s, mut v, t.files[i], l.tint(l.raised, 0.06))
+                v.text_box("t", name, .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.ink)))
+                small_x(s, mut v, "Leave ${gush.core.folder_name(t.files[i])} out", l.tint(l.raised, 0.06), .DropAttached { side, at: i })
+            }
+        }
+        if over { drop_here(s, mut v, t) }
+    }
+}
+
+/// The least room there is for saying that files can be let go.
+priv const DROP_W: f32 = 190.0
+
+/// Where files will go when they're let go.
+priv fn drop_here(s: State, mut v: ui.View<Msg>, t: gush.core.Thread) {
+    let l = s.look
+    let can = s.can_attach(t)
+    let says = if !can { "Files can't go to ${s.computers[t.computer].name} yet" } else if s.drop_n > 1 { "Drop ${s.drop_n} files here" } else { "Drop it here" }
+    let st = v.style(arrives(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(l.tint(l.raised, 0.24)), bg: .Some(l.tint(l.raised, 0.07)) }))
+    v.row("drop", ui.Box { w: .Fill, h: .Fixed { pt: FILE_H }, align: .Center, justify: .Center, gap: 8.0, style: st }) { mut v =>
+        icon(s, mut v, "i", if can { "paperclip" } else { "x" }, .Quiet)
+        v.text_box("t", says, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, if can { l.ink } else { l.quiet })))
+    }
+}
+
+/// A picture shows itself. Other files have an icon.
+priv fn file_face(s: State, mut v: ui.View<Msg>, path: str, under: ui.Color) {
+    let l = s.look
+    let shots = s.shots_of([path.clone()])
+    v.row("face", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, bg: .Some(l.tint(under, 0.06)), clip_children: true }) }) { mut v =>
+        if shots.is_empty() { icon(s, mut v, "i", "file-text", .Quiet); return }
+        v.on_click(.View { all: shots.clone(), at: 0 })
+        v.describe_label("Open ${shots[0].label}")
+        let (w, h) = shots[0].size ?? return
+        // It fills its square, and what sticks out is cut off.
+        let k = 34.0 / std.num.max(1.0, std.num.min(w, h).to_f32())
+        shot_image(s, mut v, shots[0].key, w.to_f32() * k, h.to_f32() * k)
+    }
+}
+
+priv fn small_x(s: State, mut v: ui.View<Msg>, says: str, under: ui.Color, move msg: Msg) { small(s, mut v, "x", "x", says, under, move msg) }
+
+fn small(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, under: ui.Color, move msg: Msg) {
+    let l = s.look
+    let st = v.style(ui.Style { radius: 11.0, hover_bg: .Some(l.tint(under, 0.10)) })
+    v.row(key, ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(says)
+        icon(s, mut v, "i", name, .Faint)
+    }
+}
+
+priv const WAIT_H: f32 = 34.0
+priv const WAIT_HEAD: f32 = 34.0
+/// More messages than this are only counted.
+priv const WAIT_MOST: u64 = 4
+
+/// Your messages that go to the agent once it's free, in order. They're the top of the box they were written in.
+priv fn waiting(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, width: f32) {
+    let l = s.look
+    let n = t.next.len()
+    let shown = std.num.min(n, WAIT_MOST)
+    let more = n > shown
+    let can = s.page != .New && !s.old_on(t.computer)
+    let font = ui.Font.sized(13.0, TEXT)
+    let faint = v.style(ink(12.5, TEXT, l.faint))
+    unfold(mut v, "waiting", n > 0, WAIT_HEAD + shown.to_f32() * WAIT_H + (if more { 24.0 } else { 0.0 }) + 7.0) { mut v =>
+        v.col("all", ui.Box { w: .Fixed { pt: width }, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            let head = if t.paused_ms > 0 { "Goes when your plan's limit starts again" } else { "Goes when ${t.agent.title()} is done" }
+            v.row("head", ui.Box { h: .Fixed { pt: WAIT_HEAD }, align: .End, gap: 8.0, pad: ui.Insets { left: 9.0, top: 0.0, right: 0.0, bottom: 5.0 } }) { mut v =>
+                icon(s, mut v, "i", "clock", .Faint)
+                v.text_box("t", head, .Hug, .Hug, faint)
+            }
+            for i in 0..shown {
+                let (id, whole) = (t.next[i].0.clone(), t.next[i].1.clone())
+                let (words, files) = gush.core.without_files(whole)
+                let st = v.style(listed(ui.Style { radius: 9.0, hover_bg: .Some(l.tint(l.raised, 0.05)) }))
+                let now_w = if can { std.f32.ceil(v.measure_text("Send now", ui.Font.sized(13.0, TEXT_MEDIUM))) + 14.0 } else { 0.0 }
+                let with = if files.is_empty() { 0.0 } else { 44.0 }
+                let said = fit(mut v, words.trim().replace("\n", " "), font, width - 16.0 - 33.0 - 80.0 - now_w - with)
+                v.row("n-$id", ui.Box { h: .Fixed { pt: WAIT_H }, align: .Center, gap: 6.0, pad: ui.Insets { left: 33.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: st }) { mut v =>
+                    v.text_box("t", said, .Hug, .Hug, v.style(ink(13.0, TEXT, l.ink)))
+                    if !files.is_empty() { icon(s, mut v, "f", "paperclip", .Faint); v.text_box("fn", "${files.len()}", .Hug, .Hug, faint) }
+                    v.space()
+                    if can { quiet_button(l, mut v, "now", "Send now", .SendNow { side, id: id.clone() }); v.spacer("g", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }) }
+                    small(s, mut v, "edit", "pencil", "Change it", l.raised, .TakeBack { side, id: id.clone() })
+                    small(s, mut v, "x", "x", "Leave it out", l.raised, .DropWaiting { side, id: id.clone() })
+                }
+            }
+            if more { v.row("more", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(33.0, 0.0) }) { mut v => v.text_box("t", "and ${n - shown} more", .Hug, .Hug, faint) } }
+            v.spacer("g", .Fill, .Fixed { pt: 6.0 })
+            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+        }
+    }
+}
+
+/// What the agent asks, on top of the box. The command is there in full, always.
+priv fn question(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, width: f32) {
+    let l = s.look
+    let all: Vec<gush.core.Item> = [i.clone() for i in t.items if i is .Ask { .. }]
+    let thread = if s.page == .New { 0 } else { s.panes[side] }
+    let inner = width - 36.0
+    let beside = width >= 540.0
+    let title = ""
+    let command = ""
+    let why = ""
+    let id = ""
+    let always = false
+    if !all.is_empty() && all[0] is .Ask { title: a, command: b, why: c, id: d, can_always: e } { title = a.clone(); command = b.clone(); why = c.clone(); id = d.clone(); always = e }
+    let why_lines = if why.is_empty() { 0 } else { lay(mut v, Widths {}, why, inner, 13.0, TEXT).lines }
+    let cell = v.measure_text("0000000000", ui.Font.sized(12.5, CODE)) / 10.0
+    let lines = if command.is_empty() { [] } else { lines_in(command, inner - 24.0, { at, next => if command.byte(at) < 0x80 { cell } else { v.measure_text(command[at..next].clone(), ui.Font.sized(12.5, CODE)) } }) }
+    let code_h = lines.len().to_f32() * CODE_LEAD
+    let code_box = std.num.min(code_h, 8.5 * CODE_LEAD) + 18.0
+    let tall = 11.0 + ROUND + 11.0 + (if why.is_empty() { 0.0 } else { why_lines.to_f32() * 20.0 + 5.0 }) + (if lines.is_empty() { 0.0 } else { code_box + 9.0 }) + (if beside { 0.0 } else { ROUND + 9.0 })
+    unfold(mut v, "asks", !all.is_empty(), tall) { mut v =>
+        if all.is_empty() { return }
+        v.col("ask-$id", ui.Box { w: .Fixed { pt: width }, pad: ui.Insets { left: 18.0, top: 11.0, right: 9.0, bottom: 0.0 }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: ROUND }, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { bg: .Some(l.needs), corners: .Circle }) })
+                v.spacer("g", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+                let font = ui.Font.sized(14.0, TEXT_BOLD)
+                let count = if all.len() > 1 { "1 of ${all.len()}" } else { "" }
+                let buttons = if !beside { 0.0 } else if always { 250.0 } else { 165.0 }
+                v.text_box("t", fit(mut v, title, font, inner - 17.0 - buttons - (if count.is_empty() { 0.0 } else { 48.0 })), .Hug, .Hug, v.style(ink(14.0, TEXT_BOLD, l.ink)))
+                if !count.is_empty() { v.spacer("g2", .Fixed { pt: 9.0 }, .Fixed { pt: 1.0 }); v.text_box("n", count, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+                v.space()
+                if beside { answers(l, mut v, thread, id, always) }
+            }
+            if !why.is_empty() { v.spacer("g3", .Fill, .Fixed { pt: 5.0 }); paragraph(l, mut v, "why", why, inner, 13.0, 20.0, TEXT, l.quiet) }
+            if !lines.is_empty() {
+                v.spacer("g4", .Fill, .Fixed { pt: 9.0 })
+                let code = v.style(ui.Style { bg: .Some(l.tint(l.raised, 0.06)), radius: 9.0 })
+                v.scroll("code", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: code_box }, pad: ui.Insets.xy(12.0, 9.0), style: code }) { mut v =>
+                    v.stack("lines", ui.Box { h: .Fixed { pt: code_h } }) { mut v =>
+                        for i in 0..lines.len() {
+                            if lines[i].upto > lines[i].from { let _ = v.paint_text(command[lines[i].from..lines[i].upto].clone().replace("\t", " "), ui.PaintText { at: ui.Rect.new(0.0, i.to_f32() * CODE_LEAD + 1.0, inner, 18.0), color: l.ink, font: ui.Font.sized(12.5, CODE) }) }
+                        }
+                        v.describe_label(command)
+                    }
+                }
+            }
+            if !beside { v.spacer("g5", .Fill, .Fixed { pt: 9.0 }); v.row("under", ui.Box { h: .Fixed { pt: ROUND }, align: .Center }) { mut v => answers(l, mut v, thread, id, always) } }
+        }
+    }
+}
+
+priv const CODE_LEAD: f32 = 19.0
+
+priv fn answers(l: Look, mut v: ui.View<Msg>, thread: u64, id: str, always: bool) {
+    v.row("do", ui.Box { w: .Hug, gap: BUTTON_GAP, align: .Center }) { mut v =>
+        answer(l, mut v, "no", "Deny", "Deny", false, .Answer { thread, ask: id.clone(), reply: .No })
+        if always { answer(l, mut v, "always", "Always", "Allow for this whole thread", false, .Answer { thread, ask: id.clone(), reply: .Always }) }
+        answer(l, mut v, "yes", "Allow", "Allow once", true, .Answer { thread, ask: id.clone(), reply: .Once })
+    }
+}
+
+priv fn answer(l: Look, mut v: ui.View<Msg>, key: str, label: str, says: str, strong: bool, move msg: Msg) {
+    let bg = if strong { l.ink } else { l.tint(l.raised, 0.07) }
+    let hover = if strong { ui.Color.mix_srgb(l.ink, l.sheet, 0.14) } else { l.tint(l.raised, 0.13) }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: ROUND }, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { radius: 16.0, bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(hover) }) }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(says)
+        v.text_box("t", label, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, if strong { l.sheet } else { l.ink })))
+    }
+}
+
+/// A new thread: the message box, with the project it's for.
+pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let bg = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
+    let ask = v.style(ink(24.0, TEXT_BOLD, l.ink))
+    let small = v.style(ink(13.0, TEXT, l.faint))
+    let read = read_w(width)
+    let pick = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.06)), bg: if s.over == .Pick && s.picking == .Project { .Some(l.tint(l.sheet, 0.08)) } else { .None } })
+    v.col("fresh", ui.Box { w: .Fixed { pt: width }, h: .Fill, align: .Center, style: bg }) { mut v =>
+        v.spacer("above", .Fill, .Fixed { pt: fresh_top(v.height()) - 52.0 })
+        v.row("ask", ui.Box { w: .Fixed { pt: read }, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
+            v.text_box("q", FRESH_ASK, .Hug, .Hug, ask)
+            v.row("project", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(7.0, 0.0), style: pick }) { mut v =>
+                v.on_click(.Pick(.Project))
+                v.describe_label("Project: ${s.projects[s.fresh.project].name}")
+                v.text_box("n", s.projects[s.fresh.project].name, .Hug, .Hug, ask)
+                icon(s, mut v, "o", "chevron-down", .Faint)
+            }
+        }
+        v.spacer("s1", .Fill, .Fixed { pt: 18.0 })
+        composer(s, mut v, s.fresh, 0, read)
+        v.spacer("s2", .Fill, .Fixed { pt: 10.0 })
+        v.row("under", ui.Box { w: .Fixed { pt: read }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
+            let places = [c for c in s.known_computers() if !s.folder_on(s.fresh.project, c).is_empty()]
+            let c = s.computers[s.fresh.computer]
+            if s.live && places.len() > 1 {
+                // It opens the list in the model menu, which is where the choice lives.
+                let open = s.over == .Pick && s.how_open == .Some(HowPart.Computer)
+                let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.06)), bg: if open { .Some(l.tint(l.sheet, 0.08)) } else { .None } })
+                v.row("where", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+                    v.on_click(.ChooseComputer)
+                    v.describe_label("Runs on ${c.name}")
+                    icon(s, mut v, "i", computer_icon(c), .Quiet)
+                    v.text_box("n", "On ${if c.here { "this${c.name[4..c.name.len()]}" } else { c.name }}", .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
+                    icon(s, mut v, "o", "chevron-down", .Faint)
+                }
+                v.text_box("bt", fit(mut v, if c.away.is_empty() { "in ${s.folder_on(s.fresh.project, s.fresh.computer)}" } else { "is away. It starts once it's back." }, ui.Font.sized(13.0, TEXT), read - 230.0), .Hug, .Hug, small)
+            } else {
+                icon(s, mut v, "b", "git-branch", .Faint)
+                v.text_box("bt", if s.live { "Works in ${s.folder_on(s.fresh.project, s.fresh.computer)}${if s.fresh.computer > 0 { " on ${s.computers[s.fresh.computer].name}" } else { "" }}" } else if s.settings.own_copy { "Works on its own copy, from ${s.fresh.branch}" } else { "Works in the project's folder, on ${s.fresh.branch}" }, .Hug, .Hug, small)
+            }
+            v.space()
+        }
+        v.spacer("s3", .Fill, .Fixed { pt: 20.0 })
+        let line = line_h(s, mut v, s.fresh, 0, read)
+        let h = v.height()
+        past_list(s, mut v, read, h - fresh_top(h) - line - 58.0 - 14.0)
+    }
+}
+
+pub const FRESH_ASK: str = "What needs doing in"

@@ -1,0 +1,116 @@
+namespace gush.core
+
+priv fn a_thread() -> Thread {
+    Thread { id: "t1", title: "", project: 0, agent: .Claude, model: "", effort: "", permission: "", computer: 0, status: .Idle, when: "" }
+}
+
+priv fn tell(mut t: Thread, seconds: u64, what: Happening) { t.hear(Entry { thread: "t1", number: t.last + 1, at_ms: 1_000_000 + seconds * 1000, what: what.clone() }) }
+
+test "a turn: words join up, steps group, and the end says how long it took" {
+    let t = a_thread()
+    tell(mut t, 0, .Sent { id: "m1", text: "Fix it" })
+    assert t.status == .Working
+    tell(mut t, 1, .Said { id: "a", more: "Let me " })
+    tell(mut t, 1, .Said { id: "a", more: "look." })
+    tell(mut t, 2, .StepBegan { id: "s1", step: Step { kind: .Read, what: "a.ts" } })
+    tell(mut t, 3, .StepBegan { id: "s2", step: Step { kind: .Run, what: "npm test" } })
+    assert t.items.len() == 2 && t.doing_said() == "Running npm test"
+    tell(mut t, 4, .StepEnded { id: "s1", step: Step { kind: .Read, what: "a.ts", note: "12 lines" } })
+    tell(mut t, 6, .StepEnded { id: "s2", step: Step { kind: .Run, what: "npm test", failed: true } })
+    tell(mut t, 7, .Said { id: "b", more: "Done." })
+    tell(mut t, 9, .Ended { stopped: false, problem: "" })
+    assert t.items.len() == 4
+    assert t.items[1] == .Says { text: "Let me look." }
+    assert t.items[2] is .Steps { steps, took, .. } && steps.len() == 2 && steps[0].note == "12 lines" && steps[1].failed && took == "4 s"
+    assert t.status == .Finished && t.doing_said() == ""
+    assert t.ran == "9 s"
+}
+
+test "the next turn's words don't join the last one's, also when the agent uses the same name" {
+    let t = a_thread()
+    tell(mut t, 0, .Sent { id: "m1", text: "One" })
+    tell(mut t, 1, .Said { id: "a", more: "First." })
+    tell(mut t, 2, .Ended { stopped: false, problem: "" })
+    tell(mut t, 3, .Sent { id: "m2", text: "Two" })
+    tell(mut t, 4, .Said { id: "a", more: "Second." })
+    assert t.items == [.You { text: "One" }, .Says { text: "First." }, .You { text: "Two" }, .Says { text: "Second." }]
+}
+
+test "your own message isn't shown twice" {
+    let t = a_thread()
+    t.items.push(.You { text: "Hi" })
+    t.sending = ["m1"]
+    tell(mut t, 0, .Sent { id: "m1", text: "Hi" })
+    tell(mut t, 1, .Sent { id: "m2", text: "From another window" })
+    assert t.items.len() == 2
+    assert t.sending.is_empty()
+}
+
+test "questions wait for you, become steps when answered, and leave the rest in place" {
+    let t = a_thread()
+    tell(mut t, 0, .Sent { id: "m1", text: "Go" })
+    tell(mut t, 1, .Asked { id: "q1", title: "Run this?", command: "rm a", why: "", can_always: false })
+    tell(mut t, 1, .Asked { id: "q2", title: "Run this?", command: "rm b", why: "", can_always: true })
+    tell(mut t, 1, .Said { id: "a", more: "Two " })
+    assert t.status == .NeedsYou
+    tell(mut t, 2, .Answered { id: "q1", reply: .No, by_person: true })
+    assert t.status == .NeedsYou
+    tell(mut t, 3, .Answered { id: "q2", reply: .Once, by_person: true })
+    assert t.status == .Working
+    tell(mut t, 3, .Said { id: "a", more: "files." })
+    // What you answered stays, as steps.
+    assert t.items.len() == 3 && t.items[1] == .Says { text: "Two files." } && t.items[2] is .Steps { steps, .. } && [x.note.clone() for x in steps] == ["You said no", "You allowed it"]
+}
+
+test "a turn that goes wrong says why, and one you stopped isn't a failure" {
+    let t = a_thread()
+    tell(mut t, 0, .Sent { id: "m1", text: "Go" })
+    tell(mut t, 1, .Asked { id: "q1", title: "Run this?", command: "rm a", why: "", can_always: false })
+    tell(mut t, 2, .Ended { stopped: false, problem: "No internet." })
+    assert t.status == .Failed
+    assert t.items == [.You { text: "Go" }, .Note { text: "No internet.", bad: true }]
+    tell(mut t, 3, .Sent { id: "m2", text: "Again" })
+    assert t.status == .Working
+    tell(mut t, 4, .Ended { stopped: true, problem: "" })
+    assert t.status == .Idle && t.stopped
+}
+
+test "times and names are short" {
+    assert span(400) == "1 s" && span(69_000) == "1 min 9 s" && span(7_500_000) == "2 h 5 min"
+    assert ago(30_000) == "now" && ago(130_000) == "2m" && ago(90_000_000) == "1d"
+    assert title_from("  Fix the ferry\nand more") == "Fix the ferry"
+    let long = title_from("Find out why two people could book the last seat on the ferry yesterday evening and make sure of it")
+    assert long.ends_with("…") && long.len() < 84
+}
+
+test "what a window keeps comes back the same, and older files still read" {
+    let d = Desk { projects: [KeptProject { name: "a", folder: "/a" }], shown: ["t1"] }
+    d.threads.push(KeptThread { id: "t1", title: "Fix", folder: "/a", agent: .Codex, seen: 4 })
+    assert read_desk(d.text())? == d
+    assert read_desk("{}")? == Desk {}
+}
+
+test "an answer stays in the conversation as one of the steps" {
+    let t = a_thread()
+    tell(mut t, 0, .Sent { id: "m1", text: "Go" })
+    tell(mut t, 1, .Asked { id: "q1", title: "Run this?", command: "npm test", why: "", can_always: true })
+    tell(mut t, 5, .Answered { id: "q1", reply: .Always, by_person: true })
+    tell(mut t, 7, .StepEnded { id: "s1", step: Step { kind: .Run, what: "npm test" } })
+    assert t.items.len() == 2
+    assert t.items[1] is .Steps { steps, took, .. } && steps.len() == 2 && steps[0].kind == .Answer && steps[0].what == "npm test" && steps_said(steps.view_of()) == "Ran 1 command, asked you once" && took == "2 s"
+    // One the agent decided by itself leaves nothing.
+    tell(mut t, 8, .Asked { id: "q2", title: "Run this?", command: "ls", why: "", can_always: true })
+    tell(mut t, 8, .Answered { id: "q2", reply: .No, by_person: false })
+    assert t.items.len() == 2
+}
+
+test "how full the context is, as far as that's known" {
+    let t = a_thread()
+    assert t.full() is .None
+    tell(mut t, 0, .Used { tokens: 50_000, limit: 0, cost_usd: 0.0 })
+    assert t.full() is .None
+    tell(mut t, 1, .Used { tokens: 50_000, limit: 200_000, cost_usd: 0.0 })
+    // Not said again, so it's still the same.
+    tell(mut t, 2, .Used { tokens: 171_000, limit: 0, cost_usd: 0.0 })
+    assert t.full() == .Some(86)
+}

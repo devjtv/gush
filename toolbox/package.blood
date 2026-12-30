@@ -1,0 +1,7 @@
+/// What agents may ask Gush to do, and the rules for it. Pure: it can't touch files, the network
+/// or other programs.
+Package {
+    name: "gush.toolbox"
+    caps: []
+    deps: [Dep { name: "gush.core" }]
+}

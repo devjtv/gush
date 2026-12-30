@@ -1,0 +1,142 @@
+namespace gush
+
+priv fn typed(mut s: State, text: str) { for g in text.split("") { if !g.is_empty() { update(mut s, .Write { side: 0, first: 0, ask: .Put(g.clone()) }) } } }
+
+priv fn offered(s: State) -> Vec<str> { if s.offer is .Some(o) { [r.name.clone() for r in o.rows] } else { [] } }
+
+priv fn page() -> State {
+    let s = sample(Look.graphite())
+    s.panes = [0]
+    s.threads[0].draft = ""
+    s
+}
+
+test "@ finds files and # only threads" {
+    let s = page()
+    typed(mut s, "see @seats")
+    assert offered(s)[0] == "seats.ts"
+    update(mut s, .TakeOffer(0))
+    assert s.threads[0].draft == "see @src/booking/seats.ts " && s.offer is .None && s.writing(0).caret == s.threads[0].draft.len()
+    typed(mut s, "#")
+    assert !offered(s).is_empty() && !offered(s).any({ n => n.contains(".ts") }) && !offered(s).contains(s.threads[0].title)
+    typed(mut s, "zzzz")
+    assert s.offer is .None
+}
+
+test "an arrow and Escape work on the menu, and it stays away for that sign" {
+    let s = page()
+    typed(mut s, "@")
+    let n = offered(s).len()
+    assert n > 2 && s.at == 0
+    update(mut s, .Move { down: true })
+    assert s.at == 1 && offered(s).len() == n
+    update(mut s, .Move { down: false })
+    update(mut s, .Move { down: false })
+    assert s.at == n - 1
+    typed(mut s, "s")
+    assert s.at == 0
+    update(mut s, .ShutOffer)
+    typed(mut s, "ea")
+    assert s.offer is .None && s.threads[0].draft == "@sea"
+    typed(mut s, " @se")
+    assert s.offer is .Some(_)
+    update(mut s, .ToggleSearch)
+    assert s.offer is .None
+}
+
+test "what's named goes out in one piece, and the cursor goes around it" {
+    let s = page()
+    let title = s.threads[1].title.clone()
+    typed(mut s, "#")
+    let at = offered(s).find_index({ n => n == title }) ?? 0
+    update(mut s, .TakeOffer(at))
+    let whole = s.threads[0].draft.clone()
+    assert whole.starts_with("#") && s.named_at(0, whole).len() == 1
+    let step = WriteAsk.Step { unit: .Grapheme, right: false, extend: false }
+    update(mut s, .Write { side: 0, first: 0, ask: step.clone() })
+    update(mut s, .Write { side: 0, first: 0, ask: step.clone() })
+    assert s.writing(0).caret == 0
+    update(mut s, .Write { side: 0, first: 0, ask: .Step { unit: .Grapheme, right: true, extend: false } })
+    assert s.writing(0).caret == whole.len() - 1
+    update(mut s, .Write { side: 0, first: 0, ask: .Erase { unit: .Grapheme, right: false } })
+    assert s.threads[0].draft == " "
+    update(mut s, .Write { side: 0, first: 0, ask: .Undo })
+    assert s.threads[0].draft == whole
+}
+
+test "a named thread goes along by its number" {
+    let s = page()
+    s.threads[0].status = .Idle
+    typed(mut s, "#")
+    update(mut s, .TakeOffer(0))
+    let sent = gush.core.with_threads("x", s.threads_named(0, s.threads[0].draft))
+    assert gush.core.threads_in(sent).len() == 1
+    update(mut s, .Send(0))
+    let last = s.threads[0].items[s.threads[0].items.len() - 1].clone()
+    assert last is .You { text } && gush.core.threads_in(text).len() == 1
+}
+
+test "chips don't change what's read or copied" {
+    let line = said_lines("Look at @src/a.ts, not `@b.ts`.")[0].clone()
+    let p = Piece { keys: [], text: line.clone() }
+    assert line.contains(CHIP) && p.shown() == "Look at @src/a.ts, not @b.ts." && line.split(CHIP).len() == 3
+}
+
+test "files are asked for once, on the computer the thread is on" {
+    let s = page()
+    s.live = true
+    s.now_ms = 50_000
+    s.want_files(0, 10_000, true)
+    let n = s.asks.len()
+    s.want_files(0, 10_000, true)
+    assert s.asks.len() == n && s.asks.any({ a => a is .Files { .. } })
+    s.take_files("", gush.core.FileList { folder: s.folder_on(s.threads[0].project, 0), files: ["one.md"] })
+    assert s.named_at(0, "@one.md").len() == 1
+}
+
+test "a press on a row of the menu names it" {
+    let s = page()
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(4000, 1440.0, 900.0)
+    defer scene.close()
+    typed(mut s, "see @seats")
+    for _ in 0..40 { scene.now_ns += 16_000_000; let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    let r = scene.rect_of(names_id()) ?? ui.Rect.zero()
+    assert r.w > 100.0
+    scene.input_with(mut s, .Down { x: r.x + 60.0, y: r.y + 20.0 }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+    scene.input_with(mut s, .Up { x: r.x + 60.0, y: r.y + 20.0 }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+    assert s.threads[0].draft == "see @src/booking/seats.ts "
+}
+
+test "/ starts a message with a command, and only there" {
+    let s = page()
+    s.threads[0].status = .Idle
+    typed(mut s, "/co")
+    assert offered(s)[0] == "/commit" || offered(s)[0] == "/compact"
+    typed(mut s, "de")
+    assert offered(s) == ["/code-review"]
+    update(mut s, .TakeOffer(0))
+    assert s.threads[0].draft == "/code-review " && s.offer is .None
+    typed(mut s, "the /co")
+    assert s.offer is .None && s.named_at(0, s.threads[0].draft).len() == 1
+    s.threads[0].draft = ""
+    // Written in full, so Enter sends it.
+    typed(mut s, "/commit")
+    assert s.offer is .None
+    s.threads[0].draft = ""
+    typed(mut s, "/etc/hosts")
+    assert s.offer is .None
+}
+
+test "a list that comes in late still opens the menu" {
+    let s = page()
+    s.known_skills = []
+    typed(mut s, "/ti")
+    assert s.offer is .None
+    let list = gush.core.SkillList { agent: s.threads[0].agent, folder: s.folder_on(0, 0), all: [gush.core.Skill { name: "tide", put: "/tide" }] }
+    s.take_skills("", list)
+    assert offered(s) == ["/tide"]
+    update(mut s, .ShutOffer)
+    s.take_skills("", list)
+    assert s.offer is .None
+}

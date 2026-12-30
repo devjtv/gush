@@ -1,0 +1,21 @@
+namespace gush.core
+
+priv fn m(id: str, name: str, maker: str, efforts: Vec<str>) -> Model { Model { id: id.clone(), name: name.clone(), maker: maker.clone(), efforts: efforts.clone() } }
+
+test "a model gets the effort that was chosen, or the nearest it has" {
+    let a = m("a", "A", "", ["low", "high", "max"])
+    assert a.effort_for("high") == "high" && a.effort_for("High") == "high" && a.effort_for("Extra high") == "high"
+    assert a.effort_for("none") == "low" && a.effort_for("medium") == "low" && a.effort_for("") == "high"
+    assert m("b", "B", "", []).effort_for("high") == ""
+    // Words nobody has heard of are still offered.
+    assert m("c", "C", "", ["thinking"]).effort_for("high") == "thinking" && effort_name("thinking") == "Thinking" && effort_name("xhigh") == "Extra high"
+}
+
+test "searching needs every word, and puts names that begin with it first" {
+    let l = ModelList { agent: .OpenCode, models: [m("or/z/glm-5", "GLM 5", "OpenRouter", []), m("or/x/big-glm", "Big GLM", "OpenRouter", []), Model { free: true, ..m("or/g/gemma:free", "Gemma 4", "OpenRouter", []) }, m("zai/glm-5", "GLM 5", "Z.ai", [])] }
+    assert l.search("glm") == [0, 3, 1]
+    assert l.search("glm z.ai") == [3] && l.search("free") == [2] && l.search("GEM router") == [2]
+    // Loose letters count only when nothing else fits.
+    assert l.search("gma") == [2] && l.search("qqq").is_empty()
+    assert l.find("Gemma 4") == .Some(2) && l.find("zai/glm-5") == .Some(3) && l.find("") is .None
+}

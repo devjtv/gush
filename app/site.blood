@@ -1,0 +1,236 @@
+/// The site panel: where this project is online, and importing and deploying it.
+namespace gush
+
+pub fn site_panel(s: State, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let p = s.site_project()
+    let site = s.projects[p].site
+    let inner = width - 1.0 - 36.0
+    v.scroll("site", ui.Box { h: .Fill, gap: 26.0, pad: ui.Insets { left: 18.0, top: 4.0, right: 18.0, bottom: 24.0 } }) { mut v =>
+        if site.online() {
+            server(s, mut v, site, inner)
+            if s.asking is .Some(way) { confirm(s, mut v, site, way, inner) }
+            else if site.run is .Some(run) { progress(s, mut v, run, inner) }
+            // These jump down to make room for the steps, so they fade in there instead of sliding across them.
+            let key = if s.asking is .Some(_) { "below-asking" } else if site.run is .Some(_) { "below-run" } else { "below" }
+            v.col(key, ui.Box { gap: 26.0, style: v.style(arrives(ui.Style {})) }) { mut v =>
+                local(s, mut v, site)
+                if !site.past.is_empty() { history(s, mut v, site, inner) }
+            }
+        } else {
+            v.col("none", ui.Box { gap: 14.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                nothing_here(l, mut v, "${s.projects[p].name} has no site yet", "Add the server it runs on, and you can deploy to it and import its database from here.", inner)
+                button(l, mut v, "add", "Set up its site", true, l.sheet, .SetUpSite)
+            }
+        }
+    }
+}
+
+priv fn server(s: State, mut v: ui.View<Msg>, site: gush.core.Site, inner: f32) {
+    let l = s.look
+    let e = site.environments[std.num.min(s.env, site.environments.len() - 1)]
+    let address = v.style(ink(17.0, TEXT_BOLD, l.ink))
+    let code = v.style(ink(12.5, CODE, l.quiet))
+    let small = v.style(ink(13.0, TEXT, l.quiet))
+    let faint = v.style(ink(12.5, TEXT, l.faint))
+    let warn = v.style(ink(13.0, TEXT, l.needs))
+    v.col("server", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            let names: Vec<str> = [e.name.clone() for e in site.environments]
+            choices(l, mut v, "which", names.view_of(), std.num.min(s.env, names.len() - 1), |i: u64| -> Msg { .PickEnv(i) })
+            v.space()
+            tool(s, mut v, "edit", "pencil", "Site settings", false, l.sheet, .OpenSettings(s.site_project()))
+        }
+        if e.host.is_empty() {
+            v.col("unset", ui.Box { gap: 14.0 }) { mut v =>
+                nothing_here(l, mut v, "${e.name} isn't set up yet", "It needs a server and a user to sign in as.", inner)
+                button(l, mut v, "finish", "Finish setting up", true, l.sheet, .OpenSettings(s.site_project()))
+            }
+            return
+        }
+        let st = v.style(arrives(ui.Style {}))
+        v.col("env${s.env}", ui.Box { gap: 14.0, style: st }) { mut v =>
+        v.col("where", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("url", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                let shown = fit(mut v, e.url, ui.Font.sized(17.0, TEXT_BOLD), inner - 30.0)
+                v.text_box("u", shown, .Hug, .Hug, address)
+                icon(s, mut v, "o", "external-link", .Faint)
+            }
+            v.text("s", fit(mut v, "${e.user}@${e.host}:${e.root}", ui.Font.sized(12.5, CODE), inner), code)
+        }
+        v.col("facts", ui.Box { gap: 8.0 }) { mut v =>
+            let branch = s.threads[s.shown()].branch
+            v.row("branch", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+                icon(s, mut v, "i", "git-branch", .Faint)
+                let mine = e.takes(branch)
+                let said = if mine { "This thread's branch belongs here" } else { "Takes ${e.branch}. This thread is on $branch" }
+                v.text_box("t", fit(mut v, said, ui.Font.sized(13.0, TEXT), inner - 26.0), .Hug, .Hug, if mine { small } else { warn })
+            }
+            v.row("live", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+                icon(s, mut v, "i", "shield", .Faint)
+                v.text_box("t", if e.live { "Live site. Agents have to ask before changing it" } else { "Not live. Agents can work on it" }, .Hug, .Hug, small)
+            }
+        }
+        if s.asking is .None && site.run is .None {
+            v.row("do", ui.Box { align: .Center, gap: BUTTON_GAP }) { mut v =>
+                button(l, mut v, "deploy", "Deploy…", true, l.sheet, .AskRun(.Deploy))
+                button(l, mut v, "import", "Import…", false, l.sheet, .AskRun(.Import))
+                v.spacer("sp", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+                if !e.deployed.is_empty() { v.text_box("last", "Deployed ${e.deployed}", .Hug, .Hug, faint) }
+            }
+        }
+        }
+    }
+}
+
+/// Everything that's about to happen, before it does.
+priv fn confirm(s: State, mut v: ui.View<Msg>, site: gush.core.Site, way: gush.core.Way, inner: f32) {
+    let l = s.look
+    let e = site.environments[s.env]
+    let steps = site.steps(e, way)
+    let head = v.style(ink(15.0, TEXT_BOLD, l.ink))
+    let says = match way {
+        .Import => "Replaces the database on your computer with the one from ${e.name}. A copy of yours is saved first."
+        .Deploy => if e.live { "This is the live site. Visitors see the changes straight away." } else { "Sends your latest work to ${e.name}." }
+    }
+    v.col("confirm${s.env}", ui.Box { gap: 14.0, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        v.col("say", ui.Box { gap: 6.0 }) { mut v =>
+            v.text("h", if way == .Deploy { "Deploy to ${e.name}?" } else { "Import from ${e.name}?" }, head)
+            paragraph(l, mut v, "w", says, inner, 13.0, 20.0, TEXT, if way == .Deploy && e.live { l.needs } else { l.quiet })
+        }
+        let branch = s.threads[s.shown()].branch
+        if way == .Deploy && !e.takes(branch) {
+            let warning = "${e.name} takes ${e.branch}. This thread's changes are on $branch, so they aren't included."
+            paragraph(l, mut v, "branch", warning, inner, 13.0, 20.0, TEXT, l.needs)
+        }
+        v.col("steps", ui.Box {}) { mut v => for i in 0..steps.len() { run_step(s, mut v, i, steps[i], i + 1 == steps.len(), .Idle, inner) } }
+        v.row("do", ui.Box { align: .Center, gap: BUTTON_GAP }) { mut v =>
+            button(l, mut v, "go", if way == .Deploy { "Deploy to ${e.name}" } else { "Import from ${e.name}" }, true, l.sheet, .StartRun { trial: false })
+            button(l, mut v, "try", "Trial run", false, l.sheet, .StartRun { trial: true })
+            button(l, mut v, "no", "Cancel", false, l.sheet, .CancelRun)
+        }
+    }
+}
+
+priv fn progress(s: State, mut v: ui.View<Msg>, run: gush.core.Run, inner: f32) {
+    let l = s.look
+    let head = v.style(ink(15.0, TEXT_BOLD, if run.status == .Failed { l.failed } else { l.ink }))
+    let small = v.style(ink(13.0, TEXT, l.faint))
+    let deploy = run.way == .Deploy
+    let said = match run.status {
+        .Failed => if deploy { "Deploy stopped" } else { "Import stopped" }
+        .Finished | .Idle => if deploy { "Deployed to ${run.environment}" } else { "Imported from ${run.environment}" }
+        _ => if deploy { "Deploying to ${run.environment}" } else { "Importing from ${run.environment}" }
+    }
+    v.col("run", ui.Box { gap: 12.0, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        v.row("h", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+            v.text_box("t", said, .Hug, .Hug, head)
+            v.text_box("s", if run.trial { "trial run, ${run.took}" } else { run.took }, .Hug, .Hug, small)
+        }
+        v.col("steps", ui.Box {}) { mut v => for i in 0..run.steps.len() { run_step(s, mut v, i, run.steps[i], i + 1 == run.steps.len(), run.status, inner) } }
+        v.row("do", ui.Box { align: .Center, gap: BUTTON_GAP }) { mut v =>
+            if run.status == .Working { button(l, mut v, "stop", "Stop", false, l.sheet, .StopRun) }
+            else {
+                if run.status == .Failed { button(l, mut v, "again", "Try again…", true, l.sheet, .AskRun(run.way)) }
+                button(l, mut v, "close", "Close", false, l.sheet, .CloseRun)
+            }
+            v.spacer("sp", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+            quiet_button(l, mut v, "log", "Full log", .Nothing)
+        }
+    }
+}
+
+/// One step on the line. `run` is how the whole run is going, or idle before it starts.
+priv fn run_step(s: State, mut v: ui.View<Msg>, at: u64, st: gush.core.RunStep, last: bool, run: gush.core.Status, inner: f32) {
+    let l = s.look
+    let clock = s.clock
+    let begun = st.status != .Idle
+    let c = match st.status { .Idle => l.line, .Finished => l.finished, .Working => l.working, .Failed => l.failed, .NeedsYou => l.needs }
+    let waiting = run != .Idle && !begun
+    let name = v.style(ink(13.0, if st.status == .Working || st.status == .Failed { TEXT_MEDIUM } else { TEXT }, if waiting { l.faint } else { l.ink }))
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    let h: f32 = 30.0 + (if st.command.is_empty() { 0.0 } else { 34.0 }) + (if st.note.is_empty() { 0.0 } else { 21.0 })
+    let side = if st.side == .Here { "your computer" } else { "server" }
+    v.row_ix(at, ui.Box { h: .Fixed { pt: h } }) { mut v =>
+        v.canvas("line", ui.Size { w: 24.0, h }) { mut p, _ =>
+            let plain = ui.canvas.StrokeStyle { width: 2.0, ink: if st.status == .Finished { l.soft(l.finished, 0.6) } else { l.line } }
+            if at > 0 { p.line(spot(6.0, 0.0), spot(6.0, 10.0), ui.canvas.StrokeStyle { ink: if begun && st.status != .Failed { l.soft(l.finished, 0.6) } else { l.line }, ..plain }) }
+            if !last { p.line(spot(6.0, 20.0), spot(6.0, h), plain) }
+            let dot = ui.canvas.StrokeStyle { width: if begun { 9.0 } else { 7.0 }, ink: c, caps: ui.CAP_ROUND }
+            p.line(spot(6.0, 15.0), spot(6.0, 15.01), dot)
+            if st.status == .Working { p.line(spot(6.0, 15.0), spot(6.0, 15.01), ui.canvas.StrokeStyle { width: 15.0, ink: c.with_alpha(0.21 + 0.14 * std.f32.cos(clock / RUN_S * 3.1415927)), ..dot }) }
+        }
+        v.decorative()
+        v.col("words", ui.Box { w: .Fixed { pt: inner - 24.0 } }) { mut v =>
+            v.row("n", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0 }) { mut v =>
+                v.text_box("t", fit(mut v, st.name, ui.Font.sized(13.0, TEXT_MEDIUM), inner - 130.0), .Hug, .Hug, name)
+                v.space()
+                v.text_box("s", if st.took.is_empty() { side } else { st.took }, .Hug, .Hug, small)
+            }
+            if !st.command.is_empty() {
+                let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.06)), radius: 6.0 })
+                let code = v.style(ink(12.0, CODE, l.quiet))
+                v.row("c", ui.Box { h: .Fixed { pt: 27.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: box }) { mut v =>
+                    v.text_box("t", fit(mut v, st.command, ui.Font.sized(12.0, CODE), inner - 46.0), .Hug, .Hug, code)
+                }
+            }
+            if !st.note.is_empty() {
+                let note = v.style(ink(12.5, TEXT, if st.status == .Failed { l.failed } else { l.faint }))
+                v.text("why", fit(mut v, st.note, ui.Font.sized(12.5, TEXT), inner - 26.0), note)
+            }
+        }
+    }
+}
+
+priv fn heading(l: Look, mut v: ui.View<Msg>, text: str) {
+    let head = v.style(ink(13.0, TEXT_BOLD, l.ink))
+    v.row("head", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v => v.text_box("t", text, .Hug, .Hug, head) }
+}
+
+priv fn local(s: State, mut v: ui.View<Msg>, site: gush.core.Site) {
+    let l = s.look
+    let small = v.style(ink(13.0, TEXT, l.quiet))
+    let faint = v.style(ink(12.5, TEXT, l.faint))
+    v.col("local", ui.Box { gap: 4.0 }) { mut v =>
+        heading(l, mut v, "On your computer")
+        v.row("up", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 9.0 }) { mut v =>
+            icon(s, mut v, "i", "monitor", .Faint)
+            v.text_box("u", site.local, .Hug, .Hug, small)
+            v.space()
+            v.text_box("s", if site.local_up { "Running" } else { "Nothing answers there" }, .Hug, .Hug, faint)
+        }
+        for i in 0..std.num.min(2, site.copies.len()) {
+            let c = site.copies[i]
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0 }) { mut v =>
+                icon(s, mut v, "i", "database", .Faint)
+                v.text_box("w", "Database from ${c.when}", .Hug, .Hug, small)
+                v.text_box("z", c.size, .Hug, .Hug, faint)
+                v.space()
+                quiet_button(l, mut v, "back", "Restore…", .Nothing)
+            }
+        }
+    }
+}
+
+priv fn history(s: State, mut v: ui.View<Msg>, site: gush.core.Site, inner: f32) {
+    let l = s.look
+    let small = v.style(ink(13.0, TEXT, l.quiet))
+    let faint = v.style(ink(12.5, TEXT, l.faint))
+    v.col("past", ui.Box { gap: 1.0 }) { mut v =>
+        heading(l, mut v, "Earlier")
+        for i in 0..site.past.len() {
+            let r = site.past[i]
+            let said = if r.way == .Deploy { if r.status == .Failed { "Deploy to ${r.environment} stopped" } else { "Deployed to ${r.environment}" } } else { "Imported from ${r.environment}" }
+            let over = v.hover_within(v.scope_id().child("r$i"))
+            v.row("r$i", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }) { mut v =>
+                wash(mut v, over, inner, 30.0, l.tint(l.sheet, 0.05))
+                v.on_click(.Nothing)
+                mark(s, mut v, "m", r.status, 16.0)
+                v.text_box("t", said, .Hug, .Hug, small)
+                v.text_box("k", r.took, .Hug, .Hug, faint)
+                v.space()
+                v.text_box("w", r.when, .Hug, .Hug, faint)
+            }
+        }
+    }
+}

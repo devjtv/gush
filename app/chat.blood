@@ -1,0 +1,401 @@
+/// A conversation: what you said in bubbles, what the agent said across the full width, and what was done in between.
+namespace gush
+
+/// Where a thread sits in the row of threads.
+@derive(Copy)
+/// `room` is what the last one keeps free at its right for the window's buttons and the right side's own.
+pub struct Spot { pub first: bool, pub corner: bool, pub room: f32 }
+
+pub fn pane(s: State, mut v: ui.View<Msg>, at: u64, width: f32, spot: Spot) {
+    let l = s.look
+    let id = s.panes[at]
+    let t = s.threads[id]
+    let edge = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
+    let talk = v.style(arrives(ui.Style {}))
+    let gap = v.style(ui.Style { bg: .Some(l.line) })
+    v.row("pane$at", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: edge }) { mut v =>
+        if !spot.first { v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: gap }) }
+        v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            header(s, mut v, at, t, width, if spot.corner { spot.room } else { 0.0 })
+            let read = read_w(width)
+            if s.in_terminal(id) { leaving(s, mut v, id); terminal(s, mut v, id, .Agent); return }
+            find_box(s, mut v, t, at)
+            v.stack("talks", ui.Box { h: .Fill }) { mut v =>
+                v.scroll("talk", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 24.0 } }) { mut v =>
+                    v.row("mid", ui.Box { justify: .Center }) { mut v =>
+                        v.col("lines$id", ui.Box { w: .Fixed { pt: read }, style: talk }) { mut v =>
+                            for i in 0..t.items.len() { item(s, mut v, id, i, read) }
+                            tail(s, mut v, t, read)
+                            limit_box(s, mut v, t, read)
+                        }
+                    }
+                    picks(mut v, at)
+                }
+                fade(mut v, l.sheet)
+                to_end(s, mut v, at, t)
+            }
+            v.row("write", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: WRITE_LOW } }) { mut v =>
+                composer(s, mut v, t, at, read)
+            }
+        }
+    }
+}
+
+/// Shows once you're away from the end of a chat, with what has come in since.
+priv fn to_end(s: State, mut v: ui.View<Msg>, pane: u64, t: gush.core.Thread) {
+    let had: Option<u64> = .None
+    for a in s.away { if a.0 == t.id { had = .Some(a.1) } }
+    let live = had is .Some(_)
+    let seen = std.f32.clamp(v.spring("end-seen$pane", if live { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
+    if !live && seen < 0.01 { return }
+    let l = s.look
+    let new = had is .Some(n) && t.items.len() > n
+    let around = v.style(ui.Style { opacity: std.num.max(seen, if live { 0.02 } else { 0.0 }), blocks_input: false })
+    let st = v.style(ui.Style { scale: 0.92 + 0.08 * seen, bg: .Some(l.raised), hover_bg: .Some(l.tint(l.raised, 0.07)), radius: 15.0, border_w: 1.0, border: .Some(l.line), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if l.dark { 0.35 } else { 0.12 } })
+    v.col("end", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 }, style: around }) { mut v =>
+        v.row("go", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(if new { 11.0 } else { 7.0 }, 0.0), style: st }) { mut v =>
+            if live { v.on_click(.ToEnd(pane)) }
+            v.describe_label("To the newest message")
+            icon(s, mut v, "i", "arrow-down", if new { .Ink } else { .Quiet })
+            if new { v.text_box("t", "New", .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.ink))) }
+        }
+    }
+}
+
+priv fn header(s: State, mut v: ui.View<Msg>, at: u64, t: gush.core.Thread, width: f32, caption: f32) {
+    let l = s.look
+    let split = s.panes.len() > 1
+    let front = !split || s.focus == at
+    let font = ui.Font.sized(14.0, TEXT_BOLD)
+    let title = v.style(ui.Style { font, color: .Some(if front { l.ink } else { l.quiet }) })
+    let small = v.style(ink(13.0, TEXT, l.faint))
+    let more = v.style(ink(12.5, TEXT_MEDIUM, l.finished))
+    let less = v.style(ink(12.5, TEXT_MEDIUM, l.failed))
+    let added: u64 = 0
+    let removed: u64 = 0
+    for c in t.changes { added += c.added; removed += c.removed }
+    let count = ui.Font.sized(12.5, TEXT_MEDIUM)
+    let chip = if t.changes.is_empty() { 0.0 } else { 48.0 + v.measure_text("+$added", count) + v.measure_text("−$removed", count) }
+    let room = width - 32.0 - caption - chip - (if split { 60.0 } else { 28.0 }) - 24.0
+    // The project's name goes first when there isn't room for both.
+    let project = "${s.projects[t.project].name}${if t.computer > 0 { " on ${s.computers[t.computer].name}" } else { "" }}"
+    let both = v.measure_text(t.title, font) + 10.0 + v.measure_text(project, ui.Font.sized(13.0, TEXT)) <= room
+    let said = fit(mut v, t.title, font, room)
+    let swap = v.style(arrives(ui.Style {}))
+    v.row("head${s.panes[at]}", ui.Box { style: swap, h: .Fixed { pt: TOP_H }, align: .Center, gap: 2.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0 + caption, bottom: 0.0 } }) { mut v =>
+        if s.naming_thread is .Some((id, text)) && id == t.id {
+            let under = l.tint(l.sheet, 0.06)
+            let typing = v.style(ui.Style { font, color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(under), radius: 7.0, pad: ui.Insets.xy(8.0, 0.0) })
+            v.field("name", "The thread's name", text, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: typing }) { move typed => .ThreadCalled(move typed) }
+            v.on_key(.Enter, ui.Mods {}, .ThreadNamed(true))
+            v.on_key(.Escape, ui.Mods {}, .ThreadNamed(false))
+            v.spacer("g", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            words_button(l, mut v, "save", "Save", l.ink, l.sheet, .ThreadNamed(true))
+            return
+        }
+        // It sits a little further out, so the name stays where it was without the button around it.
+        v.row("called", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.glass(l.sheet, 0.06)) }) }) { mut v =>
+            v.on_click(.NameThread(at))
+            v.describe_label("Rename ${t.title}")
+            v.text_box("t", said, .Hug, .Hug, title)
+        }
+        if both { v.text_box("p", project, .Hug, .Hug, small) }
+        v.space()
+        v.row("tools", ui.Box { w: .Hug, align: .Center, gap: TOOL_GAP }) { mut v =>
+            if !t.changes.is_empty() {
+                let on = s.side_open && s.tab == .Changes && s.focus == at
+                let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.08)), bg: if on { .Some(l.tint(l.sheet, 0.10)) } else { .None } })
+                v.row("changes", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+                    v.on_click(.ChangesOf(at))
+                    v.describe_label("Changes")
+                    icon(s, mut v, "i", "file-diff", .Quiet)
+                    if added > 0 || removed == 0 { v.text_box("a", "+$added", .Hug, .Hug, more) }
+                    if removed > 0 { v.text_box("r", "−$removed", .Hug, .Hug, less) }
+                }
+            }
+            term_button(s, mut v, s.panes[at])
+            if split { tool(s, mut v, "close", "x", "Close this side", false, l.sheet, .ClosePane(at)) }
+        }
+    }
+}
+
+/// Between the chat and the agent's own terminal. It isn't there before the conversation has begun.
+priv fn term_button(s: State, mut v: ui.View<Msg>, thread: u64) {
+    let on = s.in_terminal(thread)
+    let t = s.threads[thread]
+    if s.live && !on && (t.session.is_empty() || s.old_on(t.computer)) { return }
+    let busy = !on && (t.status == .Working || t.status == .NeedsYou)
+    let says = if on { "Back to the chat" } else if busy && s.live { "Its terminal opens once it's done" } else { "Open this conversation in its terminal" }
+    tool(s, mut v, "term", "terminal", says, on, s.look.sheet, if s.live && !busy { .FlipTerminal { thread, sure: false } } else { .Nothing })
+}
+
+priv fn item(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, read: f32) {
+    let l = s.look
+    let it = s.threads[thread].items[at]
+    // It's asked on top of the message box.
+    if it is .Ask { .. } { return }
+    // Helpers that were started together stay together.
+    let together = it is .Helper(_) && at + 1 < s.threads[thread].items.len() && s.threads[thread].items[at + 1] is .Helper(_)
+    // A new message rises into place.
+    let fresh = v.style(arrives(ui.Style { enter_dy: 8.0 }))
+    v.col("i$at", ui.Box { w: .Fixed { pt: read }, style: fresh, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if together { 8.0 } else { 18.0 } } }) { mut v =>
+        match it {
+            .You { text } => bubble(s, mut v, thread, at, text, read)
+            .Says { text } => prose(s, mut v, "says", text, read, s.shade(thread, at))
+            .Steps { steps, took, open } => {
+                work(s, mut v, thread, at, steps.view_of(), took, open, read)
+                let shots = s.shots_in(thread, steps.view_of())
+                if !shots.is_empty() { shot_rows(s, mut v, shots, read, false) }
+            }
+            .Ask { .. } => {}
+            .Helper(c) => helper_card(s, mut v, thread, at, c, read)
+            .FromAgent { from, text } => from_agent(s, mut v, thread, at, from, text, read)
+            .Note { text, bad } => {
+                let part = Piece { keys: [], text: text.clone(), size: 13.0, lead: 20.0 }
+                marked_paragraph(l, mut v, s.widths, "note", part, read, if bad { l.failed } else { l.faint }, s.shade(thread, at).of(0, part.shown().len()))
+            }
+        }
+    }
+    let changed = s.changed_in(thread, at)
+    if !changed.is_empty() { changed_card(s, mut v, thread, at, changed, read) }
+}
+
+/// The widest a bubble gets, and how many lines it shows before it asks.
+const BUBBLE_W: f32 = 560.0
+priv const BUBBLE_LINES: u64 = 14
+
+/// What you said, at the right and only as wide as it has to be.
+fn bubble(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, whole: str, read: f32) {
+    let l = s.look
+    let (text, sent) = gush.core.without_files(whole)
+    // Pictures show themselves, right under the bubble.
+    let shots = s.shots_of(sent)
+    let files = [f.clone() for f in sent if !shots.any({ x => x.key == "file:$f" })]
+    let most = std.num.min(BUBBLE_W, read - 36.0) - 34.0
+    let lines = said_lines(whole)
+    let threads = gush.core.threads_in(whole)
+    let all: u64 = 0
+    let wide: f32 = 0.0
+    let shown: u64 = 0
+    let open = s.opened.contains((thread, at))
+    for line in lines {
+        let laid = lay(mut v, s.widths, line, most, 15.0, TEXT)
+        all += laid.lines
+        if open || all <= BUBBLE_LINES || shown == 0 { shown += 1; wide = std.num.max(wide, laid.wide) }
+    }
+    let more = if shown < lines.len() { "Show all $all lines" } else if open && all > BUBBLE_LINES { "Show less" } else { "" }
+    let shade = s.shade(thread, at)
+    let font = ui.Font.sized(12.5, TEXT_MEDIUM)
+    if !more.is_empty() { wide = std.num.max(wide, v.measure_text(more, font)) }
+    for f in files { wide = std.num.max(wide, std.num.min(most, v.measure_text(gush.core.folder_name(f), font) + ICON_PT + 7.0)) }
+    for t in threads { wide = std.num.max(wide, std.num.min(most, v.measure_text(t.label, font) + ICON_PT + 7.0)) }
+    let st = v.style(ui.Style { bg: .Some(l.raised), border_w: 1.0, border: .Some(l.line), radii: .Some(ui.CornerRadii { tl: 18.0, tr: 18.0, br: 5.0, bl: 18.0 }) })
+    if !text.trim().is_empty() || !files.is_empty() { v.row("you", ui.Box { w: .Fixed { pt: read }, justify: .End }) { mut v =>
+        v.col("b", ui.Box { w: .Fixed { pt: std.f32.ceil(wide) + 34.0 }, pad: ui.Insets.xy(17.0, 11.0), style: st }) { mut v =>
+            let n: u64 = 0
+            for i in 0..shown {
+                if lines[i].trim().is_empty() { v.spacer("e$i", .Fill, .Fixed { pt: 12.0 }) } else {
+                    let part = Piece { keys: [], text: lines[i].clone(), size: 15.0, lead: 24.0 }
+                    marked_paragraph(l, mut v, s.widths, "p$i", part, std.f32.ceil(wide), l.ink, shade.of(n, part.shown().len()))
+                    n += 1
+                }
+            }
+            for t in threads {
+                // It may be gone, or on a computer that is.
+                let there = s.threads.find_index({ o => o.number == t.number && o.computer == s.threads[thread].computer })
+                v.row("t${t.number}", ui.Box { h: .Fixed { pt: 26.0 }, align: .End, gap: 7.0 }) { mut v =>
+                    if there is .Some(i) { v.on_click(.Open(i)); v.describe_label("Open ${t.label}") }
+                    icon(s, mut v, "i", if there is .Some(i) { agent_icon(s.threads[i].agent) } else { "message-square" }, .Faint)
+                    v.text_box("t", fit(mut v, t.label, font, wide - ICON_PT - 7.0), .Hug, .Hug, v.style(ui.Style { font, color: .Some(l.quiet), hover_color: if there is .Some(_) { .Some(l.ink) } else { .None } }))
+                }
+            }
+            for i in 0..files.len() {
+                v.row("f$i", ui.Box { h: .Fixed { pt: 26.0 }, align: .End, gap: 7.0 }) { mut v =>
+                    icon(s, mut v, "i", "file-text", .Faint)
+                    v.text_box("t", fit(mut v, gush.core.folder_name(files[i]), font, wide - ICON_PT - 7.0), .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet)))
+                }
+            }
+            if !more.is_empty() {
+                v.row("more", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .End }) { mut v =>
+                    v.on_click(.ShowWhole { thread, item: at })
+                    v.describe_label(more)
+                    v.text_box("t", more, .Hug, .Hug, v.style(ui.Style { font, color: .Some(l.quiet), hover_color: .Some(l.ink) }))
+                }
+            }
+        }
+    } }
+    if !shots.is_empty() { shot_rows(s, mut v, shots, read, true) }
+}
+
+/// One quiet line for everything the agent did in a row. It opens to show each thing.
+priv fn work(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, steps: [gush.core.Step], took: str, open: bool, room: f32) {
+    let l = s.look
+    let kinds: Vec<str> = []
+    for x in steps { let name = step_icon(x.kind); if kinds.len() < 4 && !kinds.contains(name) { kinds.push(name) } }
+    let font = ui.Font.sized(13.0, TEXT)
+    let small = ui.Font.sized(12.5, TEXT)
+    let said = fit(mut v, gush.core.steps_said(steps), font, room - kinds.len().to_f32() * (ICON_PT + 4.0) - v.measure_text(took, small) - 50.0)
+    v.col("work", ui.Box { w: .Fixed { pt: room } }) { mut v =>
+        let over = v.hover_within(v.scope_id().child("sum"))
+        let wide = kinds.len().to_f32() * (ICON_PT + 4.0) - 4.0 + 8.0 + v.measure_text(said, font) + (if took.is_empty() { 0.0 } else { 8.0 + v.measure_text(took, small) }) + 8.0 + ICON_PT
+        v.row("sum", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            wash(mut v, over, wide, 28.0, l.tint(l.sheet, 0.05))
+            v.on_click(.ToggleSteps { thread, item: at })
+            v.row("kinds", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v => for k in kinds { icon(s, mut v, k, k, .Faint) } }
+            v.text_box("t", said, .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+            if !took.is_empty() { v.text_box("s", took, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+            arrow(s, mut v, "f", open)
+        }
+        unfold(mut v, "steps", open, steps.len().to_f32() * 29.0 + 2.0) { mut v =>
+            v.col("all", ui.Box { gap: 2.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for i in 0..steps.len() { step(s, mut v, i, steps[i], room) }
+            }
+        }
+    }
+}
+
+priv fn step_icon(k: gush.core.StepKind) -> str {
+    match k { .Read => "file-text", .Search => "search", .Edit => "pencil", .Run => "terminal", .Web => "globe", .Tool => "server", .Answer => "shield" }
+}
+
+priv fn step(s: State, mut v: ui.View<Msg>, at: u64, st: gush.core.Step, room: f32) {
+    let l = s.look
+    let name = step_icon(st.kind)
+    let font = ui.Font.sized(12.5, CODE)
+    let plain = ui.Font.sized(12.5, TEXT_MEDIUM)
+    let what = v.style(ink(12.5, CODE, l.ink))
+    let note = v.style(ink(12.5, TEXT, if st.failed { l.failed } else { l.faint }))
+    let more = v.style(ink(12.5, TEXT_MEDIUM, l.finished))
+    let less = v.style(ink(12.5, TEXT_MEDIUM, l.failed))
+    let left = room - 28.0
+    if st.added > 0 { left -= v.measure_text("+${st.added}", plain) + 11.0 }
+    if st.removed > 0 { left -= v.measure_text("−${st.removed}", plain) + 11.0 }
+    if !st.note.is_empty() { left -= v.measure_text(st.note, plain) + 11.0 }
+    let said = if st.kind == .Run || st.kind == .Search { fit(mut v, st.what, font, left) } else { fit_end(mut v, st.what, font, left) }
+    v.row_ix(at, ui.Box { h: .Fixed { pt: 27.0 }, align: .Center, gap: 10.0 }) { mut v =>
+        icon(s, mut v, "i", name, .Faint)
+        v.text_box("w", said, .Hug, .Hug, what)
+        if st.added > 0 { v.text_box("a", "+${st.added}", .Hug, .Hug, more) }
+        if st.removed > 0 { v.text_box("r", "−${st.removed}", .Hug, .Hug, less) }
+        if !st.note.is_empty() { v.text_box("n", st.note, .Hug, .Hug, note) }
+        v.space()
+    }
+}
+
+struct Edited { path: str, added: u64, removed: u64 }
+
+/// The files the agent changed in a turn, when item `at` is that turn's last and it's over.
+fn State.changed_in(s: State, thread: u64, at: u64) -> Vec<Edited> {
+    let t = s.threads[thread]
+    let last = at + 1 == t.items.len()
+    if last && (t.status == .Working || t.status == .NeedsYou) { return [] }
+    if !last && !is_message(t.items[at + 1]) { return [] }
+    let from = at
+    while from > 0 && !is_message(t.items[from]) { from -= 1 }
+    let out: Vec<Edited> = []
+    let home = "${s.folder_on(t.project, t.computer).replace("\\", "/")}/"
+    for i in from..at + 1 {
+        let .Steps { steps, .. } = t.items[i] else { continue }
+        for x in steps {
+            if x.kind != .Edit || x.failed || x.what.trim().is_empty() { continue }
+            let path = x.what.replace("\\", "/")
+            if home.len() > 1 && path.len() > home.len() && gush.core.same_folder(path[0..path.floor_char_boundary(home.len())].clone(), home) { path = path[home.len()..path.len()].clone() }
+            let known = false
+            for o in mut out { if o.path == path { o.added += x.added; o.removed += x.removed; known = true } }
+            if !known { out.push(Edited { path, added: x.added, removed: x.removed }) }
+        }
+    }
+    out
+}
+
+/// More changed files than this are only counted.
+priv const CARD_FILES: u64 = 5
+
+priv fn changed_card(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, files: Vec<Edited>, read: f32) {
+    let l = s.look
+    let card = v.style(arrives(ui.Style { border_w: 1.0, border: .Some(l.line), radius: 14.0, enter_dy: 8.0 }))
+    let font = ui.Font.sized(12.5, TEXT_MEDIUM)
+    let more = v.style(ink(12.5, TEXT_MEDIUM, l.finished))
+    let less = v.style(ink(12.5, TEXT_MEDIUM, l.failed))
+    let added: u64 = 0
+    let removed: u64 = 0
+    for f in files { added += f.added; removed += f.removed }
+    v.col("ch$at", ui.Box { w: .Fixed { pt: read }, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 18.0 } }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: read }, style: card }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                v.text_box("t", "${gush.core.counted(files.len(), "file")} changed", .Hug, .Hug, v.style(ink(13.5, TEXT_BOLD, l.ink)))
+                if added > 0 { v.text_box("a", "+$added", .Hug, .Hug, more) }
+                if removed > 0 { v.text_box("r", "−$removed", .Hug, .Hug, less) }
+                v.space()
+                button(l, mut v, "review", "Review", false, l.sheet, .Review(thread))
+            }
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+            v.col("files", ui.Box { pad: ui.Insets.xy(16.0, 6.0) }) { mut v =>
+                for i in 0..std.num.min(files.len(), CARD_FILES) {
+                    let f = files[i]
+                    let parts = f.path.split("/")
+                    let name = parts[parts.len() - 1].clone()
+                    let folder = f.path[0..f.path.len() - name.len()].clone()
+                    let room = read - 32.0 - 100.0
+                    let shown = fit(mut v, name, font, room)
+                    let left = room - v.measure_text(shown, font)
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+                        if left > 40.0 && !folder.is_empty() { v.text_box("f", fit_end(mut v, folder, font, left), .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.faint))) }
+                        v.text_box("n", shown, .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.ink)))
+                        v.space()
+                        if f.added > 0 { v.text_box("a", "+${f.added}", .Hug, .Hug, more) }
+                        if f.removed > 0 { v.spacer("g", .Fixed { pt: 7.0 }, .Fixed { pt: 1.0 }); v.text_box("r", "−${f.removed}", .Hug, .Hug, less) }
+                    }
+                }
+                if files.len() > CARD_FILES { v.row("more", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v => v.text_box("t", "and ${files.len() - CARD_FILES} more", .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) } }
+            }
+        }
+    }
+}
+
+/// How it stands now, beside the agent's logo.
+/// From here on a chat says how full its context is, and from there on in the colour of a warning.
+priv const FULL_FROM: u64 = 40
+priv const FULL_SOON: u64 = 85
+
+priv fn tail(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, read: f32) {
+    let l = s.look
+    if t.items.is_empty() { return }
+    let working = t.status == .Working
+    let said = match t.status {
+        .Working => if t.ran.is_empty() { "Working" } else { "Working for ${t.ran}" }
+        .NeedsYou => "Waiting for your answer"
+        .Failed => if s.stopped_by(t) is .Some(_) || t.paused_ms > s.now_ms { "Stopped by the limit" } else if s.unusable(t) is .Some(_) { "Couldn't go on" } else { "Stopped by an error" }
+        _ => if t.stopped { "Stopped" } else if t.ran.is_empty() { "Done" } else { "Done in ${t.ran}" }
+    }
+    let busy = t.helpers_working()
+    if busy > 0 && (t.status == .Finished || t.status == .Idle) { said = if busy == 1 { "A helper is still working" } else { "$busy helpers are still working" } }
+    let small = v.style(ink(13.0, TEXT, if t.status == .Failed { l.failed } else { l.faint }))
+    v.row("tail", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0 }) { mut v =>
+        agent_glow(s, mut v, "who", t.agent, t.status)
+        if working { lit_words(s, mut v, "t", said, 13.0, TEXT_MEDIUM) } else { v.text_box("t", said, .Hug, .Hug, small) }
+        let doing = if working { t.doing_said() } else { "" }
+        if !doing.is_empty() {
+            let font = ui.Font.sized(12.5, CODE)
+            v.text_box("d", fit(mut v, doing, font, read - 40.0 - v.measure_text(said, ui.Font.sized(13.0, TEXT))), .Hug, .Hug, v.style(ink(12.5, CODE, l.quiet)))
+        }
+        // Only once it's worth knowing: when it's full, the agent sums up what was said and goes on with that.
+        else if t.full() is .Some(n) && n >= FULL_FROM {
+            v.space()
+            v.text_box("full", "Context $n% full", .Hug, .Hug, v.style(ink(12.5, TEXT, if n >= FULL_SOON { l.needs } else { l.faint })))
+        }
+    }
+    let c = s.computers[t.computer]
+    if s.live && t.computer > 0 && !c.away.is_empty() { away_note(s, mut v, c, read) }
+}
+
+/// The computer can't be reached. The agent there goes on, and nothing that's written here is lost.
+priv fn away_note(s: State, mut v: ui.View<Msg>, c: gush.core.Computer, read: f32) {
+    let l = s.look
+    let says = "${c.name} is away. Its agents go on, and what you write goes there once it's back."
+    v.row("away", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 9.0 }) { mut v =>
+        icon(s, mut v, "i", computer_icon(c), .Faint)
+        v.text_box("t", fit(mut v, says, ui.Font.sized(13.0, TEXT), read - 110.0), .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+        quiet_button(l, mut v, "try", "Try now", .TryComputer(c.name.clone()))
+    }
+}

@@ -1,0 +1,185 @@
+/// Whether anything should be moving: only while the window is being used, and never when the system
+/// asks for less movement.
+namespace gush
+
+@derive(Copy, Eq)
+@repr(transparent)
+priv struct SomeWindow { priv addr: u64 }
+
+pub extern service Watch {
+    @target(os: "windows")
+    fn focused() -> Option<SomeWindow> = "GetFocus"
+    @target(os: "windows")
+    fn ours(host: u64) -> Option<SomeWindow> = "blood_win_hwnd_for_host"
+    @target(os: "windows")
+    fn choose_folder(owner: Option<SomeWindow>) = "gush_choose_folder"
+    @target(os: "windows")
+    fn choose_file(owner: Option<SomeWindow>) = "gush_choose_file"
+    @target(os: "windows")
+    fn chosen_folder(mut out: [u8]) -> u64 = "gush_chosen_folder"
+    @target(os: "windows")
+    fn open_page(text: [u8]) = "gush_open_page"
+    @target(os: "windows")
+    fn appearance(mut words: [u32]) -> u32 = "blood_win_system_appearance"
+    @target(os: "windows")
+    fn window_icon(window: Option<SomeWindow>, small: [u8], small_px: u32, big: [u8], big_px: u32) -> u32 = "gush_icon"
+    @target(os: "windows")
+    fn dpi(window: Option<SomeWindow>) -> u32 = "gush_dpi"
+    @target(os: "windows")
+    fn scale(host: u64, window: Option<SomeWindow>, milli: u32) = "gush_scale"
+    /// Says what's being dragged over the window: where, in ten-thousandths of it, and how many files.
+    @target(os: "windows")
+    fn drag(window: Option<SomeWindow>, @ptr mut at: [u32]) -> u32 = "gush_drag"
+    @target(os: "windows")
+    fn drag_takes(yes: u32) = "gush_drag_takes"
+    @target(os: "windows")
+    fn dropped(mut out: [u8]) -> u64 = "gush_dropped"
+    @target(os: "windows")
+    fn seen(window: Option<SomeWindow>) -> u32 = "gush_seen"
+    @target(os: "macos")
+    fn mac_seen(host: u64) -> u32 = "gush_mac_seen"
+    @target(os: "windows")
+    fn pasted(window: Option<SomeWindow>, path: [u8], mut out: [u8]) -> u64 = "gush_pasted"
+    @target(os: "macos")
+    fn mac_pasted(path: [u8], mut out: [u8]) -> u64 = "gush_mac_pasted"
+    @target(os: "linux")
+    fn linux_pasted(path: [u8]) -> u32 = "gush_linux_pasted"
+    @target(os: "macos")
+    fn mac_drag(host: u64, @ptr mut at: [u32]) -> u32 = "gush_mac_drag"
+    @target(os: "macos")
+    fn mac_drag_takes(yes: u32) = "gush_mac_drag_takes"
+    @target(os: "macos")
+    fn mac_dropped(mut out: [u8]) -> u64 = "gush_mac_dropped"
+    @target(os: "macos")
+    fn mac_asked() -> u32 = "gush_mac_asked"
+    @target(os: "macos")
+    fn mac_used(host: u64) -> u32 = "gush_mac_used"
+    @target(os: "macos")
+    fn mac_choose(host: u64, file: u32) = "gush_mac_choose"
+    @target(os: "macos")
+    fn mac_chosen(mut out: [u8]) -> u64 = "gush_mac_chosen"
+    @target(os: "macos")
+    fn mac_open_page(text: [u8]) = "gush_mac_open_page"
+    @target(os: "macos")
+    fn mac_dock(rgba: [u8], side: u32) -> u32 = "gush_mac_dock"
+    @target(os: "linux")
+    fn linux_begin() = "gush_linux_begin"
+    @target(os: "linux")
+    fn linux_asked() -> u32 = "gush_linux_asked"
+    @target(os: "linux")
+    fn linux_can_choose() -> u32 = "gush_linux_can_choose"
+    @target(os: "linux")
+    fn linux_choose(file: u32) = "gush_linux_choose"
+    @target(os: "linux")
+    fn linux_chosen(mut out: [u8]) -> u64 = "gush_linux_chosen"
+    @target(os: "linux")
+    fn linux_open_page(text: [u8]) = "gush_linux_open_page"
+}
+
+/// What the system says about how things should look and move, in the bits Windows uses.
+priv fn asked_for() -> u32 needs { Watch } {
+    if std.os.target() is .MacOs { return Watch.mac_asked() }
+    if std.os.target() is .Linux { return Watch.linux_asked() }
+    if !(std.os.target() is .Windows) { return 0 }
+    let words: [u32; 10] = [0; 10]
+    let _ = Watch.appearance(mut words[0..10])
+    words[0]
+}
+
+/// Whether the system asks for less movement.
+pub fn wants_calm() -> bool needs { Watch } { asked_for() & 0x10 != 0 }
+
+/// For what has to happen before the window opens.
+pub fn before_window() needs { Watch } { if std.os.target() is .Linux { Watch.linux_begin() } }
+
+/// Whether the system uses dark colours for apps.
+pub fn system_dark() -> bool needs { Watch } { asked_for() & 0x01 == 0 }
+
+pub fn being_used(host: u64) -> bool needs { Watch } {
+    if std.os.target() is .MacOs { return Watch.mac_used(host) != 0 }
+    if !(std.os.target() is .Windows) { return true }
+    let typed_in = Watch.focused()
+    typed_in is .Some(_) && typed_in == Watch.ours(host)
+}
+
+/// Whether any of the window is in sight, also while another one is used.
+pub fn being_seen(host: u64) -> bool needs { Watch } {
+    if std.os.target() is .MacOs { return Watch.mac_seen(host) != 0 }
+    if std.os.target() is .Windows { return Watch.seen(Watch.ours(host)) != 0 }
+    true
+}
+
+/// Whether the system has a window for choosing a folder. On Linux that's another program, which may be missing.
+pub fn can_choose() -> bool needs { Watch } { if std.os.target() is .Linux { Watch.linux_can_choose() != 0 } else { true } }
+
+priv fn open_box(host: u64, file: u32) needs { Watch } {
+    if std.os.target() is .MacOs { Watch.mac_choose(host, file) }
+    else if std.os.target() is .Linux { Watch.linux_choose(file) }
+    else if file != 0 { Watch.choose_file(Watch.ours(host)) }
+    else { Watch.choose_folder(Watch.ours(host)) }
+}
+
+/// Opens the system's window for choosing a folder when it's asked for, and picks up the answer.
+pub fn choose_folder(mut s: State, host: u64) needs { Watch } {
+    if (s.ask_folder || s.ask_file is .Some(_)) && !s.chooses { s.ask_folder = false; s.ask_file = .None; return }
+    if s.ask_folder { s.ask_folder = false; s.choosing = true; open_box(host, 0); return }
+    if s.ask_file is .Some(owner) { s.ask_file = .None; s.file_for = .Some(owner); s.choosing = true; open_box(host, 1); return }
+    if !s.choosing { return }
+    let room: Vec<u8> = Vec.filled(32768, 0)
+    let n = if std.os.target() is .MacOs { Watch.mac_chosen(mut room[0..32768]) } else if std.os.target() is .Linux { Watch.linux_chosen(mut room[0..32768]) } else { Watch.chosen_folder(mut room[0..32768]) }
+    if n == 0 { return }
+    s.choosing = false
+    let path = if n > 1 { std.bytes.to_str(room[0..n - 1].to_vec()) ?? "" } else { "" }
+    if !s.picture_for.is_empty() { s.new_picture = path; if s.new_picture.is_empty() { s.picture_for = "" }; s.file_for = .None; return }
+    if s.file_for is .Some(owner) { s.file_for = .None; s.attach(owner, path); return }
+    if !path.is_empty() { s.checking = path }
+}
+
+/// Only web addresses are ever opened. Whatever else a program printed could start something.
+pub fn is_page(url: str) -> bool {
+    if !url.starts_with("https://") || url.len() < 12 || url.len() > 2000 { return false }
+    for b in std.bytes.of_str(url) { if b <= ' ' || b >= 0x7f || b == '"' || b == '<' || b == '>' || b == '\\' || b == '^' || b == '`' || b == '|' { return false } }
+    true
+}
+
+/// Opens the page that was asked for in your browser.
+pub fn open_page(mut s: State) needs { Watch } {
+    let url = std.mem.take(mut s.open_link)
+    if !is_page(url) { return }
+    if std.os.target() is .MacOs { Watch.mac_open_page(std.bytes.of_str(url).view_of()) }
+    else if std.os.target() is .Linux { Watch.linux_open_page(std.bytes.of_str(url).view_of()) }
+    else if std.os.target() is .Windows { Watch.open_page(std.bytes.of_str(url).view_of()) }
+}
+
+/// Linux takes the picture from the program's entry in its menu, so there it stays the same.
+/// The size there's a picture of that's nearest to `px`, rather a larger one.
+fn small_size(px: u64) -> u64 { for n in SMALL_SIZES { if n >= px { return n } }; SMALL_SIZES[SMALL_SIZES.len - 1] }
+
+/// Puts the chosen picture in the taskbar or the Dock, when it isn't there yet. It lasts as long as the window is open.
+pub fn wear_icon(mut s: State, host: u64) needs { Watch, std.sys.Fs } {
+    let at = s.icon_at()
+    // On a screen with another scale the window needs other sizes.
+    let dpi: u64 = if std.os.target() is .Windows { Watch.dpi(Watch.ours(host)).to_u64() } else { 0 }
+    if s.worn == .Some((at, dpi)) { return }
+    s.worn = .Some((at, dpi))
+    if std.os.target() is .MacOs {
+        let px = app_picture(s.art.folder, at) ?? return
+        let _ = Watch.mac_dock(px.view_of(), APP_PX.to_u32())
+    } else if std.os.target() is .Windows {
+        // The corner of a window and the taskbar.
+        let (few, many) = (small_size(16 * dpi / 96), small_size(24 * dpi / 96))
+        let small = one_of(beside(s.art.folder, "small-$few", few) ?? return, few, at)
+        let big = one_of(beside(s.art.folder, "small-$many", many) ?? return, many, at)
+        let _ = Watch.window_icon(Watch.ours(host), small.view_of(), few.to_u32(), big.view_of(), many.to_u32())
+    }
+}
+
+/// Draws everything as large as the settings say. The window itself keeps its size.
+pub fn wear_size(mut s: State, host: u64) needs { ui.WindowHost, Watch, std.sys.Fs } {
+    let to = s.settings.amount(.Size)
+    if s.sized == to { return }
+    s.sized = to
+    if std.os.target() is .Windows { Watch.scale(host, Watch.ours(host), (to * 10).to_u32()) } else { let _ = ui.WindowHost.set_ui_scale(host, to * 10) }
+    // The scenes are painted for the pixels there are.
+    s.dress(host)
+}

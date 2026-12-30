@@ -1,0 +1,366 @@
+/// Looks at projects for the list in every window: the branch often, because it's one small file, and pull
+/// requests rarely, because they come from GitHub. Nothing is looked at while no window is open.
+namespace gush.engine
+
+const HEADS_NS: u64 = 5_000_000_000
+const LOGO_NS: u64 = 20_000_000_000
+const COUNTS_NS: u64 = 10_000_000_000
+const PULLS_NS: u64 = 300_000_000_000
+/// When someone opens the project's page, unless it was looked at just now.
+const PULLS_FRESH_NS: u64 = 20_000_000_000
+/// How many open pull requests a project's page lists.
+const MOST_PULLS: u64 = 30
+const GH_NS: u64 = 30_000_000_000
+/// Slow looks that go on at once. Looking at branches is apart from these.
+const SLOW: u64 = 3
+const MOST_LOGO: u64 = 524_288
+/// How far a search for a logo goes.
+const LOGO_DEEP: u64 = 4
+const LOGO_FOLDERS: u64 = 400
+
+@derive(Copy, Eq)
+enum Visit { Heads, Counts, Pulls, Logo }
+
+@derive(Eq)
+struct ProjectJob { what: Visit, folders: Vec<str>, env: Vec<str>, picture: str = "" }
+
+/// Only what the job was for is filled in.
+struct ProjectDone { what: Visit, looks: Vec<gush.core.ProjectLook> = [], logo: gush.core.Logo = gush.core.Logo { folder: "" } }
+
+@derive(Eq)
+struct Watched {
+    look: gush.core.ProjectLook
+    logo: Option<gush.core.Logo> = .None
+    /// When each was last looked at. 0 is never, or that it has to happen now.
+    logo_ns: u64 = 0
+    counts_ns: u64 = 0
+    pulls_ns: u64 = 0
+    busy: Vec<Visit> = []
+}
+
+@derive(Eq)
+struct Projects {
+    seen: Vec<Watched> = []
+    /// What every window asked for: its connection, the folders, and the one whose page is open.
+    wants: Vec<(u64, Vec<str>, str)> = []
+    heads_ns: u64 = 0
+    heads_busy: bool = false
+    slow: u64 = 0
+}
+
+// Away from the main loop
+
+fn project_task(jobs: std.sync.Channel<ProjectJob>, done: std.sync.Channel<ProjectDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let d = match j.what {
+        .Heads => ProjectDone { what: .Heads, looks: [head_of(f) for f in j.folders] },
+        .Counts => ProjectDone { what: .Counts, looks: [counts_of(j)] },
+        .Pulls => ProjectDone { what: .Pulls, looks: [pulls_of(j)] },
+        .Logo => ProjectDone { what: .Logo, logo: logo_of(j.folders[0], j.picture) },
+    }
+    let _ = done.send(move d)
+    waker.wake()
+}
+
+/// Reads the branch without starting git. The folder may be somewhere inside a repository, and `.git` may be
+/// a file that says where the real one is.
+priv fn head_of(folder: str) -> gush.core.ProjectLook needs { std.sys.Fs } {
+    let at = folder.clone()
+    for _ in 0..12 {
+        let git = gush.link.join(at, ".git")
+        if small_text(gush.link.join(git, "HEAD")) is .Some(t) { return gush.core.ProjectLook { folder: folder.clone(), git: true, branch: gush.core.read_head(t) } }
+        if small_text(git) is .Some(t) && t.starts_with("gitdir:") {
+            let real = t[7..t.len()].trim().clone()
+            if !std.path.is_abs_in(std.path.host_flavor(), real) { real = gush.link.join(at, real) }
+            let branch = if small_text(gush.link.join(real, "HEAD")) is .Some(h) { gush.core.read_head(h) } else { "" }
+            return gush.core.ProjectLook { folder: folder.clone(), git: true, branch }
+        }
+        let up = gush.link.parent(at)
+        if up.is_empty() || up == at { break }
+        at = up
+    }
+    gush.core.ProjectLook { folder: folder.clone() }
+}
+
+priv fn small_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 4096) catch { std.sys.IoError { .. } => return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+priv fn as_repo_job(j: ProjectJob) -> RepoJob { RepoJob { thread: 0, folder: j.folders[0].clone(), ask: .Look, env: j.env.clone(), data: "", number: 0 } }
+
+priv fn counts_of(j: ProjectJob) -> gush.core.ProjectLook needs { std.sys.Process, std.sys.Fs } {
+    let said = git(as_repo_job(j), ["status", "--porcelain=v2", "--branch", "--", "."], LOOK_NS)
+    let (changed, unpushed) = gush.core.read_counts(said.out)
+    gush.core.ProjectLook { folder: j.folders[0].clone(), counted: said.ok, changed, unpushed }
+}
+
+/// GitHub's own program knows who you are. Gush only reads what it prints.
+priv fn pulls_of(j: ProjectJob) -> gush.core.ProjectLook needs { std.sys.Process, std.sys.Fs } {
+    let look = gush.core.ProjectLook { folder: j.folders[0].clone(), asked_pulls: true }
+    let remotes = git(as_repo_job(j), ["remote", "-v"], LOOK_NS).out
+    if !remotes.contains("github") { look.pulls_why = if remotes.trim().is_empty() { "" } else { "Pull requests only show for projects on GitHub." }; return look }
+    let args: Vec<str> = ["pr", "list", "--state", "open", "--limit", "$MOST_PULLS", "--json", gush.core.PULL_FIELDS]
+    let .Ok(found) = (try find_program(gush.harness.Launch { program: "gh", args }, j.env)) else { look.pulls_why = "Install GitHub's program, gh, to see pull requests here."; return look }
+    let said = run_quiet(found, j.folders[0], j.env, GH_NS)
+    if said.ok && gush.core.read_pulls(said.out) is .Some(all) {
+        look.pulls = all
+        look.branch = head_of(j.folders[0]).branch
+        // With this many, the one for this branch may be further down.
+        if look.pulls.len() >= MOST_PULLS && !look.branch.is_empty() && look.pull() is .None {
+            let mine: Vec<str> = ["pr", "list", "--state", "open", "--limit", "5", "--head", look.branch.clone(), "--json", gush.core.PULL_FIELDS]
+            if (try find_program(gush.harness.Launch { program: "gh", args: mine }, j.env)) is .Ok(one) && gush.core.read_pulls(run_quiet(one, j.folders[0], j.env, GH_NS).out) is .Some(few) { for p in few { look.pulls.push(p.clone()) } }
+        }
+        return look
+    }
+    let e = said.err.lower()
+    look.asked_pulls = false
+    look.pulls_why = if e.contains("auth login") || e.contains("401") { "Sign in to GitHub once with \"gh auth login\" in a terminal to see pull requests here." }
+        else if e.contains("could not resolve") && e.contains("repository") { "GitHub doesn't show this project to the account gh is signed in with." }
+        else { "GitHub couldn't be reached just now." }
+    look
+}
+
+priv fn run_quiet(found: Found, folder: str, env: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process } {
+    let cmd = std.sys.command(found.program)
+    cmd.args = found.args.clone()
+    cmd.cwd = folder.clone()
+    cmd.timeout_ns = limit_ns
+    let own = env.filter { e => !sets(e, "GH_PROMPT_DISABLED") && !sets(e, "NO_COLOR") && !sets(e, "GH_NO_UPDATE_NOTIFIER") }
+    own.push("GH_PROMPT_DISABLED=1")
+    own.push("GH_NO_UPDATE_NOTIFIER=1")
+    own.push("NO_COLOR=1")
+    cmd.env = .Some(own)
+    match try std.sys.run_bytes(cmd, MOST_BYTES) {
+        .Ok(o) => GitSaid { ok: o.status is .Code { code } && code == 0, out: std.text.from_utf8_lossy(o.stdout.view_of()), err: std.text.from_utf8_lossy(o.stderr.view_of()) },
+        .Err(_) => GitSaid { ok: false, out: "", err: "" },
+    }
+}
+
+/// The picture someone chose, and otherwise the one that's found. A chosen one that's gone isn't the end of it.
+priv fn logo_of(folder: str, picture: str) -> gush.core.Logo needs { std.sys.Fs } {
+    if picture == gush.core.ITS_LETTERS { return gush.core.Logo { folder: folder.clone() } }
+    if !picture.is_empty() && (try std.sys.Fs.read_regular_bounded(picture, MOST_LOGO)) is .Ok(bytes) { return gush.core.Logo { folder: folder.clone(), from: picture.clone(), data: std.enc.base64_str(bytes.view_of(), .Standard) } }
+    find_logo(folder)
+}
+
+/// The most a picture someone chooses may weigh, and how large it's kept.
+const MOST_CHOSEN: u64 = 40_000_000
+const CHOSEN_SIDE: u64 = 256
+
+/// Keeps a small copy of `path` in Gush's own folder, for a project's picture. Returns where, and what's good to know.
+pub fn keep_logo(data: str, path: str) -> (str, str) needs { std.sys.Fs } fails { Trouble } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MOST_CHOSEN) catch { std.sys.IoError { .. } => fail Trouble { why: "There's no file at $path that can be read, or it's larger than 40 MB" } }
+    let b = bytes.view_of()
+    let kept = b.to_vec()
+    let end = ""
+    let note = ""
+    if is_svg(b) { end = "svg" } else if b.len > 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0 { end = "ico" }
+    if !end.is_empty() && b.len > MOST_LOGO { fail Trouble { why: "That ${end.upper()} is larger than 512 KB. Use a simpler one, or a PNG" } }
+    if end.is_empty() {
+        end = "png"
+        let none = Trouble { why: "That file isn't a picture Gush can show. PNG, JPEG, WebP, SVG and ICO work" }
+        let whole = image.decode(b, image.Caps { max_pixels: MOST_PIXELS }) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail none }
+        let (w, h) = (whole.w.to_u64(), whole.h.to_u64())
+        let long = std.num.max(w, h)
+        if long == 0 { fail none }
+        if long > CHOSEN_SIDE { whole = image.resample(whole, std.num.max(1, w * CHOSEN_SIDE / long).to_u32(), std.num.max(1, h * CHOSEN_SIDE / long).to_u32(), .Lanczos) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail none } }
+        kept = image.png_encode(whole) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail none }
+        if long < 48 { note = "It's only ${w}x$h, so it may look blurry. 128x128 or more is sharp." }
+        else if long > std.num.min(w, h) * 2 { note = "It's ${w}x$h and shows whole in a small square, so it'll look thin. A square picture, such as only the symbol of the logo, is easier to see." }
+    }
+    let folder = gush.link.join(data, "pictures")
+    let to = gush.link.join(folder, "${std.enc.hex_str(std.crypto.sha256(kept.view_of()))[0..24]}.$end")
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Trouble { why: "Gush's own folder can't be written to" } }
+    std.sys.Fs.write_atomic(to, kept.view_of()) catch { std.sys.IoError { .. } => fail Trouble { why: "Gush's own folder can't be written to" } }
+    (to, note)
+}
+
+/// Gush's own folder, the folder a path starts from, and the person's own.
+pub struct LogoPlace { pub data: str, pub from: str, pub home: str }
+
+/// What a project's picture becomes when someone says `word`: a file, "found" or "letters". And what's good to know.
+pub fn pick_logo(at: LogoPlace, word: str) -> (str, str) needs { std.sys.Fs } fails { Trouble } {
+    if word == "found" || word == "auto" { return ("", "") }
+    if word == "letters" || word == "none" { return (gush.core.ITS_LETTERS, "") }
+    let path = if word.starts_with("~/") { "${at.home}${word[1..word.len()]}" } else { full_path(at.from, word) }
+    keep_logo(at.data, path)?
+}
+
+/// Which picture a project shows, in words.
+pub fn logo_said(folder: str, picture: str) -> str needs { std.sys.Fs } {
+    if picture == gush.core.ITS_LETTERS { return "the letters of its name" }
+    if !picture.is_empty() { return "the picture that was chosen" }
+    let from = find_logo(folder).from
+    if from.is_empty() { "the letters of its name, because its folder has no logo" } else { "$from from its folder" }
+}
+
+priv fn is_svg(b: [u8]) -> bool {
+    let head = std.text.from_utf8_lossy(b[0..std.num.min(b.len, 2048)]).lower()
+    head.contains("<svg") && !head.contains("<html")
+}
+
+/// The best picture in the project's own folder. One that's too big is passed over for the next.
+priv fn find_logo(folder: str) -> gush.core.Logo needs { std.sys.Fs } {
+    for path in logos_in(folder) {
+        let bytes = std.sys.Fs.read_regular_bounded(gush.link.join(folder, path), MOST_LOGO) catch { std.sys.IoError { .. } => continue }
+        if bytes.len() < 32 { continue }
+        return gush.core.Logo { folder: folder.clone(), from: path.clone(), data: std.enc.base64_str(bytes.view_of(), .Standard) }
+    }
+    gush.core.Logo { folder: folder.clone() }
+}
+
+/// Files in a project that are most likely its logo, the best one first.
+pub fn logos_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let level: Vec<str> = [""]
+    let visited: u64 = 0
+    for deep in 0..LOGO_DEEP + 1 {
+        let next: Vec<str> = []
+        for inside in level {
+            if visited >= LOGO_FOLDERS { break }
+            visited += 1
+            let all = std.sys.Fs.list(gush.link.join(folder, inside)) ?? []
+            let is_set = gush.core.is_icon_set([e.name.clone() for e in all if e.kind == .File].view_of())
+            for e in all {
+                let path = "${if inside.is_empty() { "" } else { "$inside/" }}${e.name}"
+                if e.kind == .Dir { if deep < LOGO_DEEP && !gush.core.holds_no_logo(e.name) { next.push(path) } }
+                else if !is_set && e.kind == .File && gush.core.logo_rank(path) is .Some(_) { files.push(path) }
+            }
+        }
+        level = move next
+    }
+    gush.core.best_logos(files)
+}
+
+// The engine's side
+
+fn Hub.want_projects(mut h: Hub, conn: u64, folders: Vec<str>, open: str) {
+    let had: Vec<str> = []
+    for w in h.projects.wants { if w.0 == conn { had = w.1.clone() } }
+    h.projects.wants = [(w.0, w.1.clone(), w.2.clone()) for w in h.projects.wants if w.0 != conn && h.conns[w.0].is_open()]
+    h.projects.wants.push((conn, folders.clone(), open.clone()))
+    for f in folders {
+        if h.projects.seen.any({ s => s.look.folder == f }) {
+            if had.contains(f) { continue }
+            for s in h.projects.seen.clone() {
+                if s.look.folder != f { continue }
+                h.say(conn, .Project { look: s.look.clone() })
+                if s.logo is .Some(l) { h.say(conn, .Logo { logo: l.clone() }) }
+            }
+        } else {
+            h.projects.seen.push(Watched { look: gush.core.ProjectLook { folder: f.clone() } })
+            h.projects.heads_ns = 0
+        }
+    }
+    h.projects.seen.retain({ s => h.projects.wants.any({ w => w.1.contains(s.look.folder) }) })
+}
+
+/// Someone chose another picture for it.
+fn Hub.picture_changed(mut h: Hub, folder: str) { for s in mut h.projects.seen { if gush.core.same_folder(s.look.folder, folder) { s.logo = .None } } }
+
+/// An agent is done there. It may have made the project a new picture.
+fn Hub.look_at_logo(mut h: Hub, folder: str) { for s in mut h.projects.seen { if gush.core.same_folder(s.look.folder, folder) { s.logo_ns = 0 } } }
+
+/// After a commit or a push: the page's numbers are old, and a push can also start a pull request's checks.
+fn Hub.something_changed(mut h: Hub, folder: str, pushed: bool) {
+    for s in mut h.projects.seen { if s.look.folder == folder { s.counts_ns = 0; if pushed { s.pulls_ns = 0 } } }
+}
+
+priv fn Hub.is_page_open(h: Hub, folder: str) -> bool { h.projects.wants.any({ w => w.2 == folder }) }
+
+/// When a slow look at a folder is due, by kind.
+priv fn Hub.due_of(h: Hub, s: Watched, what: Visit) -> Option<u64> {
+    if s.busy.contains(what) { return .None }
+    let page = h.is_page_open(s.look.folder)
+    match what {
+        .Logo => .Some(if s.logo is .None || s.logo_ns == 0 { 0 } else { s.logo_ns + LOGO_NS }),
+        .Counts => if page && s.look.git { .Some(if s.counts_ns == 0 { 0 } else { s.counts_ns + COUNTS_NS }) } else { .None },
+        .Pulls => if s.look.git { .Some(if s.pulls_ns == 0 { 0 } else { s.pulls_ns + PULLS_NS }) } else { .None },
+        _ => .None,
+    }
+}
+
+fn Hub.next_visit(mut h: Hub, now: u64) -> Option<ProjectJob> {
+    if h.stopping || !h.watched() || h.projects.seen.is_empty() { return .None }
+    if !h.projects.heads_busy && (h.projects.heads_ns == 0 || now >= h.projects.heads_ns + HEADS_NS) {
+        h.projects.heads_busy = true
+        return .Some(ProjectJob { what: .Heads, folders: [s.look.folder.clone() for s in h.projects.seen], env: [] })
+    }
+    if h.projects.slow >= SLOW { return .None }
+    for what in [Visit.Logo, .Counts, .Pulls] {
+        for i in 0..h.projects.seen.len() {
+            let s = h.projects.seen[i].clone()
+            if h.due_of(s, what) is .Some(at) && now >= at {
+                h.projects.seen[i].busy.push(what)
+                h.projects.slow += 1
+                let picture = if what == .Logo && h.lists.list.project_at(s.look.folder) is .Some(p) { h.lists.list.projects[p].picture.clone() } else { "" }
+                return .Some(ProjectJob { what, folders: [s.look.folder.clone()], env: h.env.clone(), picture })
+            }
+        }
+    }
+    .None
+}
+
+/// When the next look is due, for the engine's nap.
+fn Hub.visit_due(h: Hub, now: u64) -> Option<u64> {
+    if !h.watched() || h.projects.seen.is_empty() { return .None }
+    let due = if h.projects.heads_busy { now + HEADS_NS } else { h.projects.heads_ns + HEADS_NS }
+    if h.projects.slow < SLOW {
+        for s in h.projects.seen { for what in [Visit.Logo, .Counts, .Pulls] { if h.due_of(s, what) is .Some(at) { due = std.num.min(due, at) } } }
+    }
+    .Some(due)
+}
+
+fn Hub.visit_done(mut h: Hub, d: ProjectDone, now: u64) {
+    if d.what == .Heads { h.projects.heads_busy = false; h.projects.heads_ns = now } else { h.projects.slow -= std.num.min(h.projects.slow, 1) }
+    if d.what == .Logo {
+        for i in 0..h.projects.seen.len() {
+            if h.projects.seen[i].look.folder != d.logo.folder { continue }
+            h.projects.seen[i].busy.retain({ b => b != .Logo })
+            h.projects.seen[i].logo_ns = now
+            if h.projects.seen[i].logo is .Some(had) && had == d.logo { break }
+            h.projects.seen[i].logo = .Some(d.logo.clone())
+            h.say_all(.Logo { logo: d.logo.clone() })
+            break
+        }
+        return
+    }
+    for new in d.looks {
+        for i in 0..h.projects.seen.len() {
+            let look = h.projects.seen[i].look.clone()
+            if look.folder != new.folder { continue }
+            h.projects.seen[i].busy.retain({ b => b != d.what })
+            match d.what {
+                .Heads => {
+                    // Another branch can have other changes.
+                    if look.branch != new.branch { h.projects.seen[i].counts_ns = 0 }
+                    look.git = new.git
+                    look.branch = new.branch.clone()
+                },
+                .Counts => {
+                    h.projects.seen[i].counts_ns = now
+                    look.counted = new.counted
+                    look.changed = new.changed
+                    look.unpushed = new.unpushed
+                },
+                _ => {
+                    h.projects.seen[i].pulls_ns = now
+                    // GitHub being away for a moment doesn't make them go away.
+                    if new.asked_pulls || look.pulls.is_empty() { look.pulls = new.pulls.clone(); look.pulls_why = new.pulls_why.clone() }
+                    look.asked_pulls = true
+                },
+            }
+            if look == h.projects.seen[i].look { break }
+            h.projects.seen[i].look = look.clone()
+            h.say_all(.Project { look })
+            break
+        }
+    }
+}
+
+priv fn Hub.say_all(mut h: Hub, message: gush.link.FromEngine) {
+    let open: Vec<u64> = [c for c in 0..h.conns.len_linear() if h.conns[c].is_open()]
+    let copies: Vec<gush.link.FromEngine> = [message.clone() for _ in open]
+    for i in 0..open.len() { h.say(open[i], copies[i]) }
+}

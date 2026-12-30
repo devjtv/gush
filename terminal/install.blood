@@ -1,0 +1,76 @@
+/// Putting an agent on this computer.
+namespace gush.terminal
+
+const FIND_NS: u64 = 40 * SECOND
+
+fn install<T: gush.engine.Speaks>(x: Install) -> u8 needs { Everything } fails { Wrong } {
+    let a = agent_called(x.agent)?
+    let word = agent_word(a)
+    let person = has_person()
+    let windows = std.os.target() is .Windows
+    let l = reach()?
+    defer l.close()
+    if !l.asker.is_empty() { fail Wrong { why: "Only a person can install agents. Ask them to do it in Gush's Settings under Agents, or with: gush install $word" } }
+    if l.has(a, 45 * SECOND) { say("${a.title()} is already installed."); return DONE }
+    let line = gush.harness.install_line(a, windows)
+    if !x.yes {
+        if !person { fail Wrong { why: "This would run: $line\nTo go ahead: gush install $word --yes" } }
+        say_part("This runs: $line\nGo ahead? [y/N] ")
+        let said = std.text.ascii_lower_str(read_typed() ?? "").trim().clone()
+        if said != "y" && said != "yes" { say("Nothing was installed."); return FAILED }
+    }
+    let env = ["$name=$value" for (name, value) in std.sys.Env.vars()]
+    let found = gush.engine.find_program(gush.engine.Speaks.install<T>(a, windows), env) catch { gush.engine.Trouble { why } => fail Wrong { why: "$why." } }
+    // Codex's script would otherwise ask if it should start Codex.
+    env.push("CODEX_NON_INTERACTIVE=1")
+    let said = run_install(found, env, person)?
+    // It's only installed when Gush can use it.
+    if l.has(a, FIND_NS) { say("${a.title()} is installed."); return DONE }
+    fail Wrong { why: if said.is_empty() { "It ran, but Gush can't find ${a.title()} yet. Open a new terminal and try: gush agents" } else { said } }
+}
+
+/// What went wrong, in the script's own last words, or empty.
+priv fn run_install(found: gush.engine.Found, env: Vec<str>, person: bool) -> str needs { Everything } fails { Wrong } {
+    let cmd = std.sys.command(found.program)
+    cmd.args = found.args.clone()
+    cmd.env = .Some(env.clone())
+    if person {
+        let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: false }
+        let raw = std.sys.RawCommand { argv: [as_bytes(found.program)], cwd: "" }
+        for x in found.args { raw.argv.push(as_bytes(x)) }
+        let _ = std.sys.run_raw_inherit(raw, options) catch { std.sys.IoError { .. } => fail Wrong { why: "It couldn't be started." } }
+        return ""
+    }
+    cmd.timeout_ns = 600 * SECOND
+    let o = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => fail Wrong { why: if kind is .TimedOut { "It took longer than 10 minutes, so Gush stopped it." } else { "It couldn't be started." } } }
+    if o.status is .Code { code } && code == 0 { return "" }
+    why_not(if o.stderr.trim().is_empty() { o.stdout } else { o.stderr })
+}
+
+/// The last line that says something, without colours. PowerShell puts where it went wrong after what went wrong.
+fn why_not(said: str) -> str {
+    let out = ""
+    for line in said.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("+") || t.starts_with("At line") { continue }
+        if t.contains("CategoryInfo") || t.contains("FullyQualifiedErrorId") { continue }
+        out = plain(t)
+    }
+    short(out, 200)
+}
+
+/// Whether the engine finds it, asking until `longest` has passed or it answers.
+priv fn Line.has(mut l: Line, a: gush.core.Agent, longest: u64) -> bool needs { Everything } {
+    let until = std.sys.Clock.now() + longest
+    let first = l.models.is_empty()
+    loop {
+        l.models = [m.clone() for m in l.models if m.agent != a]
+        l.client.ask(.Models { agent: if first { .None } else { .Some(a) } })
+        let next = std.sys.Clock.now() + (if first { longest } else { 4 * SECOND })
+        while std.sys.Clock.now() < next {
+            l.look(SECOND / 10)
+            for m in l.models { if m.agent == a { if !m.missing() { return true }; if first { return false } } }
+        }
+        if std.sys.Clock.now() > until { return false }
+    }
+}

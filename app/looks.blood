@@ -1,0 +1,85 @@
+/// What computers look like: their system's logo, another icon, or a picture of one's own. Each computer keeps its own, and this
+/// window remembers them for when one is away.
+namespace gush
+
+@derive(Eq, std.Json)
+struct KeptLook { on: str, look: gush.core.ComputerLook }
+
+priv fn looks_path(data: str) -> str { gush.link.join(data, "looks.json") }
+
+/// `at` is the computer's place in the list.
+pub fn State.take_computer_look(mut s: State, at: u64, look: gush.core.ComputerLook) {
+    if at >= s.computers.len() || s.computers[at].look == look { return }
+    s.computers[at].look = look.clone()
+    s.looks_changed = true
+    if look.icon == gush.core.OWN_PICTURE { s.new_logos.push(gush.core.Logo { folder: computer_key(s.computers[at]), data: look.picture.clone() }) }
+}
+
+pub fn read_looks(mut s: State, data: str) needs { std.sys.Fs } {
+    let kept = (try std.json.decode<Vec<KeptLook>>(std.sys.Fs.read_text(looks_path(data)) ?? "[]")).ok() ?? []
+    for k in kept { let at = if k.on.is_empty() { 0 } else { s.computer_named(k.on) }; s.take_computer_look(at, k.look) }
+    s.looks_changed = false
+}
+
+pub fn keep_looks(mut s: State, data: str) needs { std.sys.Fs } {
+    if !std.mem.take(mut s.looks_changed) { return }
+    let all = [KeptLook { on: if c.here { "" } else { c.name.clone() }, look: c.look.clone() } for c in s.computers if !c.look.system.is_empty() && (c.here || !c.gone)]
+    std.sys.Fs.write_atomic(looks_path(data), std.bytes.of_str(std.json.encode(all)).view_of()) ?? ()
+}
+
+/// Someone chose another icon for a computer. That computer keeps it, and then tells everyone.
+pub fn State.choose_look(mut s: State, at: u64, icon: str) {
+    if at >= s.computers.len() { return }
+    s.look_note = ""
+    if s.live { s.ask_on(at, .Computer { ask: .Icon { name: icon.clone() } }) } else { s.computers[at].look.icon = icon.clone() }
+}
+
+/// The picture someone chose for the computer called `key`.
+pub fn State.send_look(mut s: State, key: str, bytes: [u8]) {
+    let at = s.computers.find_index({ c => !c.gone && computer_key(c) == key }) ?? return
+    s.look_note = ""
+    let Some(small) = small_picture(bytes) else { s.look_note = "That file isn't a picture Gush can show. PNG, JPEG, SVG, WebP and ICO work."; return }
+    let data = std.enc.base64_str(small.view_of(), .Standard)
+    if data.len() > gush.core.MOST_LOOK { s.look_note = "That picture stays too large. A simpler one works."; return }
+    s.ask_on(at, .Computer { ask: .Picture { data } })
+}
+
+priv const LOOK_TILE: f32 = 38.0
+
+/// Everything a computer can look like, under its name.
+pub fn look_picker(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
+    let l = s.look
+    let c = s.computers[at]
+    let across = std.num.max(3, ((width - 16.0 + 2.0) / (LOOK_TILE + 2.0)).to_u64())
+    let now = computer_icon(c)
+    // Its own system first, and that's what it goes back to.
+    let own = if c.look.system.is_empty() { computer_icon(gush.core.Computer { name: "", system: c.system }) } else { gush.core.system_icon(c.look.system) }
+    let systems: Vec<(str, str)> = [(i.0.clone(), i.1.clone()) for i in gush.core.SYSTEM_ICONS if i.0 == own]
+    for i in gush.core.SYSTEM_ICONS { if i.0 != own { systems.push((i.0.clone(), i.1.clone())) } }
+    let kinds: Vec<(str, str)> = [(i.0.clone(), i.1.clone()) for i in gush.core.COMPUTER_ICONS]
+    v.col("looks", ui.Box { gap: 6.0, pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 6.0 } }) { mut v =>
+        for (name, all) in [("System", systems), ("Kind", kinds)] {
+            v.row("h-$name", ui.Box { h: .Fixed { pt: 22.0 }, align: .End }) { mut v => v.text_box("t", name, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+            let n: u64 = 0
+            while n < all.len() {
+                v.row("$name$n", ui.Box { h: .Fixed { pt: LOOK_TILE }, gap: 2.0 }) { mut v =>
+                    for i in n..std.num.min(n + across, all.len()) {
+                        let on = all[i].0 == now
+                        let st = v.style(ui.Style { radius: 9.0, bg: if on { .Some(l.tint(l.sheet, 0.12)) } else { .None }, hover_bg: .Some(l.tint(l.sheet, if on { 0.14 } else { 0.06 })) })
+                        v.row(all[i].0, ui.Box { w: .Fixed { pt: LOOK_TILE }, h: .Fixed { pt: LOOK_TILE }, align: .Center, justify: .Center, style: st }) { mut v =>
+                            v.on_click(.ChooseLook { at, icon: if all[i].0 == own { "" } else { all[i].0.clone() } })
+                            v.describe_label(all[i].1)
+                            icon(s, mut v, "i", all[i].0, if on { .Ink } else { .Quiet })
+                        }
+                    }
+                }
+                n += across
+            }
+        }
+        v.row("own", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            button(l, mut v, "pick", if c.look.icon == gush.core.OWN_PICTURE { "Another picture" } else { "Your own picture" }, false, l.sheet, .LookPicture(at))
+            quiet_button(l, mut v, "done", "Done", .ShowLooks(""))
+        }
+        if !s.look_note.is_empty() { paragraph(l, mut v, "note", s.look_note, width - 16.0, 13.0, 19.0, TEXT, l.failed) }
+    }
+}

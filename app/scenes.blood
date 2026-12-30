@@ -1,0 +1,457 @@
+/// The scenes at the top of the sidebar: a picture that melts into the sidebar's colour, and slow
+/// movement laid over it. Each scene has two files a look: the picture, and where things move in it
+/// (red for mist, green for what bends, blue for what glints, the fourth for clouds that drift by). tools/scenes.py paints them.
+namespace gush
+
+/// How tall a scene is before it has fully become the sidebar's colour.
+pub const SCENE_H: f32 = 260.0
+/// Room left free above the first rows, so there's something to see.
+pub const SCENE_ROOM: f32 = 76.0
+/// The strip where rows disappear under the scene when the list is scrolled.
+pub const HOOD_H: f32 = 14.0
+/// How round the sidebar's corners are where it meets the page.
+pub const SIDE_ROUND: f32 = 14.0
+/// Where the picture starts to melt away.
+priv const MELT: f32 = 120.0
+
+@derive(Copy, Eq)
+pub enum Scene { Mountains, Sea, Forest, NorthernLights, Dunes, Sky, BlackHole, Blood }
+
+pub fn Scene.file(s: Scene) -> str {
+    match s { .Mountains => "mountains", .Sea => "sea", .Forest => "forest", .NorthernLights => "northern-lights", .Dunes => "dunes", .Sky => "sky", .BlackHole => "black-hole", .Blood => "blood" }
+}
+
+/// How glints come and go: each star by itself, across water in short flat flashes, in slow soft folds, or as gas in orbit.
+/// For gas, green says how far out it is, and red with the fourth how far round. Where green is 0, red is for the nebula behind it.
+@derive(Copy, Eq)
+priv enum Glints { Stars, Water, Folds, Orbit }
+
+/// Small things that go through the air.
+@derive(Copy, Eq)
+priv enum Air { Clear, Snow, Fireflies, Pollen, Sand, Rain }
+
+/// How things move. Distances are in points, times in seconds for once round.
+@derive(Copy)
+priv struct Moves {
+    /// Mist drifts behind words too, so in dark looks its colour is no brighter than words allow.
+    mist: u32 = 0
+    /// How far mist drifts in a second.
+    drift: f32 = 3.0
+    /// How far clouds drift in a second.
+    clouds: f32 = 2.2
+    /// How far things bend sideways, how long one wave is from top to bottom, and how long a wave takes.
+    bend: f32 = 0.0
+    wave: f32 = 30.0
+    bend_time: f32 = 6.0
+    glint: f32 = 0.0
+    glints: Glints = .Stars
+    glint_time: f32 = 5.0
+    air: Air = .Clear
+    /// Whether a star shoots by now and then.
+    shooting: bool = false
+}
+
+priv fn moves(s: Scene, dark: bool) -> Moves {
+    match s {
+        .Mountains => Moves { mist: if dark { 0x3C5268 } else { 0xFFFFFF }, drift: 5.0, glint: 0.7, glint_time: 3.6, air: .Snow, shooting: dark }
+        .Forest => Moves { mist: if dark { 0x3A5249 } else { 0xFFFFFF }, drift: 6.0, bend: 2.6, wave: 420.0, bend_time: 6.5, glint: 0.7, glint_time: 3.6, air: if dark { .Fireflies } else { .Pollen } }
+        .Sea => Moves { bend: 2.4, wave: 11.0, bend_time: 4.6, glint: if dark { 0.85 } else { 0.16 }, glints: .Water, glint_time: 2.6, shooting: dark }
+        .NorthernLights => Moves { bend: 7.0, wave: 260.0, bend_time: 11.0, glint: if dark { 0.55 } else { 0.08 }, glints: .Folds, glint_time: 6.0, shooting: dark }
+        .Dunes => Moves { mist: if dark { 0x5C443A } else { 0xFFF3E0 }, drift: 16.0, glint: 0.7, glint_time: 3.6, air: .Sand, shooting: dark }
+        .BlackHole => Moves { glint: if dark { 0.75 } else { 0.4 }, glints: .Orbit, glint_time: 3.6, shooting: dark }
+        .Blood => Moves { mist: if dark { 0x0A0A0A } else { 0x7A0C1E }, drift: 7.0, glint: if dark { 0.5 } else { 0.10 }, glints: .Water, glint_time: 1.6, air: .Rain }
+        .Sky => if dark { Moves { glint: 0.75, glint_time: 3.6, shooting: true } } else { Moves { mist: 0xFFFFFF, drift: 5.0, clouds: 2.8 } }
+    }
+}
+
+/// A scene at the size it's shown, ready to be painted for any moment.
+pub struct Stage {
+    pub w: u64
+    pub h: u64
+    dots: f32
+    how: Moves
+    dark: bool
+    picture: Vec<u8>
+    places: Vec<u8>
+    /// How solid each row is, from 255 at the top to 0 where the sidebar takes over.
+    solid: Vec<i32>
+    mist: Vec<u8>
+    sine: Vec<i32>
+}
+
+priv const TILE: u64 = 256
+
+/// Reads a scene's files. None when they're missing or damaged: the sidebar is then plain.
+pub fn Stage.load(folder: str, scene: Scene, dark: bool, dots: f32) -> Option<Stage> needs { std.sys.Fs } {
+    let name = "$folder/scenes/${scene.file()}-${if dark { "dark" } else { "light" }}"
+    let w = (SIDE_W * dots + 0.5).to_u32()
+    let h = (SCENE_H * dots + 0.5).to_u32()
+    let .Some(picture) = read_picture("$name.jpg", w, h) else { return .None }
+    let .Some(places) = read_places("$name-moves.png", w, h) else { return .None }
+    .Some(Stage.of(scene, dark, dots, w.to_u64(), h.to_u64(), move picture, move places))
+}
+
+/// A stage from what's in a scene's files, `w` by `h` pixels each.
+fn Stage.of(scene: Scene, dark: bool, dots: f32, w: u64, h: u64, move picture: Vec<u8>, move places: Vec<u8>) -> Stage {
+    Stage {
+        w, h, dots, how: moves(scene, dark), dark, picture: move picture, places: move places
+        solid: [(256.0 * (1.0 - ease(MELT, SCENE_H - 2.0, (y.to_f32() + 0.5) / dots))).to_i32() for y in 0..h]
+        mist: mist_tile(), sine: [(std.f32.sin(i.to_f32() * 6.2831853 / 1024.0) * 256.0).to_i32() for i in 0..1024]
+    }
+}
+
+priv fn read_picture(path: str, w: u32, h: u32) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { return .None } }
+    let whole = image.decode(bytes.view_of(), image.Caps.default()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    let sized = image.resample(whole, w, h, .Lanczos) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    .Some(move sized.pixels)
+}
+
+/// Where things move, one of the file's own places for each: between two of them there's no telling what's halfway.
+priv fn read_places(path: str, w: u32, h: u32) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { return .None } }
+    let whole = image.decode(bytes.view_of(), image.Caps.default()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    let (wide, tall) = (w.to_u64(), h.to_u64())
+    let out: Vec<u8> = std.Vec.filled(wide * tall * 4, 0)
+    for y in 0..tall {
+        let from = (y * 2 + 1) * whole.h.to_u64() / (tall * 2) * whole.w.to_u64()
+        for x in 0..wide {
+            let at = (from + (x * 2 + 1) * whole.w.to_u64() / (wide * 2)) * 4
+            for c in 0..4 { out[(y * wide + x) * 4 + c] = whole.pixels[at + c] }
+        }
+    }
+    .Some(move out)
+}
+
+/// A scene made small, melting away at the bottom like the real one.
+pub fn small_scene(folder: str, scene: Scene, dark: bool, wide: f32, dots: f32) -> Option<image.Image> needs { std.sys.Fs } {
+    let w = (wide * dots + 0.5).to_u32()
+    let h = (wide * SCENE_H / SIDE_W * dots + 0.5).to_u32()
+    let .Some(px) = read_picture("$folder/scenes/${scene.file()}-${if dark { "dark" } else { "light" }}.jpg", w, h) else { return .None }
+    for y in 0..h.to_u64() {
+        let k = 255.0 * (1.0 - ease(MELT, SCENE_H - 2.0, (y.to_f32() + 0.5) / h.to_f32() * SCENE_H))
+        for x in 0..w.to_u64() { px[(y * w.to_u64() + x) * 4 + 3] = k.to_u8() }
+    }
+    .Some(image.Image { w, h, pixels: move px })
+}
+
+pub fn ease(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The same number from 0 to 255 every time for the same place.
+@overflow(wrap)
+priv fn dice(x: u64, y: u64, seed: u64) -> u64 {
+    let h = x * 374761393 + y * 668265263 + seed * 2246822519 + 97
+    h = (h ^ (h >> 13)) * 1274126177
+    h = (h ^ (h >> 16)) * 2654435769
+    (h >> 17) & 255
+}
+
+/// Soft cloud that joins up with itself on every side.
+priv fn mist_tile() -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.filled(TILE * TILE, 0)
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let sum: f32 = 0.0
+            let k: f32 = 0.5
+            let cell: u64 = 64
+            for layer in 0..5 {
+                let n = TILE / cell
+                let gx = x / cell
+                let gy = y / cell
+                let u = ease(0.0, 1.0, (x % cell).to_f32() / cell.to_f32())
+                let v = ease(0.0, 1.0, (y % cell).to_f32() / cell.to_f32())
+                let a = dice(gx, gy, layer).to_f32()
+                let b = dice((gx + 1) % n, gy, layer).to_f32()
+                let c = dice(gx, (gy + 1) % n, layer).to_f32()
+                let d = dice((gx + 1) % n, (gy + 1) % n, layer).to_f32()
+                sum += k * ((a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v)
+                k *= 0.5
+                cell = cell / 2
+            }
+            out[y * TILE + x] = std.f32.clamp(sum, 0.0, 255.0).to_u8()
+        }
+    }
+    out
+}
+
+/// The scene `t` seconds in. Whole numbers all the way: this runs many times a second.
+pub fn Stage.at(s: Stage, t: f32, mut out: Vec<u8>) {
+    let n = s.w * s.h * 4
+    if out.len() != n { out = std.Vec.filled(n, 0) }
+    let how = s.how
+    let mr = (how.mist / 65536 % 256).to_i32()
+    let mg = (how.mist / 256 % 256).to_i32()
+    let mb = (how.mist % 256).to_i32()
+    let has_mist = how.mist != 0
+    // Places in the mist, in 256ths of a tile pixel. Two layers going different ways never look like a loop.
+    let step = (256.0 * 0.62 / s.dots).to_i32()
+    // They start over after a whole tile, which can't be seen: left to grow they'd run out of numbers in a few hours.
+    let near = (turn_of(t * how.drift * 0.62 / 256.0) * 65536.0).to_i32()
+    let far = (turn_of(t * how.drift * 0.37 / 256.0) * 65536.0).to_i32() + 9000
+    let bend = (how.bend * s.dots * 256.0).to_i32()
+    let bend_at = (t / how.bend_time * 1024.0).to_i32()
+    let glint = (how.glint * 256.0).to_i32()
+    let glint_at = (t / how.glint_time * 1024.0).to_i32()
+    let last = s.w.to_i32() - 1
+    // Clouds go one way for good, though there's only one picture: it's shown twice, each time moving on for a while and then
+    // starting over while it can't be seen because the other one has taken its place.
+    let first = turn_of(t / PASS_S)
+    let second = turn_of(t / PASS_S + 0.5)
+    let moved = [(how.clouds * PASS_S * s.dots * (0.5 - first) * 256.0).to_i32(), (how.clouds * PASS_S * s.dots * (0.5 - second) * 256.0).to_i32()]
+    let share = (256.0 * (1.0 - std.f32.abs(first * 2.0 - 1.0))).to_i32()
+    // Gas further in goes round faster, which would wind it up without end. So it's done the same way.
+    let orbits: bool = how.glints == .Orbit
+    let billows = if s.dark { 180 } else { 22 }
+    let turned: Vec<i32> = if orbits { [in_orbit(t, first, i) for i in 0..256] } else { [] }
+    let turned2: Vec<i32> = if orbits { [in_orbit(t, second, i) for i in 0..256] } else { [] }
+    let seed = (t / PASS_S).to_u64() * 2
+    let seed2 = (t / PASS_S + 0.5).to_u64() * 2 + 1
+    let picture = s.picture.view_of()
+    let places = s.places.view_of()
+    let mist = s.mist.view_of()
+    let sine = s.sine.view_of()
+    for y in 0..s.h {
+        let solid = s.solid[y]
+        let row = y * s.w
+        let py = y.to_f32() / s.dots
+        let my = (py * 1.3).to_u64() % TILE * TILE
+        let my2 = ((py * 0.9).to_u64() + 77) % TILE * TILE
+        let flat = (py * 5.0).to_u64() % TILE * TILE
+        let phase = (py / how.wave * 1024.0).to_i32() + bend_at
+        let phase2 = (py / how.wave * 1690.0).to_i32() - bend_at * 2
+        // A fold of light goes from top to bottom, leaning a little.
+        let tall = (py * 0.12).to_u64() % TILE * TILE
+        for x in 0..s.w {
+            let i = (row + x) * 4
+            let r = picture[i].to_i32()
+            let g = picture[i + 1].to_i32()
+            let b = picture[i + 2].to_i32()
+            let bends = if how.glints == .Orbit { 0 } else { places[i + 1].to_i32() }
+            if bends > 2 && bend > 0 {
+                let xi = x.to_i32()
+                let wave = sine[((phase + xi * 5) & 1023).to_u64()] + sine[((phase2 + xi * 3) & 1023).to_u64()]
+                let sx = std.num.clamp(xi * 256 + (bends * wave / 512) * bend / 256, 0, last * 256)
+                let j = (row + (sx / 256).to_u64()) * 4
+                let k = if sx / 256 < last { j + 4 } else { j }
+                let f = sx % 256
+                r = (picture[j].to_i32() * (256 - f) + picture[k].to_i32() * f) / 256
+                g = (picture[j + 1].to_i32() * (256 - f) + picture[k + 1].to_i32() * f) / 256
+                b = (picture[j + 2].to_i32() * (256 - f) + picture[k + 2].to_i32() * f) / 256
+            }
+            let drifts = if orbits { 0 } else { places[i + 3].to_i32() }
+            if drifts > 2 {
+                let at = x.to_i32() * 256
+                let a = std.num.clamp(at + moved[0] * drifts / 255, 0, last * 256)
+                let c = std.num.clamp(at + moved[1] * drifts / 255, 0, last * 256)
+                let ja = (row + (a / 256).to_u64()) * 4
+                let ka = if a / 256 < last { ja + 4 } else { ja }
+                let jc = (row + (c / 256).to_u64()) * 4
+                let kc = if c / 256 < last { jc + 4 } else { jc }
+                let fa = a % 256
+                let fc = c % 256
+                r = ((picture[ja].to_i32() * (256 - fa) + picture[ka].to_i32() * fa) * share + (picture[jc].to_i32() * (256 - fc) + picture[kc].to_i32() * fc) * (256 - share)) / 65536
+                g = ((picture[ja + 1].to_i32() * (256 - fa) + picture[ka + 1].to_i32() * fa) * share + (picture[jc + 1].to_i32() * (256 - fc) + picture[kc + 1].to_i32() * fc) * (256 - share)) / 65536
+                b = ((picture[ja + 2].to_i32() * (256 - fa) + picture[ka + 2].to_i32() * fa) * share + (picture[jc + 2].to_i32() * (256 - fc) + picture[kc + 2].to_i32() * fc) * (256 - share)) / 65536
+            }
+            let glints = places[i + 2].to_i32()
+            if how.glints == .Orbit && places[i + 1] > 0 {
+                // Strands of gas, stretched along their way round.
+                let out_ = places[i + 1].to_u64()
+                let round = places[i].to_i32() * 256 + places[i + 3].to_i32()
+                let a = gas(mist, out_, round + turned[out_], seed)
+                let c = gas(mist, out_, round + turned2[out_], seed2)
+                let strand = (a * share + c * (256 - share)) / 256
+                let lift = std.num.clamp(256 + strand * 4 * glint / 256 * glints / 255, 100, 560)
+                // What's cooler is redder, not greyer.
+                let cooler = std.num.max(256 - lift, 0)
+                r = std.num.min(r * (lift + cooler * 2 / 5) / 256, 255)
+                g = std.num.min(g * lift / 256, 255)
+                b = std.num.min(b * (lift - cooler / 4) / 256, 255)
+            } else if glints > 2 && glint > 0 {
+                let own = match how.glints {
+                    .Stars => soft(mist, my, x.to_i32() * step * 2) * 40
+                    .Water => soft(mist, flat, x.to_i32() * step * 2) * 14
+                    .Folds => soft(mist, tall, x.to_i32() * step * 2 + near) * 9
+                    .Orbit => soft(mist, my, x.to_i32() * step * 2) * 40
+                }
+                // Stars only get brighter: dimmed, one near the moon would be a dark spot.
+                let much = std.num.max(sine[((own + glint_at) & 1023).to_u64()], if how.glints == .Folds { -90 } else if bends > 2 { -256 } else { 0 })
+                let lift = 256 + much * glint / 256 * glints / 256
+                r = std.num.min(r * lift / 256, 255)
+                g = std.num.min(g * lift / 256, 255)
+                b = std.num.min(b * lift / 256, 255)
+            }
+            let misty = places[i].to_i32()
+            if orbits && places[i + 1] == 0 && misty > 2 {
+                // The nebula billows: what's bright and what's dim in it slowly changes places.
+                let lift = 256 + (soft(mist, my, x.to_i32() * step + near) + soft(mist, my2, x.to_i32() * step - near + 16777216) - 250) * billows / 256 * misty / 255
+                r = std.num.clamp(r * lift / 256, 0, 255)
+                g = std.num.clamp(g * lift / 256, 0, 255)
+                b = std.num.clamp(b * lift / 256, 0, 255)
+            }
+            if misty > 2 && has_mist {
+                let a = soft(mist, my, x.to_i32() * step + near)
+                let c = soft(mist, my2, x.to_i32() * step * 3 / 5 - far + 16777216)
+                let k = std.num.clamp(a * c / 128 - 60, 0, 255) * misty / 255
+                r += (mr - r) * k / 256
+                g += (mg - g) * k / 256
+                b += (mb - b) * k / 256
+            }
+            out[i] = r.to_u8()
+            out[i + 1] = g.to_u8()
+            out[i + 2] = b.to_u8()
+            out[i + 3] = std.num.min(solid, 255).to_u8()
+        }
+    }
+    s.air(t, mut out)
+    if how.shooting { s.shoot(t, mut out) }
+}
+
+/// A number from 0 to 1 that's always the same for one of the things in the air.
+priv fn own(i: u64, what: u64) -> f32 { (dice(i, what, 11) * 256 + dice(i, what, 12)).to_f32() / 65536.0 }
+
+/// One dot of a coarse print, on the same grid as the picture's own.
+priv fn Stage.dot(s: Stage, mut out: Vec<u8>, x: f32, y: f32, colour: u32, much: f32) {
+    if much < 0.02 || x < 0.0 || y < 0.0 { return }
+    let y0 = (std.f32.floor(y) * s.dots).to_u64()
+    let x0 = (std.f32.floor(x) * s.dots).to_u64()
+    for py in y0..std.num.min(((std.f32.floor(y) + 1.0) * s.dots).to_u64(), s.h) {
+        for px in x0..std.num.min(((std.f32.floor(x) + 1.0) * s.dots).to_u64(), s.w) {
+            let i = (py * s.w + px) * 4
+            for c in 0..3 {
+                let to = (colour >> ((2 - c) * 8).to_u32() & 255).to_f32()
+                let from = out[i + c].to_f32()
+                out[i + c] = (from + (to - from) * std.f32.min(much, 1.0)).to_u8()
+            }
+        }
+    }
+}
+
+/// 1 where nothing is written, and next to nothing where words and buttons are.
+priv fn open_air(x: f32, y: f32) -> f32 {
+    let name = (1.0 - ease(44.0, 58.0, y)) * (1.0 - ease(72.0, 86.0, x) + ease(182.0, 196.0, x))
+    1.0 - 0.97 * std.f32.clamp(name + ease(84.0, 100.0, y), 0.0, 1.0)
+}
+
+/// Snow, fireflies, pollen or sand, wherever they are by now.
+priv fn Stage.air(s: Stage, t: f32, mut out: Vec<u8>) {
+    let round = 6.2831853
+    match s.how.air {
+        .Clear => {}
+        .Snow => for i in 0..44 {
+            let size = 0.45 + own(i, 1) * 0.65
+            let y = turn_of(own(i, 2) + t * (5.0 + size * 8.0) / 112.0) * 112.0
+            let x = turn_of(own(i, 3) + t * 0.006) * (SIDE_W + 20.0) - 10.0 + std.f32.sin(t * (0.5 + own(i, 4) * 0.5) + own(i, 5) * round) * 5.0
+            s.dab(mut out, x, y, size, 0xFFFFFF, (if s.dark { 0.6 } else { 0.95 }) * ease(0.0, 12.0, y) * (1.0 - ease(90.0, 110.0, y)))
+        }
+        .Fireflies => for i in 0..18 {
+            let x = own(i, 1) * SIDE_W + std.f32.sin(t * (0.16 + own(i, 2) * 0.16) + own(i, 3) * round) * 22.0
+            let y = 56.0 + own(i, 4) * 44.0 + std.f32.sin(t * (0.2 + own(i, 5) * 0.2) + own(i, 6) * round) * 7.0
+            let lit = ease(0.1, 0.95, std.f32.sin(t * (0.9 + own(i, 7) * 0.7) + own(i, 8) * round))
+            s.dab(mut out, x, y, 4.2, 0xB9D65A, lit * 0.30)
+            s.dab(mut out, x, y, 1.0, 0xF6FFB8, lit)
+        }
+        .Pollen => for i in 0..26 {
+            let x = turn_of(own(i, 1) + t * (0.008 + own(i, 2) * 0.010)) * (SIDE_W + 20.0) - 10.0
+            let y = 54.0 + own(i, 3) * 50.0 + std.f32.sin(t * (0.3 + own(i, 4) * 0.4) + own(i, 5) * round) * 9.0
+            s.dab(mut out, x, y, 0.7 + own(i, 6) * 0.7, 0xFFFEF2, 0.55 + 0.4 * std.f32.sin(t * 0.8 + own(i, 7) * round))
+        }
+        // The moon bleeds: printed drops fall from its dark side and its lower edge. Where it is stands in `tools/scenes.py`.
+        .Rain => for i in 0..64 {
+            let along = own(i, 1)
+            let x = 101.0 + along * 91.0
+            let side = (x - 146.0) / 47.0
+            let rim = 67.0 + 47.0 * std.f32.sqrt(std.f32.max(1.0 - side * side, 0.0))
+            // Most start at the edge. On the right, where it's dark, some start further up.
+            let from = rim - own(i, 2) * own(i, 2) * (if side > 0.1 { 46.0 } else { 9.0 }) - 2.0
+            let far = 24.0 + own(i, 3) * 40.0
+            let way = turn_of(own(i, 4) + t * (0.10 + own(i, 5) * 0.13))
+            let y = from + way * way * far
+            let seen = ease(0.0, 0.10, way) * (1.0 - ease(0.62, 1.0, way)) * (0.5 + 0.5 * own(i, 6)) * (if s.dark { 1.0 - 0.75 * ease(108.0, 124.0, y) } else { 1.0 - 0.94 * ease(117.0, 129.0, y) })
+            let red = if s.dark { 0xF2354E } else { 0xB5122B }
+            s.dot(mut out, x, y, red, seen)
+            // A trail of dots, each fainter.
+            for k in 1..(2.0 + way * 5.0).to_u64() { s.dot(mut out, x, y - k.to_f32() * 2.0, red, seen * (0.5 - k.to_f32() * 0.07)) }
+        }
+        .Sand => for i in 0..34 {
+            let far = own(i, 1)
+            let x = turn_of(own(i, 2) + t * (0.07 + far * 0.10)) * (SIDE_W + 60.0) - 30.0
+            let y = 78.0 + far * 24.0 + std.f32.sin(x * 0.03 + own(i, 3) * round) * 2.5
+            let seen = (if s.dark { 0.20 } else { 0.42 }) * (0.4 + 0.6 * own(i, 4))
+            for k in 0..9 { s.dab(mut out, x - k.to_f32() * 1.1, y + std.f32.sin(x * 0.05 + k.to_f32() * 0.1) * 0.5, 0.55, if s.dark { 0xF0B48A } else { 0xFFFFFF }, seen * (1.0 - k.to_f32() / 9.0)) }
+        }
+    }
+}
+
+/// A star that shoots by, once every ten seconds or so, each time somewhere else.
+priv fn Stage.shoot(s: Stage, t: f32, mut out: Vec<u8>) {
+    let turn = (t / 10.0).to_u64()
+    let since = t - turn.to_f32() * 10.0 - 1.5 - own(turn, 21) * 6.0
+    if since < 0.0 || since > 0.9 { return }
+    let gone = since / 0.9
+    let left = if own(turn, 22) > 0.5 { 1.0 } else { -1.0 }
+    let x = (if left > 0.0 { 40.0 } else { 150.0 }) + own(turn, 23) * 100.0 + left * gone * 80.0
+    let y = 8.0 + own(turn, 24) * 18.0 + gone * 30.0
+    let seen = ease(0.0, 0.2, gone) * (1.0 - ease(0.55, 1.0, gone))
+    for k in 0..40 {
+        let back = k.to_f32() * 0.8
+        s.dab(mut out, x - left * back * 0.936, y - back * 0.351, 0.75 - k.to_f32() * 0.01, 0xF4F6FF, seen * (1.0 - k.to_f32() / 40.0) * 0.8)
+    }
+}
+
+/// One soft round spot, laid over what's there.
+priv fn Stage.dab(s: Stage, mut out: Vec<u8>, x: f32, y: f32, size: f32, colour: u32, much: f32) {
+    let k = much * open_air(x, y)
+    if k < 0.01 { return }
+    let (cx, cy, r) = (x * s.dots, y * s.dots, size * s.dots)
+    let reach = r * 1.8 + 1.0
+    let x0 = std.f32.max(cx - reach, 0.0).to_u64()
+    let y0 = std.f32.max(cy - reach, 0.0).to_u64()
+    let x1 = std.num.min(std.f32.max(cx + reach + 1.0, 0.0).to_u64(), s.w)
+    let y1 = std.num.min(std.f32.max(cy + reach + 1.0, 0.0).to_u64(), s.h)
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let dx = px.to_f32() + 0.5 - cx
+            let dy = py.to_f32() + 0.5 - cy
+            let q = 1.0 - (dx * dx + dy * dy) / (reach * reach)
+            if q <= 0.0 { continue }
+            let a = std.f32.min(q * q * q * k, 1.0)
+            let i = (py * s.w + px) * 4
+            for c in 0..3 {
+                let to = (colour >> ((2 - c) * 8).to_u32() & 255).to_f32()
+                let from = out[i + c].to_f32()
+                out[i + c] = (from + (to - from) * a).to_u8()
+            }
+        }
+    }
+}
+
+/// How long a cloud or a strand of gas goes on before it starts over, unseen.
+priv const PASS_S: f32 = 7.0
+
+/// What's left of a number of turns without the whole ones.
+priv fn turn_of(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// How far round gas is after `t` seconds, in 65536ths of a turn. All of it keeps turning at one pace; how much faster it goes
+/// further in only adds up during one pass.
+priv fn in_orbit(t: f32, pass: f32, out: u64) -> i32 {
+    let own = 0.17 / (1.0 + out.to_f32() / 255.0 * 4.2)
+    (turn_of(t * 0.06 + (own - 0.06) * PASS_S * (pass - 0.5) + 8.0) * 65536.0).to_i32()
+}
+
+/// How much brighter or dimmer a strand of gas is than the gas around it.
+@inline
+priv fn gas(tile: [u8], out: u64, round: i32, seed: u64) -> i32 {
+    soft(tile, (out + seed * 53) % TILE * TILE, round * 2) + soft(tile, (out * 3 + seed * 91 + 90) % TILE * TILE, round * 4) - 250
+}
+
+/// One spot in a row of mist, blended between pixels so that slow drifting never jumps.
+@inline
+priv fn soft(tile: [u8], row: u64, at: i32) -> i32 {
+    let x = (at / 256).to_u64()
+    let f = at % 256
+    (tile[row + x % TILE].to_i32() * (256 - f) + tile[row + (x + 1) % TILE].to_i32() * f) / 256
+}

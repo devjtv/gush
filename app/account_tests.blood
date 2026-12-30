@@ -1,0 +1,195 @@
+namespace gush
+
+priv fn with_accounts() -> State {
+    let s = sample(Look.graphite())
+    s.live = true
+    s.asks = []
+    s
+}
+
+test "the left side shows the account of the agent you're talking to" {
+    let s = with_accounts()
+    assert s.usage() is .Some(a) && a.agent == .Claude && a.who == "sam@example.com"
+    s.panes = [1]
+    // That one is on another computer, and the plans here aren't what it uses.
+    assert s.usage() is .None
+    s.threads[1].computer = 0
+    assert s.usage() is .Some(a) && a.agent == .Codex
+    // An agent without plans, one that has none, and switched off.
+    s.panes = [2]
+    assert s.usage() is .None && s.usage_h() == 0.0
+    s.panes = [1]
+    for a in mut s.accounts { if a.agent == .Codex { a.limits = [] } }
+    assert s.usage() is .None
+    s.panes = [0]
+    s.settings.usage = false
+    assert s.usage() is .None
+}
+
+test "the engine hears about the accounts once, and again after a change" {
+    let s = with_accounts()
+    s.look_after_accounts()
+    s.look_after_accounts()
+    assert s.asks.len() == 1 && s.asks[0] is .Account { ask: .Watch { accounts } } && accounts.len() == 4 && accounts[0].used
+    update(mut s, .UseAccount { agent: .Claude, account: "work" })
+    s.look_after_accounts()
+    assert s.asks.len() == 2 && s.asks[1] is .Account { ask: .Watch { accounts } } && !accounts[0].used && accounts[1].used
+}
+
+test "adding an account opens its page once and then uses it" {
+    let s = with_accounts()
+    s.over = .Accounts
+    update(mut s, .SignIn(.Claude))
+    update(mut s, .SignIn(.Claude))
+    assert s.asks.len() == 1
+    let x = if s.signing is .Some(now) { now.clone() } else { SigningIn { agent: .Codex, account: "nobody" } }
+    assert x.agent == .Claude
+    s.account_said(.Claude, x.account, .Waiting { page: "https://signin.example/" })
+    assert s.open_link == "https://signin.example/"
+    s.open_link = ""
+    s.account_said(.Claude, x.account, .Waiting { page: "https://signin.example/" })
+    assert s.open_link.is_empty()
+    // News about another one, such as from a second window, changes nothing here.
+    s.account_said(.Claude, "other", .SignedIn)
+    assert s.settings.account_in_use(.Claude) == ""
+    s.account_said(.Claude, x.account, .SignedIn)
+    assert s.signing is .None && s.settings.account_in_use(.Claude) == x.account
+}
+
+test "taking an account out asks first" {
+    let s = with_accounts()
+    s.over = .Accounts
+    s.settings.use_account(.Claude, "work")
+    update(mut s, .AccountDo { agent: .Claude, account: "work", what: .TakeOut })
+    assert s.asks.is_empty() && s.taking_out == .Some((gush.core.Agent.Claude, "work"))
+    update(mut s, .AccountDo { agent: .Claude, account: "work", what: .TakeOut })
+    assert s.asks == [gush.link.ToEngine.Account { ask: .Remove { agent: .Claude, account: "work" } }]
+    s.account_said(.Claude, "work", .Stays { why: "Busy." })
+    assert s.account_trouble == "Busy." && s.settings.accounts_of(.Claude).contains("work")
+    s.account_said(.Claude, "work", .Removed)
+    assert !s.settings.accounts_of(.Claude).contains("work") && s.settings.account_in_use(.Claude) == ""
+    // Going away forgets the question.
+    update(mut s, .AccountDo { agent: .Claude, account: "old", what: .TakeOut })
+    update(mut s, .CloseOver)
+    assert s.taking_out is .None
+}
+
+test "a used up limit offers an account with room" {
+    let s = with_accounts()
+    s.threads[3].status = .Failed
+    assert s.stopped_by(s.threads[3]) is .None
+    let full = s.accounts[0].clone()
+    full.limits[0].used = 100.0
+    s.take_account(full)
+    // How the others are doing is asked once.
+    s.take_account(full)
+    assert s.asks == [gush.link.ToEngine.Account { ask: .Look { agent: .Claude } }]
+    assert s.stopped_by(s.threads[3]) is .Some((l, others)) && l.span == .Hours && others == ["work"]
+    for a in mut s.accounts { if a.account == "old" { a.limits = [gush.core.Limit { span: .Hours, used: 5.0 }] } }
+    assert s.stopped_by(s.threads[3]) is .Some((_, two)) && two == ["old", "work"]
+    s.panes = [3]
+    s.asks = []
+    s.threads[3].draft = "half a thought"
+    s.look_after_accounts()
+    s.asks = []
+    update(mut s, .GoOnWith { thread: 3, account: "work" })
+    assert s.settings.account_in_use(.Claude) == "work" && s.asks.len() == 1
+    assert s.orders.any({ o => o is .Send { text, .. } && text == "Go on where you stopped." })
+    assert s.threads[3].draft == "half a thought"
+    assert s.stopped_by(s.threads[3]) is .None
+}
+
+priv fn used_up() -> State {
+    let s = with_accounts()
+    for a in mut s.accounts { if a.agent == .Claude && a.account.is_empty() { a.limits[0].used = 100.0 } }
+    s.panes = [3]
+    s
+}
+
+test "waiting for a limit holds what you send" {
+    let s = used_up()
+    let resets = s.accounts[0].limits[0].resets_ms
+    update(mut s, .WaitForLimit(3))
+    assert s.orders == [gush.core.Order.Pause { thread: s.threads[3].id.clone(), until_ms: resets + 60_000 }]
+    // It was done, so there's nothing to go on with. What you write waits.
+    assert s.threads[3].next.is_empty() && s.threads[3].paused_ms == resets + 60_000
+    s.threads[3].draft = "And the readme"
+    update(mut s, .Send(0))
+    assert s.threads[3].next.len() == 1 && s.threads[3].status == .Idle
+    assert !s.threads[3].items.any({ i => i is .You { text } && text == "And the readme" })
+    s.orders = []
+    update(mut s, .StopWaiting { thread: 3, go: false })
+    assert s.orders == [gush.core.Order.Pause { thread: s.threads[3].id.clone(), until_ms: 0 }] && s.threads[3].paused_ms == 0
+}
+
+test "one that was cut short goes on by itself" {
+    let s = used_up()
+    s.threads[3].status = .Failed
+    s.threads[3].draft = "half a thought"
+    update(mut s, .WaitForLimit(3))
+    assert s.threads[3].next.len() == 1 && s.threads[3].next[0].1 == "Go on where you stopped." && s.threads[3].draft == "half a thought"
+    // No longer waiting takes that back, and keeps your own words.
+    s.orders = []
+    update(mut s, .StopWaiting { thread: 3, go: false })
+    assert s.threads[3].next.is_empty() && s.orders.len() == 2 && s.orders[0] is .TakeBack { .. }
+    // Another account lets go what waits, and says it only once.
+    update(mut s, .WaitForLimit(3))
+    s.orders = []
+    update(mut s, .GoOnWith { thread: 3, account: "work" })
+    assert s.orders == [gush.core.Order.Pause { thread: s.threads[3].id.clone(), until_ms: 0 }]
+}
+
+test "a thread that was done only changes its account" {
+    let s = used_up()
+    update(mut s, .GoOnWith { thread: 3, account: "work" })
+    assert s.settings.account_in_use(.Claude) == "work" && s.orders.is_empty()
+}
+
+test "a limit the agent spoke of counts until the account is asked again" {
+    let s = with_accounts()
+    s.panes = [3]
+    let week = gush.core.Limit { span: .Week, used: 100.0, resets_ms: s.now_ms + 190_000_000 }
+    s.threads[3].hear(gush.core.Entry { thread: s.threads[3].id.clone(), number: 1, at_ms: s.now_ms, what: .Ended { stopped: false, problem: "No", cause: .Limit, limit: .Some(week) } })
+    assert s.stopped_by(s.threads[3]) is .Some((l, others)) && l == week && others == ["work"]
+    for a in mut s.accounts { a.at_ms = s.now_ms + 5_000 }
+    assert s.stopped_by(s.threads[3]) is .None
+    // Another account hasn't run out.
+    for a in mut s.accounts { a.at_ms = s.now_ms }
+    update(mut s, .UseAccount { agent: .Claude, account: "work" })
+    assert s.stopped_by(s.threads[3]) is .None
+}
+
+test "signing in again goes on where it stopped" {
+    let s = with_accounts()
+    s.panes = [3]
+    s.threads[3].status = .Failed
+    s.threads[3].cause = .SignIn
+    s.threads[3].at_ms = s.now_ms
+    assert s.unusable(s.threads[3]) == .Some(.SignedOut)
+    update(mut s, .SignInAgain { agent: .Claude, account: "", thread: .Some(3) })
+    assert s.asks == [gush.link.ToEngine.Account { ask: .SignIn { agent: .Claude, account: "" } }]
+    s.account_said(.Claude, "", .Failed { why: "Nobody signed in for 15 minutes." })
+    assert s.signing is .Some(x) && x.why.len() > 0 && s.unusable(s.threads[3]) == .Some(.SignedOut)
+    update(mut s, .SignInAgain { agent: .Claude, account: "", thread: .Some(3) })
+    s.account_said(.Claude, "", .Waiting { page: "https://signin.example/" })
+    s.account_said(.Claude, "", .SignedIn)
+    assert s.signing is .None && s.unusable(s.threads[3]) is .None
+    assert s.orders.any({ o => o is .Send { text, .. } && text == "Go on where you stopped." })
+    // The first account isn't counted twice.
+    assert s.settings.accounts_of(.Claude) == ["", "work", "old"]
+}
+
+test "an account without a plan" {
+    let s = with_accounts()
+    s.panes = [3]
+    s.threads[3].cause = .Plan
+    s.threads[3].at_ms = s.now_ms
+    assert s.unusable(s.threads[3]) == .Some(.NoPlan)
+    // Paid again: the account has limits once more, and that's newer.
+    s.accounts[0].at_ms = s.now_ms + 1
+    assert s.unusable(s.threads[3]) is .None
+    // The agent says nobody is signed in, before anything was sent.
+    s.threads[3].cause = .Other
+    s.accounts[0].signed_out = true
+    assert s.unusable(s.threads[3]) == .Some(.SignedOut) && s.usage() is .Some(_)
+}

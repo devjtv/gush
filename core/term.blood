@@ -1,0 +1,80 @@
+/// A real terminal that belongs to a thread. The engine runs it and reads what it draws; a window only gets the
+/// rows that changed, and says what was pressed.
+namespace gush.core
+
+/// The agent's own screen, in the same conversation as the chat, or a shell in the project's folder.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum TermKind { Agent, Shell }
+
+@derive(Eq, std.Show, std.Json)
+pub enum TermAsk {
+    /// Starts it, or shows all of it again when it's running. `ink` and `paper` are the window's colours as
+    /// 0xRRGGBB, for programs that ask whether they're on dark or light.
+    Open { rows: u64, cols: u64, ink: u32, paper: u32 }
+    Size { rows: u64, cols: u64 }
+    /// A key with a name, such as `Enter` or `F5`, or a single letter held with Ctrl or Alt.
+    Press { key: str, shift: bool = false, ctrl: bool = false, alt: bool = false }
+    Type { text: str }
+    Paste { text: str }
+    /// The mouse wheel, `by` rows towards older lines. The place is for programs that use the mouse themselves.
+    Wheel { by: i64, row: u64, col: u64 }
+    /// Back to the newest line.
+    Down
+    Close
+}
+
+/// Letters that look the same. A colour is 0 for the usual one, `1` in the top byte and a number for one of the
+/// 256 known ones, or `2` and 0xRRGGBB. 3 and 4 in the top byte are the usual ink and paper, changed around.
+@derive(Eq, std.Show, std.Json)
+pub struct TermRun { pub at: u64, pub to: u64, pub text: str, pub ink: u32 = 0, pub paper: u32 = 0, pub look: u32 = 0 }
+
+pub const TERM_BOLD: u32 = 1
+pub const TERM_DIM: u32 = 2
+pub const TERM_ITALIC: u32 = 4
+pub const TERM_UNDER: u32 = 8
+pub const TERM_STRUCK: u32 = 16
+
+pub const TERM_AS_INK: u32 = 50331648
+pub const TERM_AS_PAPER: u32 = 67108864
+
+@derive(Eq, std.Show, std.Json)
+pub struct TermRow { pub at: u64, pub runs: Vec<TermRun> }
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum TermCursor { Hidden, Block { row: u64, col: u64 }, Bar { row: u64, col: u64 }, Line { row: u64, col: u64 } }
+
+@derive(Eq, std.Show, std.Json)
+pub enum TermSays {
+    /// Only the rows that changed, or every row when `whole`. `back` is how many rows up it's scrolled, of `above`.
+    Drew { rows: u64, cols: u64, whole: bool, lines: Vec<TermRow>, cursor: TermCursor, title: str, back: u64, above: u64 }
+    /// The program is gone. `why` is empty when it simply ended or was closed.
+    Ended { why: str }
+}
+
+/// A terminal as a window keeps it.
+@derive(Eq, std.Show)
+pub struct TermView {
+    pub rows: u64 = 0
+    pub cols: u64 = 0
+    pub lines: Vec<TermRow> = []
+    pub cursor: TermCursor = .Hidden
+    pub title: str = ""
+    pub back: u64 = 0
+    pub above: u64 = 0
+}
+
+/// Takes in what changed. News for another size than what's kept is only good when it's whole.
+pub fn TermView.take(mut v: TermView, says: TermSays) {
+    let .Drew { rows, cols, whole, lines, cursor, title, back, above } = says else { return }
+    if whole {
+        v.lines = [TermRow { at, runs: [] } for at in 0..rows]
+        v.rows = rows
+        v.cols = cols
+    }
+    if rows != v.rows || cols != v.cols { return }
+    for l in lines { if l.at < v.lines.len() { v.lines[l.at] = l.clone() } }
+    v.cursor = cursor
+    v.title = title.clone()
+    v.back = back
+    v.above = above
+}

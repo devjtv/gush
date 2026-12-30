@@ -1,0 +1,35 @@
+namespace gush.engine
+
+const MS: u64 = 1_000_000
+
+priv fn said(id: str, more: str) -> gush.core.Happening { .Said { id: id.clone(), more: more.clone() } }
+
+test "streamed text is gathered, and nothing overtakes it" {
+    let t = Turn {}
+    let start = 1_000 * MS
+    assert t.hear(said("a", "one "), start) == [said("a", "one ")]
+    assert t.hear(said("a", "two "), start + 10 * MS).is_empty()
+    assert t.hear(said("a", "three "), start + 20 * MS).is_empty()
+    assert t.ripe(start + 30 * MS).is_empty()
+    assert t.due() == .Some(start + GATHER_NS)
+    assert t.ripe(start + GATHER_NS) == [said("a", "two three ")]
+    assert t.due() is .None
+    let _ = t.hear(said("a", "four"), start + GATHER_NS + 1)
+    // Another piece of text, then something that isn't text.
+    assert t.hear(said("b", "five"), start + GATHER_NS + 2) == [said("a", "four")]
+    let done: gush.core.Happening = .Ended { stopped: false, problem: "" }
+    assert t.hear(done, start + GATHER_NS + 3) == [said("b", "five"), done.clone()]
+    assert !t.working
+}
+
+test "a message counts once, and so does an answer" {
+    let t = Turn {}
+    let sent: gush.core.Happening = .Sent { id: "m", text: "hi" }
+    assert t.hear(sent, 0) == [sent.clone()]
+    assert t.was_sent("m") && t.working
+    assert t.hear(sent, 0).is_empty()
+    let _ = t.hear(.Asked { id: "q", title: "", command: "", why: "", can_always: false }, 0)
+    let answer: gush.core.Happening = .Answered { id: "q", reply: .Once, by_person: true }
+    assert t.hear(answer, 0) == [answer.clone()]
+    assert t.hear(answer, 0).is_empty()
+}

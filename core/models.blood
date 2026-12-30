@@ -1,0 +1,143 @@
+/// The models an agent offers, and how hard each of them can think.
+namespace gush.core
+
+@derive(Eq, std.Show, std.Json)
+pub struct Model {
+    /// What the agent calls it.
+    pub id: str
+    pub name: str
+    /// Where it comes from, for an agent that gets them from several places.
+    pub maker: str = ""
+    /// In the agent's own words, from least to most. Empty when it can't be chosen.
+    pub efforts: Vec<str> = []
+    pub free: bool = false
+    /// Still there, but newer ones took its place.
+    pub older: bool = false
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct ModelList {
+    pub agent: Agent
+    pub models: Vec<Model> = []
+    /// The one the agent is set to use by itself, and its effort. Empty when that isn't known.
+    pub usual: str = ""
+    pub effort: str = ""
+    /// Why there are none.
+    pub problem: str = ""
+}
+
+/// Its program isn't on that computer. An agent that's there but has a problem isn't missing.
+pub fn ModelList.missing(l: ModelList) -> bool { l.problem.contains("isn't installed") }
+
+/// What older versions of Gush saved for a thread when they didn't know the models yet.
+pub const OWN_MODEL: str = "Its own model"
+
+/// Every effort any agent has a word for, from least to most.
+const LEVELS: [(str, str); 9] = [
+    ("off", "Off"), ("none", "None"), ("minimal", "Minimal"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max"), ("ultra", "Ultra"),
+]
+
+priv fn level(word: str) -> Option<u64> {
+    let low = std.text.ascii_lower_str(word).clone()
+    for i in 0..LEVELS.len { if LEVELS[i].0 == low || std.text.ascii_lower_str(LEVELS[i].1) == low { return .Some(i) } }
+    .None
+}
+
+pub fn is_effort(word: str) -> bool { level(word) is .Some(_) }
+
+pub fn effort_name(id: str) -> str {
+    if level(id) is .Some(i) { return LEVELS[i].1.clone() }
+    if id.is_empty() { return "" }
+    "${id[0..1].upper()}${id[1..id.len()]}"
+}
+
+/// The effort this model gets when `want` was chosen, maybe for another one: the same, or else the nearest it has.
+pub fn Model.effort_for(m: Model, want: str) -> str {
+    if m.efforts.is_empty() { return "" }
+    for e in m.efforts { if e == want { return e.clone() } }
+    let to = level(want) ?? 5
+    let best = m.efforts[0].clone()
+    let off: u64 = 100
+    for e in m.efforts {
+        let .Some(at) = level(e) else { continue }
+        let far = if at > to { at - to } else { to - at }
+        if far < off { off = far; best = e.clone() }
+    }
+    best
+}
+
+/// Finds a model by the agent's word for it, or by its name.
+pub fn ModelList.find(l: ModelList, word: str) -> Option<u64> {
+    if word.is_empty() { return .None }
+    for i in 0..l.models.len() { if l.models[i].id == word { return .Some(i) } }
+    for i in 0..l.models.len() { if l.models[i].name == word { return .Some(i) } }
+    .None
+}
+
+/// The models that fit what's typed, best first. Every word has to be in the name, where it comes from or the id.
+/// Only when nothing has them all do loose letters count.
+pub fn ModelList.search(l: ModelList, q: str) -> Vec<u64> {
+    let words = [w.clone() for w in std.text.ascii_lower_str(q).split(" ") if !w.is_empty()]
+    let hits: Vec<(i64, u64)> = []
+    for i in 0..l.models.len() {
+        let m = l.models[i]
+        let name = std.text.ascii_lower_str(m.name).clone()
+        let all = "$name ${std.text.ascii_lower_str(m.maker)} ${std.text.ascii_lower_str(m.id)}${if m.free { " free" } else { "" }}"
+        if !words.all({ w => all.contains(w) }) { continue }
+        let score: i64 = if m.older { 0 - 5 } else { 0 }
+        for w in words { if name.starts_with(w) { score += 6 } else if name.contains(" $w") || name.contains("-$w") { score += 4 } else if name.contains(w) { score += 2 } }
+        hits.push((0 - score, i))
+    }
+    if hits.is_empty() { for i in 0..l.models.len() { if fits(l.models[i].name, q) is .Some(n) { hits.push((0 - n, i)) } } }
+    hits.sort()
+    [h.1 for h in hits]
+}
+
+/// What a person or an agent called a model, and which one that is. Close enough counts when only one fits.
+pub fn ModelList.called(l: ModelList, word: str) -> Result<Model, str> {
+    if l.find(word) is .Some(i) { return .Ok(l.models[i].clone()) }
+    let low = std.text.ascii_lower_str(word).clone()
+    for m in l.models { if std.text.ascii_lower_str(m.id) == low || std.text.ascii_lower_str(m.name) == low { return .Ok(m.clone()) } }
+    let near = [i for i in l.search(word)]
+    let words = low.split(" ")
+    let whole = [i for i in near if words.all({ w => std.text.ascii_lower_str("${l.models[i].name} ${l.models[i].id}").contains(w) })]
+    let now = [i for i in whole if !l.models[i].older]
+    if now.len() == 1 { return .Ok(l.models[now[0]].clone()) }
+    if now.is_empty() && whole.len() == 1 { return .Ok(l.models[whole[0]].clone()) }
+    // "haiku-5.5" and "haiku 5 5" mean the same one.
+    let plain = letters_and_digits(word)
+    let same = [i for i in 0..l.models.len() if plain.len() > 2 && (letters_and_digits(l.models[i].name).contains(plain) || letters_and_digits(l.models[i].id).contains(plain))]
+    let fresh = [i for i in same if !l.models[i].older]
+    if fresh.len() == 1 { return .Ok(l.models[fresh[0]].clone()) }
+    if fresh.is_empty() && same.len() == 1 { return .Ok(l.models[same[0]].clone()) }
+    // Letters that fit loosely, or else a part of the word, such as "opus" in "opus5".
+    let best = if now.is_empty() { near } else { now.clone() }
+    if best.is_empty() {
+        for i in 0..l.models.len() {
+            if l.models[i].older { continue }
+            let name = std.text.ascii_lower_str("${l.models[i].name} ${l.models[i].id}")
+            let part = low.clone()
+            while part.len() > 3 && !name.contains(part) { part = part[0..part.floor_char_boundary(part.len() - 1)].clone() }
+            if part.len() > 3 || (part.len() == 3 && name.contains(part)) { best.push(i) }
+        }
+    }
+    let close = std.text.join([l.models[best[k]].id.clone() for k in 0..std.num.min(best.len(), 4)], ", ")
+    .Err("${l.agent.title()} has ${if now.len() > 1 { "${now.len()} models that fit" } else { "no model called" }} \"${few(word, 60)}\".${if close.is_empty() { "" } else { " Closest: $close." }}")
+}
+
+priv fn letters_and_digits(text: str) -> str {
+    let out = ""
+    for c in std.text.ascii_lower_str(text).chars() { if (c >= '0' && c <= '9') || c >= 'a' { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+/// The effort in the agent's own word.
+pub fn Model.effort_called(m: Model, word: str) -> Result<str, str> {
+    let low = std.text.ascii_lower_str(word).clone()
+    for e in m.efforts { if std.text.ascii_lower_str(e) == low || std.text.ascii_lower_str(effort_name(e)) == low { return .Ok(e.clone()) } }
+    if m.efforts.is_empty() { return .Err("${m.id} has no effort levels, so leave the effort out.") }
+    .Err("${m.id} has no effort \"${few(word, 40)}\". It has: ${std.text.join(m.efforts, ", ")}")
+}
+
+/// The start of what someone wrote, for repeating it to them.
+priv fn few(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most)]}…" } }

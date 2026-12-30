@@ -1,0 +1,134 @@
+/// The way to an engine on another computer: a program here, mostly `ssh`, that runs `gush connect` there. Whatever that
+/// prints before it says it's connected, such as a greeting, is skipped.
+namespace gush.link
+
+/// The first line of `gush connect`. After it come the engine's own lines.
+pub const CONNECTED: str = "gush is connected"
+
+/// How long it may take to get there, and between two tries.
+const ARRIVE_NS: u64 = 25_000_000_000
+const LONGEST_AWAY_NS: u64 = 20_000_000_000
+/// More than this before it's connected isn't a greeting.
+const MOST_GREETING: u64 = 262_144
+
+fn Client.wait_over(mut c: Client, wait_ns: u64) -> Vec<FromEngine> needs { std.sys.Process, std.sys.Clock } {
+    if c.stage is .Away { c.set_off() }
+    if c.stage is .Away {
+        if wait_ns > 0 { std.sys.Clock.sleep(std.time.nanos(std.num.min(wait_ns, FIRST_WAIT_NS))) }
+        return []
+    }
+    c.step_over(wait_ns) catch { std.sys.IoError { .. } => { c.come_back(); [] } }
+}
+
+priv fn Client.set_off(mut c: Client) needs { std.sys.Process, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < c.next_try { return }
+    c.tries += 1
+    c.next_try = now + std.num.min(1_000_000_000 * c.tries * c.tries, LONGEST_AWAY_NS)
+    let cmd = std.sys.command(c.way[0])
+    cmd.args = c.way[1..].to_vec()
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    match move (try std.sys.spawn_io(cmd, options)) {
+        .Ok(child) => {
+            let none = std.mem.replace<Option<std.sys.IoChild>>(mut c.child, .Some(move child))
+            if move none is .Some(old) { std.sys.IoChild.abort(move old) }
+            c.stage = .Proving
+            c.began = now
+            c.got.clear()
+            c.session.begin()
+        }
+        .Err(_) => c.trouble = "${c.way[0]} couldn't be started. Is it installed?"
+    }
+}
+
+priv fn Client.step_over(mut c: Client, wait_ns: u64) -> Vec<FromEngine> needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let talking = c.stage is .Talking
+    // With something still to send, look again soon.
+    let nap = if talking && c.session.out.waiting() > 0 { std.num.min(wait_ns, 5_000_000) } else { wait_ns }
+    let chunk = std.bytes.Bytes.new()
+    match move std.mem.replace<Option<std.sys.IoChild>>(mut c.child, .None) {
+        .None => return []
+        .Some(child) => {
+            let went = try pass(mut child, mut c.session.out, talking, nap, mut chunk)
+            let none = std.mem.replace<Option<std.sys.IoChild>>(mut c.child, .Some(move child))
+            if move none is .Some(old) { std.sys.IoChild.abort(move old) }
+            if went is .Err(e) { fail e }
+        }
+    }
+    if chunk.len() == 0 {
+        if !talking && std.sys.Clock.now() > c.began + ARRIVE_NS { c.trouble = "It took too long to answer."; fail std.sys.IoError { kind: .TimedOut, path: "engine" } }
+        return []
+    }
+    if talking { return c.session.take(chunk.view_of()) }
+    c.got.push_bytes(chunk.view_of())
+    if after_greeting(c.got.view_of()) is .Some(from) {
+        c.stage = .Talking
+        c.tries = 0
+        c.trouble = ""
+        let rest = c.got.view_of()[from..].to_vec()
+        c.got.clear()
+        return c.session.take(rest)
+    }
+    if c.got.len() > MOST_GREETING { fail std.sys.IoError { kind: .Invalid, path: "engine" } }
+    []
+}
+
+/// Sends what there is, then waits a moment for something to come back.
+priv fn pass(mut child: std.sys.IoChild, mut out: Outbox, talking: bool, nap: u64, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+    if talking { out.flush_into(mut child)? }
+    let n = child.read_stdout_within(mut into, nap) catch {
+        e => if e.kind is .TimedOut || e.kind is .WouldBlock || e.is_interrupted() { return } else { fail e },
+    }
+    if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: "engine" } }
+}
+
+/// Where the engine's lines begin, once `gush connect` said it's there.
+fn after_greeting(got: [u8]) -> Option<u64> {
+    let from: u64 = 0
+    while from < got.len {
+        let stop = std.bytes.find_byte(got, from, got.len, 10)
+        if stop == got.len { return .None }
+        if std.text.from_utf8_lossy(got[from..stop]).trim().ends_with(CONNECTED) { return .Some(stop + 1) }
+        from = stop + 1
+    }
+    .None
+}
+
+/// Notes why, and gets ready to try again.
+priv fn Client.come_back(mut c: Client) needs { std.sys.Process } {
+    let had = std.mem.replace<Option<std.sys.IoChild>>(mut c.child, .None)
+    if move had is .Some(child) {
+        if c.stage is .Proving {
+            let said = std.bytes.Bytes.new()
+            for _ in 0..20 { let n = child.read_stderr_within(mut said, 200_000_000) ?? 0; if n == 0 { break } }
+            let why = last_line("${std.text.from_utf8_lossy(c.got.view_of())}\n${std.text.from_utf8_lossy(said.view_of())}")
+            if !why.is_empty() { c.trouble = why } else if c.trouble.is_empty() { c.trouble = "${c.way[0]} ended without saying why." }
+        } else { c.trouble = "The connection was lost." }
+        std.sys.IoChild.abort(move child)
+    }
+    c.stage = .Away
+    c.session.ready = false
+}
+
+/// The last thing a program such as ssh said, which is mostly why it ended.
+pub fn last_said(text: str) -> str { last_line(text) }
+
+fn last_line(text: str) -> str {
+    let out = ""
+    for l in text.split("\n") { if !l.trim().is_empty() { out = l.trim().clone() } }
+    if out.len() > 300 { out[0..out.floor_char_boundary(300)].clone() } else { out }
+}
+
+/// Like `flush`, for a program's input.
+fn Outbox.flush_into(mut o: Outbox, mut child: std.sys.IoChild) fails { std.sys.IoError } {
+    while o.sent < o.bytes.len() {
+        let end = std.num.min(o.bytes.len(), o.sent + 65_536)
+        match try child.write_some(o.bytes.view_of()[o.sent..end]) {
+            .Ok(n) => { if n == 0 { return }; o.sent += n }
+            .Err(e) => { if e.kind is .WouldBlock { return }; if !e.is_interrupted() { fail e } }
+        }
+    }
+    o.sent = 0
+    if o.bytes.cap() > KEEP_BYTES { o.bytes = std.bytes.Bytes.new() } else { o.bytes.clear() }
+}

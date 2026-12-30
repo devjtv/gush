@@ -1,0 +1,400 @@
+/// Real terminals in the window: the agent's own screen in place of the chat, and a shell on the right side.
+/// The engine runs them. This draws the rows it sends and passes on what's typed.
+namespace gush
+
+/// A terminal this window has asked for.
+pub struct OpenTerm {
+    pub thread: u64
+    pub kind: gush.core.TermKind
+    pub view: gush.core.TermView = gush.core.TermView {}
+    /// The size the engine was last asked for. Nothing was asked yet when it's 0.
+    pub rows: u64 = 0
+    pub cols: u64 = 0
+    /// The agent's screen is on show, not the chat.
+    pub shown: bool = false
+    /// It ended by itself, and why if that's known.
+    pub over: Option<str> = .None
+    pub heard_ms: u64 = 0
+    /// Someone wants to leave while it's still drawing.
+    pub leaving: bool = false
+    /// Where a selection began and where it is now, as row and column.
+    pub from: Option<Cell> = .None
+    pub upto: Cell = Cell {}
+}
+
+@derive(Copy, Eq)
+pub struct Cell { pub row: u64 = 0, pub col: u64 = 0 }
+
+@derive(Copy, Eq)
+pub enum Press { Down, Drag, Up }
+
+pub const TERM_ROW: f32 = 17.0
+pub const TERM_SIZE: f32 = 12.5
+const TERM_LEFT: f32 = 18.0
+const TERM_TOP: f32 = 4.0
+/// The width of a letter, until the window has measured it.
+pub const TERM_CELL: f32 = 7.5
+/// Drawn more lately than this counts as still busy.
+const TERM_BUSY_MS: u64 = 1500
+
+pub fn State.term_at(s: State, thread: u64, kind: gush.core.TermKind) -> Option<u64> { s.terms.find_index({ t => t.thread == thread && t.kind == kind }) }
+
+/// Whether the thread's place on screen shows the agent's own terminal.
+pub fn State.in_terminal(s: State, thread: u64) -> bool { if s.term_at(thread, .Agent) is .Some(i) { s.terms[i].shown } else { false } }
+
+/// The shell on the right side, when it's what's on show.
+pub fn State.shell_shown(s: State) -> bool { s.live && s.page == .Threads && s.side_open && s.tab == .Terminal && !s.panes.is_empty() }
+
+/// Goes to the agent's own terminal, or back to the chat. Going back while it's busy asks first.
+pub fn State.flip_terminal(mut s: State, thread: u64, sure: bool) {
+    let at = s.term_at(thread, .Agent)
+    if at is .Some(i) && s.terms[i].shown {
+        if !sure && s.terms[i].over is .None && s.now_ms < s.terms[i].heard_ms + TERM_BUSY_MS { s.terms[i].leaving = true; return }
+        s.end_terminal(thread, .Agent)
+        s.to_end = true
+        return
+    }
+    if s.threads[thread].status == .Working || s.threads[thread].status == .NeedsYou || s.threads[thread].session.is_empty() { return }
+    if at is .Some(i) { let _ = s.terms.remove(i) ?? return }
+    s.terms.push(OpenTerm { thread, kind: .Agent, shown: true })
+}
+
+/// Closes it for good, and forgets it.
+pub fn State.end_terminal(mut s: State, thread: u64, kind: gush.core.TermKind) {
+    let i = s.term_at(thread, kind) ?? return
+    if s.terms[i].over is .None { s.orders.push(.Term { thread: s.threads[thread].id.clone(), kind, ask: .Close }) }
+    let _ = s.terms.remove(i) ?? return
+}
+
+/// Asks for the terminals that are on show, in the size they have here.
+pub fn State.fit_terminals(mut s: State) {
+    if !s.live || s.page != .Threads || s.old_on(s.now_on()) || s.win_w < 1.0 { return }
+    let lay = s.layout(s.win_w)
+    if s.shell_shown() {
+        let t = s.shown()
+        if s.term_at(t, .Shell) is .None { s.terms.push(OpenTerm { thread: t, kind: .Shell }) }
+        s.fit_one(t, .Shell, s.panel_w(s.win_w) - 1.0)
+    }
+    for i in 0..lay.count {
+        let t = s.panes[lay.first + i]
+        if s.in_terminal(t) { s.fit_one(t, .Agent, lay.each) }
+    }
+}
+
+priv fn State.fit_one(mut s: State, thread: u64, kind: gush.core.TermKind, width: f32) {
+    let i = s.term_at(thread, kind) ?? return
+    if s.terms[i].over is .Some(_) { return }
+    let cols = std.num.max(20, ((width - TERM_LEFT * 2.0) / s.cell_w).to_u64())
+    let rows = std.num.max(4, ((s.win_h - TOP_H - TERM_TOP - 10.0) / TERM_ROW).to_u64())
+    if rows == s.terms[i].rows && cols == s.terms[i].cols { return }
+    let new = s.terms[i].rows == 0
+    s.terms[i].rows = rows
+    s.terms[i].cols = cols
+    let ask: gush.core.TermAsk = if new { .Open { rows, cols, ink: rgb_of(s.look.ink), paper: rgb_of(s.look.sheet) } } else { .Size { rows, cols } }
+    s.orders.push(.Term { thread: s.threads[thread].id.clone(), kind, ask })
+    // Its screen isn't on its way to a window that doesn't follow the thread.
+    s.heard_term_ms = s.now_ms
+}
+
+/// How soon to look for what a terminal drew: often while something is going on.
+pub fn State.term_wait(s: State) -> Option<u64> {
+    if !s.live || s.page != .Threads { return .None }
+    if !s.shell_shown() && !s.panes.any({ p => s.in_terminal(p) }) { return .None }
+    .Some(if s.now_ms < s.heard_term_ms + TERM_BUSY_MS { 16 } else { 120 })
+}
+
+pub fn State.hear_term(mut s: State, thread: u64, kind: gush.core.TermKind, says: gush.core.TermSays) {
+    s.heard_term_ms = s.now_ms
+    let i = s.term_at(thread, kind) ?? return
+    s.terms[i].heard_ms = s.now_ms
+    match says {
+        .Drew { .. } => {
+            s.terms[i].view.take(says)
+            s.terms[i].over = .None
+        }
+        .Ended { why } => if kind == .Agent {
+            // The chat is where the conversation goes on.
+            let _ = s.terms.remove(i) ?? return
+            if !why.is_empty() { s.threads[thread].items.push(.Note { text: why.clone(), bad: true }) }
+            s.to_end = true
+            s.to_field = true
+        } else { s.terms[i].over = .Some(why.clone()) }
+    }
+}
+
+/// A key pressed, a wheel turned or something typed.
+pub fn State.term_ask(mut s: State, thread: u64, kind: gush.core.TermKind, ask: gush.core.TermAsk) {
+    let i = s.term_at(thread, kind) ?? return
+    if !(ask is .Wheel { .. }) { s.terms[i].from = .None }
+    s.terms[i].leaving = false
+    s.heard_term_ms = s.now_ms
+    if s.terms[i].over is .Some(_) {
+        if ask is .Press { key, .. } && key == "Enter" { s.restart_shell(thread) }
+        return
+    }
+    s.orders.push(.Term { thread: s.threads[thread].id.clone(), kind, ask: ask.clone() })
+}
+
+pub fn State.restart_shell(mut s: State, thread: u64) {
+    let i = s.term_at(thread, .Shell) ?? return
+    s.terms[i] = OpenTerm { thread, kind: .Shell }
+    s.to_field = true
+}
+
+/// Selecting with the mouse. Letting go copies nothing yet: Ctrl+C does, as in other terminals.
+pub fn State.term_point(mut s: State, thread: u64, kind: gush.core.TermKind, row: u64, col: u64, press: Press) {
+    let i = s.term_at(thread, kind) ?? return
+    match press {
+        .Down => { s.terms[i].from = .Some(Cell { row, col }); s.terms[i].upto = Cell { row, col }; s.typing = .Some(kind); s.to_field = true; if kind == .Agent { for p in 0..s.panes.len() { if s.panes[p] == thread { s.focus = p } } } }
+        .Drag => s.terms[i].upto = Cell { row, col }
+        .Up => if s.terms[i].from is .Some(f) && f == s.terms[i].upto { s.terms[i].from = .None }
+    }
+}
+
+/// What's selected, as text. Spaces at the end of a row aren't part of it.
+pub fn OpenTerm.selected(t: OpenTerm) -> str {
+    let .Some(from) = t.from else { return "" }
+    let (a, b) = in_order(from, t.upto)
+    let out: Vec<str> = []
+    for r in a.row..b.row + 1 {
+        if r >= t.view.lines.len() { break }
+        let line = line_text(t.view.lines[r])
+        let first = if r == a.row { a.col } else { 0 }
+        let last = if r == b.row { b.col + 1 } else { t.view.cols }
+        out.push(columns(line, first, last))
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn in_order(a: Cell, b: Cell) -> (Cell, Cell) { if a.row < b.row || (a.row == b.row && a.col <= b.col) { (a, b) } else { (b, a) } }
+
+/// A row's letters, each at its own column. Something two columns wide is followed by an empty one.
+fn line_text(row: gush.core.TermRow) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in row.runs {
+        if r.text.is_empty() { continue }
+        for _ in out.len()..std.num.max(out.len(), r.at) { out.push(" ") }
+        let one = r.text.str_width() == r.to - r.at
+        for c in r.text.chars() {
+            let sign = std.text.from_scalar(c)
+            let w = if one { sign.str_width() } else { 1 }
+            // An accent belongs to the letter before it.
+            if w == 0 && !out.is_empty() { let last = out.pop() ?? ""; out.push("$last$sign"); continue }
+            out.push(sign)
+            if w == 2 { out.push("") }
+        }
+    }
+    out
+}
+
+priv fn columns(line: Vec<str>, first: u64, last: u64) -> str {
+    let out = ""
+    for i in first..std.num.min(last, line.len()) { out.push(line[i]) }
+    out.trim_end().clone()
+}
+
+/// What a key means to a program. `None` leaves it to the window.
+pub fn pressed(key: ui.KeyIn, mods: ui.Mods, mac: bool) -> Option<gush.core.TermAsk> {
+    // Elsewhere than on a Mac, Ctrl is the window's own key as well.
+    let ctrl = mods.ctrl || (mods.cmd && !mac)
+    if mac && mods.cmd { return .None }
+    let name: str = match key {
+        .Enter => "Enter", .Tab => "Tab", .Escape => "Escape", .Backspace => "Backspace", .Insert => "Insert", .Delete => "Delete"
+        .Home => "Home", .End => "End", .PageUp => "PageUp", .PageDown => "PageDown", .Left => "Left", .Right => "Right", .Up => "Up", .Down => "Down"
+        .F { n } => "F$n"
+        .Space => { if !ctrl && !mods.opt { return .Some(.Type { text: " " }) }; " " }
+        .Char { ch } => { if !ctrl && !mods.opt { return .None }; std.text.from_scalar(ch) }
+        .Hotkey { .. } => return .None
+    }
+    .Some(.Press { key: name, shift: mods.shift, ctrl, alt: mods.opt })
+}
+
+/// Shortcuts of the window that work from inside a terminal too. Everything else belongs to the program.
+priv fn State.keeps(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    for a in [gush.core.Action.Search, .RightSide, .Terminal, .Bigger, .Smaller, .NormalSize] {
+        let k = s.settings.keys(a)
+        if key_of(k.key) is .Some(own) && own == key && k.cmd == mods.cmd && k.shift == mods.shift && k.alt == mods.opt { return true }
+    }
+    false
+}
+
+priv fn is_letter(key: ui.KeyIn, letter: u32) -> bool { key is .Char { ch } && (ch == letter || ch + 32 == letter) }
+
+/// The terminal itself. It takes the keyboard while it has the focus.
+pub fn terminal(s: State, mut v: ui.View<Msg>, thread: u64, kind: gush.core.TermKind) {
+    let l = s.look
+    let at = s.term_at(thread, kind) ?? return
+    let t = s.terms[at]
+    let mac = std.os.target() is .MacOs
+    let selected = !(t.from is .None)
+    let cell = s.cell_w
+    let bg = v.style(ui.Style { bg: .Some(l.sheet), clip_children: true })
+    v.stack("term", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        v.describe_label(if kind == .Agent { "The agent's terminal" } else { "Terminal" })
+        rows(l, mut v, t, cell)
+        if t.over is .Some(why) {
+            let y = TERM_TOP + (t.view.lines.len().to_f32() + 0.5) * TERM_ROW
+            let _ = v.paint_text(if why.is_empty() { "It ended. Press Enter to start it again." } else { "$why Press Enter to try again." }, ui.PaintText {
+                at: ui.Rect.new(TERM_LEFT, std.num.min(y, s.win_h - TOP_H - 34.0), 900.0, 20.0), color: l.quiet, font: ui.Font.sized(13.0, TEXT)
+            })
+        } else if t.view.rows == 0 {
+            let _ = v.paint_text("Starting…", ui.PaintText { at: ui.Rect.new(TERM_LEFT, TERM_TOP + 4.0, 300.0, 20.0), color: l.faint, font: ui.Font.sized(13.0, TEXT) })
+        }
+        if t.view.back > 0 {
+            let _ = v.paint_text("${t.view.back} lines back", ui.PaintText { at: ui.Rect.new(16.0, 6.0, 200.0, 18.0), pin_x: .End, color: l.faint, font: ui.Font.aligned(12.0, TEXT, .Right) })
+        }
+    }    // It belongs to what was closed just before it.
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        let row = std.num.max(0.0, (e.y - TERM_TOP) / TERM_ROW).to_u64()
+        let col = std.num.max(0.0, (e.x - TERM_LEFT) / cell).to_u64()
+        match e.kind {
+            .Text { text } => .Send(.TermAsk { thread, kind, ask: .Type { text: text.clone() } })
+            .Key { key, .. } => {
+                if s.keeps(key, e.mods) { return .Pass }
+                let held = e.mods.cmd || (e.mods.ctrl && !mac)
+                if held && is_letter(key, 118) { return .Send(.TermPaste { thread, kind }) }
+                if held && is_letter(key, 99) && (selected || mac || e.mods.shift) { return .Send(.TermCopy { thread, kind }) }
+                match pressed(key, e.mods, mac) { .Some(ask) => .Send(.TermAsk { thread, kind, ask }), .None => if e.mods.cmd { .Pass } else { .Take } }
+            }
+            .Wheel { dy, precise, .. } => {
+                let by = if precise { -dy / TERM_ROW } else { -dy }
+                let whole = std.f32.round(by).to_i64()
+                if whole == 0 { whole = if dy < 0.0 { 1 } else { -1 } }
+                .Send(.TermAsk { thread, kind, ask: .Wheel { by: whole, row, col } })
+            }
+            .Down { button, .. } => if button == .Left { .Send(.TermPoint { thread, kind, row, col, press: .Down }) } else { .Pass }
+            .Up { .. } => .Send(.TermPoint { thread, kind, row, col, press: .Up })
+            .Move => if selected { .Send(.TermPoint { thread, kind, row, col, press: .Drag }) } else { .Pass }
+            .Focus => .Send(.TermFocused(kind))
+            _ => .Pass
+        }
+    })
+}
+
+priv fn place(cell: f32, row: u64, col: u64) -> (f32, f32) { (TERM_LEFT + col.to_f32() * cell, TERM_TOP + row.to_f32() * TERM_ROW) }
+
+priv fn rows(l: Look, mut v: ui.View<Msg>, t: OpenTerm, cell: f32) {
+    for row in t.view.lines {
+        for r in row.runs {
+            if r.paper == 0 { continue }
+            let (x, y) = place(cell, row.at, r.at)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, (r.to - r.at).to_f32() * cell, TERM_ROW), fill: term_colour(l, r.paper, false) })
+        }
+    }
+    if t.from is .Some(from) {
+        let (a, b) = in_order(from, t.upto)
+        for r in a.row..std.num.min(b.row + 1, t.view.rows) {
+            let first = if r == a.row { a.col } else { 0 }
+            let last = if r == b.row { b.col + 1 } else { t.view.cols }
+            let (x, y) = place(cell, r, first)
+            if last > first { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, (last - first).to_f32() * cell, TERM_ROW), fill: ui.Color.with_alpha(l.working, 0.32) }) }
+        }
+    }
+    let mark = ui.Color.with_alpha(l.ink, 0.55)
+    if t.over is .None {
+        match t.view.cursor {
+            .Block { row, col } => { let (x, y) = place(cell, row, col); let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, cell, TERM_ROW), fill: mark }) }
+            .Bar { row, col } => { let (x, y) = place(cell, row, col); let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 2.0, TERM_ROW), fill: l.ink }) }
+            .Line { row, col } => { let (x, y) = place(cell, row, col); let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + TERM_ROW - 2.0, cell, 2.0), fill: l.ink }) }
+            .Hidden => {}
+        }
+    }
+    for row in t.view.lines {
+        for r in row.runs {
+            if r.text.is_empty() { continue }
+            let (x, y) = place(cell, row.at, r.at)
+            let wide = (r.to - r.at).to_f32() * cell
+            let ink = term_colour(l, r.ink, true)
+            if r.look & gush.core.TERM_DIM != 0 { ink = ui.Color.mix_srgb(ink, l.sheet, 0.4) }
+            let font = ui.Font.sized(TERM_SIZE, if r.look & gush.core.TERM_BOLD != 0 { CODE_BOLD } else { CODE })
+            let says = without_icons(r.text)
+            if !says.trim().is_empty() { let _ = v.paint_text(says, ui.PaintText { at: ui.Rect.new(x, y, wide + cell, TERM_ROW), color: ink, font }) }
+            if says != r.text { symbols(mut v, r.text, x, y, cell, ink) }
+            if r.look & gush.core.TERM_UNDER != 0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + TERM_ROW - 2.0, wide, 1.0), fill: ink }) }
+            if r.look & gush.core.TERM_STRUCK != 0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + TERM_ROW / 2.0, wide, 1.0), fill: ink }) }
+        }
+    }
+}
+
+/// The icons in some text, each in its own place. Icons are one cell wide.
+priv fn symbols(mut v: ui.View<Msg>, text: str, x: f32, y: f32, cell: f32, ink: ui.Color) {
+    let at = x
+    for c in text.chars() {
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        if is_icon(c) {
+            // The slanted and pointed ends of a prompt's pieces have to be as high as the row, or there's a step.
+            let edge = c >= 0xe0b0 && c <= 0xe0d4
+            let _ = v.paint_text(one, ui.PaintText { at: ui.Rect.new(at, y, cell * 2.0, TERM_ROW), color: ink, font: ui.Font.sized(if edge { TERM_ROW } else { TERM_SIZE }, SYMBOLS) })
+        }
+        at += one.str_width().to_f32() * cell
+    }
+}
+
+/// Some programs use icons from fonts made for terminals, in a range that means nothing in any other font. The font
+/// for letters leaves them empty.
+fn without_icons(text: str) -> str {
+    let some = false
+    for c in text.chars() { if is_icon(c) { some = true } }
+    if !some { return text.clone() }
+    let out = ""
+    for c in text.chars() { if is_icon(c) { out.push(" ") } else { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+priv fn is_icon(c: u32) -> bool { (c >= 0xe000 && c <= 0xf8ff) || c >= 0xf0000 }
+
+/// The sixteen colours programs count on, chosen to read well on dark and on light.
+priv const ON_DARK: [u32; 16] = [
+    0x3b3d42, 0xf07178, 0x8fd18a, 0xe6c07b, 0x7aa8f5, 0xc792ea, 0x6fc9d6, 0xcfd2d8,
+    0x6b6f78, 0xff8b92, 0xa8e6a3, 0xf5d490, 0x9bc0ff, 0xdbaeff, 0x8ce0ec, 0xffffff,
+]
+priv const ON_LIGHT: [u32; 16] = [
+    0x24262b, 0xc22f3a, 0x2f7d33, 0x8f6400, 0x2459c4, 0x8a3fb5, 0x0f7585, 0x6b6f78,
+    0x565a63, 0xd8404b, 0x3a9140, 0xa87700, 0x3a6fe0, 0xa055cc, 0x178a9c, 0x3b3d42,
+]
+
+/// See `gush.core.TermRun` for how colours are written.
+pub fn term_colour(l: Look, c: u32, ink: bool) -> ui.Color {
+    let n = c & 0xffffff
+    match c >> 24 {
+        1 => hex(known_colour(n, l.dark))
+        2 => hex(n)
+        3 => l.ink
+        4 => l.sheet
+        _ => if ink { l.ink } else { l.sheet }
+    }
+}
+
+/// The 256 known colours: sixteen of ours, a cube, and greys.
+fn known_colour(n: u32, dark: bool) -> u32 {
+    if n < 16 { return if dark { ON_DARK[n.to_u64()] } else { ON_LIGHT[n.to_u64()] } }
+    if n >= 232 { let g = 8 + (std.num.min(n, 255) - 232) * 10; return (g << 16) | (g << 8) | g }
+    let k = n - 16
+    (cube(k / 36) << 16) | (cube(k / 6 % 6) << 8) | cube(k % 6)
+}
+
+priv fn cube(x: u32) -> u32 { if x == 0 { 0 } else { 55 + x * 40 } }
+
+/// The strip that asks before a busy terminal is closed.
+pub fn leaving(s: State, mut v: ui.View<Msg>, thread: u64) {
+    let l = s.look
+    let at = s.term_at(thread, .Agent) ?? return
+    unfold(mut v, "leaving", s.terms[at].leaving, 44.0) { mut v =>
+        v.row("says", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
+            v.text_box("t", "It's still busy. Going back to the chat stops it.", .Hug, .Hug, v.style(ink(13.0, TEXT, l.ink)))
+            v.space()
+            button(l, mut v, "stop", "Stop it and go back", false, l.sheet, .FlipTerminal { thread, sure: true })
+        }
+    }
+}
+
+/// A colour as 0xRRGGBB, for programs that ask what the window looks like.
+fn rgb_of(c: ui.Color) -> u32 {
+    (part(c.r) << 16) | (part(c.g) << 8) | part(c.b)
+}
+
+priv fn part(x: f32) -> u32 {
+    let e = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+    std.f32.round(std.f32.clamp(e, 0.0, 1.0) * 255.0).to_u32()
+}

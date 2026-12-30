@@ -1,0 +1,476 @@
+/// The text you're writing: a box that grows with its lines. Blood's own field has one line only, so this one
+/// draws its text itself. The rules are up here and never look at the screen. The drawing is further down.
+namespace gush
+
+/// Where the cursor is in one message box. The text itself is the thread's draft: when that was changed by
+/// something else, such as sending it, the cursor goes to the end.
+pub struct Writing {
+    /// The thread's place in the list, or `NEW_ONE`.
+    pub owner: u64
+    pub text: str = ""
+    pub caret: u64 = 0
+    /// The other end of what's selected.
+    pub anchor: u64 = 0
+    /// The first line that shows, once there are more than fit.
+    pub first: u64 = 0
+    /// Someone scrolled, so the cursor may be out of view.
+    pub loose: bool = false
+    /// Where Up and Down aim, so they keep their place past a short line. Less than 0 when nothing's aimed for.
+    pub aim: f32 = -1.0
+    /// Letters of an input method that aren't settled yet.
+    pub forming: str = ""
+    pub held: bool = false
+    priv back: Vec<Was> = []
+    priv forth: Vec<Was> = []
+    /// The next letter belongs to the same step back.
+    priv joins: bool = false
+}
+
+priv struct Was { text: str, caret: u64, anchor: u64 }
+
+/// The box on the new-thread page.
+pub const NEW_ONE: u64 = 18446744073709551615
+/// How many steps back are kept.
+priv const STEPS_BACK: u64 = 200
+
+pub enum WriteAsk {
+    Put(str)
+    /// Letters that aren't settled yet.
+    Form(str)
+    Erase { unit: ui.CaretUnit, right: bool }
+    /// Takes out everything from the cursor to there.
+    EraseTo(u64)
+    Step { unit: ui.CaretUnit, right: bool, extend: bool }
+    To { at: u64, extend: bool, aim: f32 }
+    /// A press, and the word around it for a double one.
+    Press { at: u64, extend: bool }
+    Word(u64)
+    LetGo
+    All
+    Undo
+    Redo
+    Copy
+    Cut
+    Paste
+    /// As text, however long.
+    PasteText
+    /// The message you sent before this one, or after it.
+    Earlier { back: bool }
+    Scroll(u64)
+}
+
+pub fn Writing.new(owner: u64, text: str) -> Writing { Writing { owner, text: text.clone(), caret: text.len(), anchor: text.len() } }
+
+pub fn Writing.from(w: Writing) -> u64 { std.num.min(w.caret, w.anchor) }
+
+pub fn Writing.upto(w: Writing) -> u64 { std.num.max(w.caret, w.anchor) }
+
+pub fn Writing.selected(w: Writing) -> str { w.text[w.from()..w.upto()].clone() }
+
+/// Puts `new` where the selection is.
+fn Writing.put(mut w: Writing, new: str, joins: bool) {
+    if new.is_empty() && w.caret == w.anchor { return }
+    if !(joins && w.joins) { w.keep() }
+    w.forth = []
+    let from = w.from()
+    let whole = w.text[0..from].clone()
+    whole.push(new)
+    whole.push(w.text[w.upto()..w.text.len()])
+    w.text = move whole
+    w.caret = from + new.len()
+    w.anchor = w.caret
+    w.joins = joins
+}
+
+priv fn Writing.keep(mut w: Writing) {
+    w.back.push(Was { text: w.text.clone(), caret: w.caret, anchor: w.anchor })
+    if w.back.len() > STEPS_BACK { let _ = w.back.remove(0) ?? return }
+}
+
+priv fn Writing.go_back(mut w: Writing, undo: bool) {
+    let now = Was { text: w.text.clone(), caret: w.caret, anchor: w.anchor }
+    let to = if undo { w.back.pop() ?? return } else { w.forth.pop() ?? return }
+    if undo { w.forth.push(move now) } else { w.back.push(move now) }
+    w.text = to.text.clone()
+    w.caret = to.caret
+    w.anchor = to.anchor
+}
+
+/// Line ends as every system writes them become one kind.
+priv fn plain_lines(text: str) -> str { text.replace("\r\n", "\n").replace("\r", "\n") }
+
+/// Does what was asked. `Copy`, `Cut` and `Paste` also need the clipboard, which the window has.
+pub fn Writing.obey(mut w: Writing, ask: WriteAsk) {
+    let bytes = std.bytes.of_str(w.text)
+    let all = w.text.len()
+    let typing = false
+    let aimed = false
+    match ask {
+        .Scroll(line) => { w.first = line; w.loose = true; return }
+        .LetGo => { w.held = false; return }
+        .Form(text) => { if w.caret != w.anchor && !text.is_empty() { w.put("", false) }; w.forming = text.clone() }
+        .Put(text) => {
+            w.forming = ""
+            let one = std.text.grapheme_count(text) == 1 && text != "\n"
+            // A new word is a new step back.
+            if text == " " { w.joins = false }
+            w.put(plain_lines(text), one)
+            typing = one
+        }
+        .Erase { unit, right } => {
+            if w.caret == w.anchor { w.anchor = ui.edit_step(bytes.view_of(), 0, all, w.caret, right, unit) }
+            w.put("", false)
+        }
+        .EraseTo(at) => { if w.caret == w.anchor { w.anchor = w.fair(at) }; w.put("", false) }
+        .Step { unit, right, extend } => {
+            // Without Shift, an arrow first leaves the selection at that side.
+            let leaves = !extend && w.caret != w.anchor && unit == .Grapheme
+            w.caret = if leaves { if right { w.upto() } else { w.from() } } else { ui.edit_step(bytes.view_of(), 0, all, w.caret, right, unit) }
+            if !extend { w.anchor = w.caret }
+        }
+        .To { at, extend, aim } => { w.caret = w.fair(at); if !extend { w.anchor = w.caret }; w.aim = aim; aimed = true }
+        .Press { at, extend } => { w.caret = w.fair(at); if !extend { w.anchor = w.caret }; w.held = true }
+        .Word(at) => { let (from, upto) = ui.edit_run(bytes.view_of(), 0, all, w.fair(at)); w.anchor = from; w.caret = upto }
+        .All => { w.anchor = 0; w.caret = all }
+        .Undo => w.go_back(true)
+        .Redo => w.go_back(false)
+        .Cut => w.put("", false)
+        .Copy | .Paste | .PasteText | .Earlier { .. } => return
+    }
+    if !typing { w.joins = false }
+    if !aimed { w.aim = -1.0 }
+    w.loose = false
+}
+
+/// `at`, brought to the start of the letter it's in.
+priv fn Writing.fair(w: Writing, at: u64) -> u64 { let b = std.bytes.of_str(w.text); ui.edit_snap(b.view_of(), 0, w.text.len(), at) }
+
+/// One line on screen. `soft` when the text goes on without a line break.
+@derive(Copy, Eq, std.Show)
+pub struct WrittenLine { pub from: u64, pub upto: u64, pub soft: bool = false }
+
+/// Splits `text` into lines no wider than `room`. `wide` says how wide the letter between two places is. Words stay whole when they can.
+pub fn lines_in(text: str, room: f32, wide: |u64, u64| -> f32) -> Vec<WrittenLine> {
+    let out: Vec<WrittenLine> = []
+    let from: u64 = 0
+    let x: f32 = 0.0
+    // Just after the last space, and how wide the line was there.
+    let word: u64 = 0
+    let word_x: f32 = 0.0
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        // A plain letter is most of what's written, and needs no looking up.
+        let next = if b < 0x80 && (at + 1 == text.len() || text.byte(at + 1) < 0x80) { at + 1 } else { std.text.next_grapheme(text, at) }
+        if b == '\n' {
+            out.push(WrittenLine { from, upto: at })
+            from = next
+            word = next
+            x = 0.0
+            word_x = 0.0
+            at = next
+            continue
+        }
+        let w = wide(at, next)
+        // Spaces may hang over the edge.
+        if x + w > room && b != ' ' && at > from {
+            if word > from { out.push(WrittenLine { from, upto: word, soft: true }); from = word; x -= word_x }
+            else { out.push(WrittenLine { from, upto: at, soft: true }); from = at; word = at; x = 0.0 }
+            word_x = 0.0
+        }
+        x += w
+        if b == ' ' { word = next; word_x = x }
+        at = next
+    }
+    out.push(WrittenLine { from, upto: text.len() })
+    out
+}
+
+/// The line the cursor is in.
+pub fn line_of(lines: [WrittenLine], at: u64) -> u64 {
+    let found: u64 = 0
+    for i in 0..lines.len() { if lines[i].from <= at { found = i } }
+    found
+}
+
+/// Where the End key goes: before the space a soft line ends with, or it would show on the next one.
+pub fn end_of(text: str, line: WrittenLine) -> u64 { if line.soft && line.upto > line.from { std.text.prev_grapheme(text, line.upto) } else { line.upto } }
+
+/// The first line to show when only `most` fit. It moves no further than it has to for the cursor.
+pub fn first_line(w: Writing, lines: u64, caret: u64, most: u64) -> u64 {
+    if lines <= most { return 0 }
+    let first = std.num.min(w.first, lines - most)
+    if w.loose { return first }
+    if caret < first { caret } else if caret >= first + most { caret + 1 - most } else { first }
+}
+
+/// Which message box belongs to `side`.
+pub fn State.owner_of(s: State, side: u64) -> u64 { if s.page == .New || side >= s.panes.len() { NEW_ONE } else { s.panes[side] } }
+
+priv fn State.draft_of(s: State, owner: u64) -> str { if owner == NEW_ONE { s.fresh.draft.clone() } else { s.threads[owner].draft.clone() } }
+
+/// What's being written at `side`, with its cursor.
+pub fn State.writing(s: State, side: u64) -> Writing {
+    let owner = s.owner_of(side)
+    let text = s.draft_of(owner)
+    for w in s.writings { if w.owner == owner && w.text == text { return w.clone() } }
+    Writing.new(owner, text)
+}
+
+/// Something happened in the box at `side`. `first` is the line it showed at the top.
+pub fn State.write(mut s: State, side: u64, first: u64, ask: WriteAsk) {
+    if s.page != .New { s.focus = side }
+    let w = s.writing(side)
+    w.first = first
+    let named = s.named_at(w.owner, w.text)
+    // The keys come here, also for what's selected in the chat.
+    if ask is .Copy && s.pick is .Some(_) { let said = s.picked_text(); if !said.is_empty() { s.copied = said; return } }
+    if ask is .Copy | .Cut { if w.caret == w.anchor { return }; s.copied = w.selected() }
+    if ask is .Paste { s.paste_in = .Some((side, false)); return }
+    if ask is .Earlier { back } { s.go_earlier(w, back); return }
+    if ask is .PasteText { s.paste_in = .Some((side, true)); return }
+    w.obey(as_whole(named, w, ask))
+    w.leave_whole(named, ask)
+    if ask is .Press { .. } | .Word(_) { s.to_field = true; s.pick = .None }
+    if ask is .All { s.pick = .None }
+    s.keep_writing(move w)
+}
+
+/// What you sent in a thread, the last one first. The same one twice counts once.
+priv fn State.sent_before(s: State, owner: u64) -> Vec<str> {
+    if owner == NEW_ONE { return [] }
+    let out: Vec<str> = []
+    for it in s.threads[owner].items { if it is .You { text } {
+        let said = gush.core.without_files(text).0
+        if said.trim().is_empty() || said.starts_with("[From ") { continue }
+        if out.is_empty() || out[out.len() - 1] != said { out.push(said) }
+    } }
+    out.reverse()
+    out
+}
+
+/// Whether the box holds an earlier message that nobody changed.
+fn State.is_earlier(s: State, w: Writing) -> bool { s.earlier is .Some((owner, _, text)) && owner == w.owner && text == w.text }
+
+priv fn State.go_earlier(mut s: State, w: Writing, back: bool) {
+    let all = s.sent_before(w.owner)
+    let now: Option<u64> = if s.is_earlier(w) { if s.earlier is .Some((_, n, _)) { .Some(n) } else { .None } } else { .None }
+    let to: Option<u64> = if now is .Some(n) { if back { .Some(std.num.min(n + 1, std.num.max(all.len(), 1) - 1)) } else if n > 0 { .Some(n - 1) } else { .None } } else { .Some(0) }
+    let text = if to is .Some(n) && n < all.len() { all[n].clone() } else { "" }
+    let next = w.clone()
+    next.obey(.All)
+    next.obey(if text.is_empty() { .EraseTo(0) } else { .Put(text.clone()) })
+    s.earlier = if to is .Some(n) && !text.is_empty() { .Some((w.owner, n, text)) } else { .None }
+    s.keep_writing(move next)
+}
+
+fn State.keep_writing(mut s: State, move w: Writing) {
+    if w.owner == NEW_ONE { s.fresh.draft = w.text.clone() } else { s.threads[w.owner].draft = w.text.clone() }
+    s.writings = [o.clone() for o in s.writings if o.owner != w.owner]
+    s.writings.push(move w)
+}
+
+/// A file or thread that's named goes out in one piece.
+priv fn as_whole(named: Vec<gush.core.Named>, w: Writing, ask: WriteAsk) -> WriteAsk {
+    if ask is .Erase { unit, right } && unit == .Grapheme && w.caret == w.anchor {
+        for n in named { if right && n.from == w.caret { return .EraseTo(n.upto) }; if !right && n.upto == w.caret { return .EraseTo(n.from) } }
+    }
+    ask.clone()
+}
+
+/// The cursor goes around it, and a double press takes all of it.
+priv fn Writing.leave_whole(mut w: Writing, named: Vec<gush.core.Named>, ask: WriteAsk) {
+    for n in named {
+        if ask is .Word(at) && at >= n.from && at < n.upto { w.anchor = n.from; w.caret = n.upto; return }
+        if w.caret <= n.from || w.caret >= n.upto { continue }
+        let (stays, after) = match ask { .Step { right, extend, .. } => (extend, right), .To { extend, .. } | .Press { extend, .. } => (extend, w.caret - n.from > n.upto - w.caret), _ => return }
+        w.caret = if after { n.upto } else { n.from }
+        if !stays { w.anchor = w.caret }
+    }
+}
+
+// Drawing it
+
+pub const WRITE_H: f32 = 22.0
+/// Longer messages scroll.
+pub const MOST_LINES: u64 = 8
+priv const WRITE_SIZE: f32 = 14.0
+
+/// A tab is as wide as four spaces.
+priv fn as_shown(text: str) -> str { if text.contains("\t") { text.replace("\t", "    ") } else { text.clone() } }
+
+/// How wide `text` is up to its very end. A space at the end counts too.
+priv fn upto_x(mut v: ui.View<Msg>, text: str) -> f32 {
+    if text.is_empty() { return 0.0 }
+    let font = ui.Font.sized(WRITE_SIZE, TEXT)
+    v.measure_text("${as_shown(text)}|", font) - v.measure_text("|", font)
+}
+
+/// A message as it's drawn: the text with the letters that aren't settled yet, and its lines.
+pub struct Written { pub text: str, pub lines: Vec<WrittenLine>, plain: Vec<f32> }
+
+pub fn written(mut v: ui.View<Msg>, w: Writing, room: f32) -> Written {
+    let font = ui.Font.sized(WRITE_SIZE, TEXT)
+    let text = if w.forming.is_empty() { w.text.clone() } else { "${w.text[0..w.caret]}${w.forming}${w.text[w.caret..w.text.len()]}" }
+    // Every plain letter's width is asked for once.
+    let plain: Vec<f32> = Vec.filled(128, 0.0)
+    let edge = v.measure_text("||", font)
+    for i in 32..127 { plain[i] = v.measure_text("|${std.text.from_scalar(i.to_u32())}|", font) - edge }
+    plain[9] = plain[32] * 4.0
+    let lines = lines_in(text, room, { at, next => letter_w(mut v, plain, text, at, next) })
+    Written { text, lines, plain }
+}
+
+priv fn letter_w(mut v: ui.View<Msg>, plain: Vec<f32>, text: str, at: u64, next: u64) -> f32 {
+    let b = text.byte(at)
+    if b < 0x80 { plain[b.to_u64()] } else { v.measure_text(text[at..next].clone(), ui.Font.sized(WRITE_SIZE, TEXT)) }
+}
+
+/// Every place on a line the cursor can be, and how far along that is.
+priv fn stops_of(mut v: ui.View<Msg>, t: Written, line: WrittenLine) -> Vec<(u64, f32)> {
+    let end = end_of(t.text, line)
+    let out: Vec<(u64, f32)> = [(line.from, 0.0)]
+    let x: f32 = 0.0
+    let at = line.from
+    while at < end {
+        let next = std.text.next_grapheme(t.text, at)
+        x += letter_w(mut v, t.plain, t.text, at, next)
+        out.push((next, x))
+        at = next
+    }
+    // Letters stand a little closer together than alone.
+    let real = upto_x(mut v, t.text[line.from..end])
+    if x > 0.0 { for o in mut out { o.1 = o.1 * real / x } }
+    out
+}
+
+/// The place nearest to `x`.
+pub fn nearest(stops: [(u64, f32)], x: f32) -> u64 {
+    let best = stops[0]
+    for o in stops { if std.f32.abs(o.1 - x) < std.f32.abs(best.1 - x) { best = o } }
+    best.0
+}
+
+/// The box itself. `h` is as many lines as show.
+pub fn write_box(s: State, mut v: ui.View<Msg>, side: u64, w: Writing, t: Written, named: Vec<gush.core.Named>, hint: str, room: f32) {
+    let l = s.look
+    let font = ui.Font.sized(WRITE_SIZE, TEXT)
+    let text = t.text
+    let lines = t.lines
+    let count = lines.len()
+    let shown = std.num.min(count, MOST_LINES)
+    let caret = w.caret + w.forming.len()
+    let on = line_of(lines, caret)
+    let first = first_line(w, count, on, MOST_LINES)
+    let has_keys = s.write_in == .Some(side) && s.over == .None
+    v.stack("text", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: shown.to_f32() * WRITE_H }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.describe_label(if text.is_empty() { hint.clone() } else { text.clone() })
+        for i in first..first + shown {
+            let line = lines[i]
+            let y = (i - first).to_f32() * WRITE_H
+            for n in named {
+                if n.upto <= line.from || n.from >= line.upto || !w.forming.is_empty() { continue }
+                let a = upto_x(mut v, text[line.from..std.num.max(line.from, n.from)])
+                let b = upto_x(mut v, text[line.from..std.num.min(line.upto, n.upto)])
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a - 2.0, y + 1.0, b - a + 4.0, WRITE_H - 2.0), fill: l.tint(l.raised, 0.10), radius: 5.0 })
+            }
+            if w.caret != w.anchor && w.from() <= line.upto && w.upto() >= line.from {
+                let a = upto_x(mut v, text[line.from..std.num.max(line.from, w.from())])
+                let b = upto_x(mut v, text[line.from..std.num.min(line.upto, w.upto())])
+                // A selected line break shows as a bit more.
+                if w.upto() > line.upto { b += 5.0 }
+                if b > a { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, y, b - a, WRITE_H), fill: l.tint(l.raised, 0.18) }) }
+            }
+            if !w.forming.is_empty() && i == on {
+                let a = upto_x(mut v, text[line.from..std.num.max(line.from, w.caret)])
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, y + 19.0, upto_x(mut v, text[line.from..caret]) - a, 1.0), fill: l.quiet })
+            }
+            if line.upto > line.from {
+                let _ = v.paint_text(as_shown(text[line.from..line.upto].clone()), ui.PaintText { at: ui.Rect.new(0.0, y + 1.5, room + 40.0, 20.0), color: l.ink, font })
+            }
+        }
+        let said = if text.is_empty() { fit(mut v, hint, font, room) } else { "" }
+        if text.is_empty() { let _ = v.paint_text(said, ui.PaintText { at: ui.Rect.new(0.0, 1.5, room + 10.0, 20.0), color: l.faint, font }) }
+        if has_keys && on >= first && on < first + shown {
+            let x = std.num.min(upto_x(mut v, text[lines[on].from..caret]), room - 1.5)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, (on - first).to_f32() * WRITE_H + 2.0, 1.5, 18.0), fill: l.ink })
+        }
+    }
+    // Where a press or an arrow can land.
+    let stops: Vec<Vec<(u64, f32)>> = []
+    for i in first..first + shown { stops.push(stops_of(mut v, t, lines[i])) }
+    let up = if on > 0 { stops_of(mut v, t, lines[on - 1]) } else { [] }
+    let down = if on + 1 < count { stops_of(mut v, t, lines[on + 1]) } else { [] }
+    let caret_x = upto_x(mut v, text[lines[on].from..caret])
+    let offers = s.offer is .Some(o) && o.side == side
+    let marked = s.at
+    let old = s.is_earlier(w)
+    let can_go = !s.sent_before(w.owner).is_empty()
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        let spot = line_at(first, shown, e.y)
+        match e.kind {
+            .Text { text: typed } => tell(side, first, .Put(typed.clone()))
+            .Composing { text: forming, .. } => tell(side, first, .Form(forming.clone()))
+            .Focus => .Send(.WriteFocus { side, on: true })
+            .Blur => .Send(.WriteFocus { side, on: false })
+            .Down { button, clicks } => {
+                if button != .Left { return .Pass }
+                let at = nearest(stops[spot - first].view_of(), e.x)
+                if clicks == 2 { tell(side, first, .Word(at)) } else if clicks > 2 { tell(side, first, .All) } else { tell(side, first, .Press { at, extend: e.mods.shift }) }
+            }
+            .Move => if w.held {
+                let at = nearest(stops[spot - first].view_of(), e.x)
+                if at == w.caret { .Take } else { tell(side, first, .To { at, extend: true, aim: -1.0 }) }
+            } else { .Pass }
+            .Up { .. } | .Cancel => if w.held { tell(side, first, .LetGo) } else { .Pass }
+            .Wheel { dy, precise, .. } => {
+                if count <= MOST_LINES { return .Pass }
+                let by = if precise { dy / WRITE_H } else { dy }
+                let to = std.f32.clamp(first.to_f32() + (if by < 0.0 { std.num.min(-1.0, std.f32.round(by)) } else { std.num.max(1.0, std.f32.round(by)) }), 0.0, (count - MOST_LINES).to_f32())
+                tell(side, first, .Scroll(to.to_u64()))
+            }
+            .Key { key, .. } => {
+                if offers && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt && !e.mods.shift {
+                    if key == .Enter || key == .Tab { return .Send(.TakeOffer(marked)) }
+                    if key == .Down || key == .Up { return .Send(.Move { down: key == .Down }) }
+                }
+                if e.mods.cmd && e.mods.shift && key is .Char(c) && (c == 'v' || c == 'V') { return tell(side, first, .PasteText) }
+                if key == .Enter {
+                    let sends = if s.settings.send == .CtrlEnter { e.mods.cmd } else { !e.mods.shift && !e.mods.opt }
+                    return if sends { .Send(.Send(side)) } else { tell(side, first, .Put("\n")) }
+                }
+                if key == .Space && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt { return tell(side, first, .Put(" ")) }
+                let extend = e.mods.shift
+                let plain = !e.mods.shift && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt
+                // Only from an empty box, so nothing that was written gets lost.
+                if key == .Up && plain && (text.is_empty() || (old && on == 0)) && can_go { return tell(side, first, .Earlier { back: true }) }
+                if key == .Down && plain && old && on + 1 == count { return tell(side, first, .Earlier { back: false }) }
+                if (key == .Up || key == .Down) && !e.mods.cmd && !e.mods.opt {
+                    let aim = if w.aim >= 0.0 { w.aim } else { caret_x }
+                    if key == .Up && on == 0 { return tell(side, first, .To { at: 0, extend, aim: -1.0 }) }
+                    if key == .Down && on + 1 == count { return tell(side, first, .To { at: text.len(), extend, aim: -1.0 }) }
+                    let to = nearest(if key == .Up { up.view_of() } else { down.view_of() }, aim)
+                    return tell(side, first, .To { at: to, extend, aim })
+                }
+                match ui.edit_key(key, e.mods) {
+                    .Move { unit, right, extend: more } => if unit == .Line && !(e.mods.cmd && key is .Home | .End) {
+                        tell(side, first, .To { at: if right { end_of(text, lines[on]) } else { lines[on].from }, extend: more, aim: -1.0 })
+                    } else { tell(side, first, .Step { unit, right, extend: more }) }
+                    .Delete { unit, right } => if unit == .Line { tell(side, first, .EraseTo(if right { lines[on].upto } else { lines[on].from })) } else { tell(side, first, .Erase { unit, right }) }
+                    .SelectAll => tell(side, first, .All)
+                    .Copy => tell(side, first, .Copy)
+                    .Cut => tell(side, first, .Cut)
+                    .Paste => tell(side, first, .Paste)
+                    .Undo => tell(side, first, .Undo)
+                    .Redo => tell(side, first, .Redo)
+                    .Pass => .Pass
+                }
+            }
+            _ => .Pass
+        }
+    })
+}
+
+priv fn tell(side: u64, first: u64, move ask: WriteAsk) -> ui.Reply<Msg> { .Send(.Write { side, first, ask }) }
+
+priv fn line_at(first: u64, shown: u64, y: f32) -> u64 { first + std.num.min(shown - 1, std.num.max(0.0, y / WRITE_H).to_u64()) }

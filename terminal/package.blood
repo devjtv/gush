@@ -1,0 +1,14 @@
+/// Every command of `gush` for the terminal. It talks with the engine the way a window does.
+Package {
+    name: "gush.terminal"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "pty", source: .Blood, allow_ffi: true },
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
+        Dep { name: "gush.core" },
+        Dep { name: "gush.harness" },
+        Dep { name: "gush.link", caps: [.Net] },
+        Dep { name: "gush.engine", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true },
+    ]
+}

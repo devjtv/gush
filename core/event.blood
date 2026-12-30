@@ -1,0 +1,143 @@
+/// What agents do and what people ask for, in one vocabulary. Every agent's own messages are turned into
+/// `Happening`s, the engine numbers and keeps them, and the window draws them. Nothing here knows about
+/// any one agent, a screen, or a network.
+namespace gush.core
+
+/// How a message can be answered when an agent asks to do something.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Reply { Once, Always, No }
+
+/// What kind of problem ended a turn, for the ones a person can do something about.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Cause {
+    Other
+    /// The plan's limit is used up.
+    Limit
+    /// Nobody is signed in, or the sign-in no longer works.
+    SignIn
+    /// The account has no plan that works, such as after a subscription ended.
+    Plan
+}
+
+/// An agent that works for another one. Either it has a thread of its own in Gush, or the agent runs it by itself.
+@derive(Eq, std.Show, std.Json)
+pub struct Helper {
+    pub agent: Agent
+    pub name: str
+    /// What it was asked, whole. Empty when the agent doesn't say.
+    pub task: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    /// Its thread in Gush, or empty for one the agent runs by itself.
+    pub thread: str = ""
+}
+
+/// Something that happened in a thread.
+@derive(Eq, std.Show, std.Json)
+pub enum Happening {
+    /// The agent is ready. `session` is its own name for the conversation, used to resume it later.
+    Began { session: str, model: str }
+    /// A person sent this. `id` is made by the window, so a resend after a dropped link is recognised.
+    Sent { id: str, text: str }
+    /// A person sent this while the agent was busy. It's `Sent` once the agent is free, unless it's taken back first.
+    Waits { id: str, text: str }
+    TakenBack { id: str }
+    /// A message that waits is the next one now.
+    First { id: str }
+    /// Nothing goes to the agent before this time, because its plan's limit is used up. 0 when that's over.
+    Paused { until_ms: u64 }
+    /// From before Gush had this conversation, when it was held somewhere else. Nothing happens because of it.
+    Earlier { mine: bool, text: str }
+    /// More of what the agent is saying. Pieces with the same `id` belong together, in order.
+    Said { id: str, more: str }
+    /// More of its reasoning, for agents that share it.
+    Thought { id: str, more: str }
+    StepBegan { id: str, step: Step }
+    /// The finished step, with its result filled in. Replaces the one that began with this `id`.
+    StepEnded { id: str, step: Step }
+    /// A helper starts, or more is known about the one with this `id`.
+    HelperBegan { id: str, helper: Helper }
+    /// What it's doing right now, in a few words.
+    HelperDoes { id: str, doing: str }
+    /// `answer` is what it said at the end, when that's known. It can come again with more.
+    HelperEnded { id: str, answer: str, problem: str = "", stopped: bool = false }
+    /// The agent waits for a person. `command` is exactly what would run, never shortened.
+    Asked { id: str, title: str, command: str, why: str, can_always: bool }
+    /// `by_person` is false when the agent or its settings decided.
+    Answered { id: str, reply: Reply, by_person: bool }
+    /// The turn is over. `problem` is empty when it went well, and otherwise says why in plain words.
+    /// `limit` is the one that stopped it, when the agent said which.
+    Ended { stopped: bool, problem: str, cause: Cause = .Other, limit: Option<Limit> = .None }
+    /// How full the agent's memory is, and what the thread has cost so far where that's known.
+    Used { tokens: u64, limit: u64, cost_usd: f64 }
+    /// Something worth telling the person that isn't part of the conversation, such as a plan limit.
+    Notice { text: str }
+}
+
+/// One happening in one thread, with its place in that thread's history. Numbers start at 1 and never skip,
+/// so a window that has everything up to `n` can ask for what came after.
+@derive(Eq, std.Show, std.Json)
+pub struct Entry { pub thread: str, pub number: u64, pub at_ms: u64, pub what: Happening }
+
+/// The names of what `gush tools` finds its thread by. Codex holds back whatever is called a key or a token.
+pub const THREAD_ENV: str = "GUSH_THREAD"
+pub const DATA_ENV: str = "GUSH_DATA"
+
+/// The longest answer of a helper that's kept beside it. The whole of it is in its own thread.
+pub const LONGEST_ANSWER: u64 = 6000
+
+/// Messages from people have ids made by a window. One that an agent or Gush itself sent says so in its id, so everything that
+/// passes messages on keeps it, and nobody can mistake it for a person's.
+pub fn message_id(from: str, unique: str) -> str { "from:$from:$unique" }
+
+/// The thread of the agent that sent a message, "gush" for Gush itself, or None for a person.
+pub fn sent_by(id: str) -> Option<str> {
+    let parts = id.split(":")
+    if parts.len() < 3 || parts[0] != "from" { return .None }
+    .Some(parts[1].clone())
+}
+
+/// What a new thread needs.
+@derive(Eq, std.Show, std.Json)
+pub struct Setup {
+    pub thread: str
+    pub agent: Agent
+    pub folder: str
+    /// Empty means the agent's own default.
+    pub model: str = ""
+    pub effort: str = ""
+    pub permission: Permission = .AskFirst
+    /// Set to carry on an earlier conversation.
+    pub session: str = ""
+}
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Permission { AskFirst, EditFreely, PlanOnly, FullAccess }
+
+/// What a person, through a window, asks the engine to do.
+@derive(Eq, std.Show, std.Json)
+pub enum Order {
+    Open(Setup)
+    /// Carries on a conversation the agent had outside Gush, named by `session`. What was said comes into the history. The
+    /// agent starts with the next message.
+    BringBack(Setup)
+    Send { thread: str, id: str, text: str }
+    /// Takes back a message that still waits.
+    TakeBack { thread: str, id: str }
+    /// A message that still waits goes first, and what the agent is doing stops for it.
+    SendNow { thread: str, id: str }
+    /// Holds the thread's messages until then. 0 lets them go now.
+    Pause { thread: str, until_ms: u64 }
+    Answer { thread: str, ask: str, reply: Reply }
+    /// Stops the current turn. The conversation stays usable.
+    Stop { thread: str }
+    /// Ends the agent's process. Its history is kept.
+    Close { thread: str }
+    /// Everything in `thread` after `number`, then whatever happens next.
+    Follow { thread: str, after: u64 }
+    Unfollow { thread: str }
+    /// Something about the changes in its folder. The answer isn't part of the history.
+    Repo { thread: str, ask: RepoAsk }
+    /// Something for one of its terminals. What the terminal shows isn't part of the history either.
+    Term { thread: str, kind: TermKind, ask: TermAsk }
+}

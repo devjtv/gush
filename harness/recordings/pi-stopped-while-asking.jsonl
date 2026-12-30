@@ -1,0 +1,47 @@
+{"way":"to","msg":{"id":"1","type":"get_state"}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-1","method":"setStatus","statusKey":"gush","statusText":"asks:all"}}
+{"way":"from","msg":{"id":"1","type":"response","command":"get_state","success":true,"data":{"model":{"type":"chat","id":"nvidia/nemotron-3.5-lightning:free","name":"NVIDIA: Nemotron 3.5 Lightning (free)","api":"openai-completions","provider":"openrouter","reasoning":true,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":1000000,"maxTokens":65536},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"id-2","autoCompactionEnabled":true,"messageCount":0,"pendingMessageCount":0}}}
+{"way":"to","msg":{"id":"2","type":"prompt","message":"Use your bash tool to run exactly: mkdir tides. Then answer with one short sentence."}}
+{"way":"from","msg":{"id":"2","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}}
+{"way":"from","msg":{"type":"agent_start"}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Use your bash tool to run exactly: mkdir tides. Then answer with one short sentence."}]}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Use your bash tool to run exactly: mkdir tides. Then answer with one short sentence."}]}}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"pending"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"The"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user wants me"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to run bash"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" command \""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"mkdir tides"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\". Then answer"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with one short"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" sentence. So"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" I"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" need to execute"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" the command and"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" then respond"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with a short"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" sentence. Use"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" the bash"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" tool."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"call-3","toolName":"bash"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":"{\"command\": \"mkdir tides\"}"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"The user wants me to run bash command \"mkdir tides\". Then answer with one short sentence. So I need to execute the command and then respond with a short sentence. Use the bash tool."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":{"type":"toolCall","id":"call-3","name":"bash","arguments":{"command":"mkdir tides"}}}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The user wants me to run bash command \"mkdir tides\". Then answer with one short sentence. So I need to execute the command and then respond with a short sentence. Use the bash tool."},{"type":"toolCall","id":"call-3","name":"bash","arguments":{"command":"mkdir tides"}}],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":2075,"output":67,"cacheRead":2112,"cacheWrite":0,"reasoning":40,"totalTokens":4254,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":true}},"stopReason":"toolUse","rawStopReason":"tool_calls","durationMs":1255,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"tool_execution_start","toolCallId":"call-3","toolName":"bash","args":{"command":"mkdir tides"}}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-4","method":"select","title":"{\"gush\":{\"step\":\"call-3\",\"tool\":\"bash\",\"outside\":false,\"input\":{\"command\":\"mkdir tides\"}}}","options":["once","always","no"]}}
+{"way":"to","msg":{"id":"3","type":"abort"}}
+{"way":"to","msg":{"type":"extension_ui_response","id":"id-4","cancelled":true}}
+{"way":"from","msg":{"type":"tool_execution_end","toolCallId":"call-3","toolName":"bash","result":{"content":[{"type":"text","text":"Operation aborted"}],"details":{}},"isError":true}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"toolResult","toolCallId":"call-3","toolName":"bash","content":[{"type":"text","text":"Operation aborted"}],"details":{},"isError":true}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"toolResult","toolCallId":"call-3","toolName":"bash","content":[{"type":"text","text":"Operation aborted"}],"details":{},"isError":true}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"aborted","errorMessage":"This operation was aborted","durationMs":0,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"aborted","errorMessage":"This operation was aborted","durationMs":0,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"agent_end","messages":[],"willRetry":false}}
+{"way":"from","msg":{"type":"agent_settled","aborted":true}}

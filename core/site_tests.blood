@@ -1,0 +1,39 @@
+namespace gush.core
+
+priv fn site() -> Site {
+    Site {
+        environments: [Environment { name: "production" }]
+        own_steps: [
+            OwnStep { name: "Restart the queue", way: .Deploy, side: .Server, command: "php artisan queue:restart" }
+            OwnStep { name: "Old step", way: .Deploy, side: .Server, command: "rm -rf old", on: false }
+            OwnStep { name: "Reset test users", way: .Import, side: .Here, command: "wp user reset" }
+        ]
+    }
+}
+
+test "people's own steps are shown with their exact command before they run" {
+    let s = site()
+    let steps = s.steps(s.environments[0], .Deploy)
+    let seen = false
+    for x in steps { if x.command == "php artisan queue:restart" { seen = true } }
+    assert seen
+}
+
+test "steps that are off, or belong to the other way, are left out" {
+    let s = site()
+    for x in s.steps(s.environments[0], .Deploy) {
+        assert x.name != "Old step"
+        assert x.name != "Reset test users"
+    }
+}
+
+test "your database is saved before it's replaced" {
+    let s = site()
+    let steps = s.steps(s.environments[0], .Import)
+    assert steps[1].name == "Save a copy of your database"
+    assert steps[2].name == "Copy the server's database here"
+}
+
+test "a new server counts as live" {
+    assert Environment { name: "anything" }.live
+}

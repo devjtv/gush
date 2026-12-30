@@ -1,0 +1,305 @@
+/// Naming a file or another thread in a message, and starting it with one of the agent's commands. `@` finds files and threads,
+/// `#` only threads, and `/` commands and skills. The menu sits against the message box,
+/// and typing goes on in the box while it's open.
+namespace gush
+
+/// One thing that can be named, and what it puts in the message.
+pub struct Offered { pub icon: str, pub name: str, pub note: str, pub put: str }
+
+/// What the menu shows for the sign at `from`. The row that's marked is `State.at`.
+pub struct Offer { pub side: u64, owner: u64, pub from: u64, query: str, pub rows: Vec<Offered> }
+
+/// The files of one project on one computer, as they were last told, and when they were last asked for.
+pub struct KnownFiles { key: str, asked_ms: u64, pub files: Vec<str> = [] }
+
+/// What one agent has in one project, the same way.
+pub struct KnownSkills { key: str, agent: gush.core.Agent, asked_ms: u64, all: Vec<gush.core.Skill> = [] }
+
+const NAME_ROW: f32 = 34.0
+priv const NAMES_W: f32 = 520.0
+priv const MOST_NAMES: u64 = 8
+priv const FAR_OFF: i64 = 20
+/// Files come and go while agents work, so naming one looks again.
+priv const FILES_AGAIN_MS: u64 = 10_000
+priv const SKILLS_AGAIN_MS: u64 = 60_000
+priv const FILES_KEEP_MS: u64 = 600_000
+
+priv fn State.boxed(s: State, owner: u64) -> gush.core.Thread { if owner == NEW_ONE { s.fresh.clone() } else { s.threads[owner].clone() } }
+
+/// The threads an agent in this one can read: those on the same computer.
+priv fn State.callable_from(s: State, owner: u64) -> Vec<gush.core.Callable> {
+    let on = if owner == NEW_ONE { s.fresh.computer } else { s.threads[owner].computer }
+    gush.core.callable([(s.threads[i].number, s.threads[i].title.clone()) for i in 0..s.threads.len() if s.threads[i].computer == on && i != owner])
+}
+
+priv fn State.files_at(s: State, owner: u64) -> Vec<str> {
+    let t = s.boxed(owner)
+    if t.project >= s.projects.len() { return [] }
+    if !s.live { return s.projects[t.project].files.clone() }
+    let key = s.past_key(t.project, t.computer)
+    for k in s.known_files { if k.key == key { return k.files.clone() } }
+    []
+}
+
+/// This is asked while drawing, so it doesn't copy the list.
+priv fn State.has_file(s: State, owner: u64, path: str) -> bool {
+    let (project, on) = if owner == NEW_ONE { (s.fresh.project, s.fresh.computer) } else { (s.threads[owner].project, s.threads[owner].computer) }
+    if project >= s.projects.len() { return false }
+    if !s.live { return s.projects[project].files.contains(path) }
+    let key = s.past_key(project, on)
+    s.known_files.any({ k => k.key == key && k.files.contains(path) })
+}
+
+/// Everything that's named in what's being written.
+pub fn State.named_at(s: State, owner: u64, text: str) -> Vec<gush.core.Named> {
+    let first = gush.core.command_of(text)
+    let command: Vec<gush.core.Named> = if !first.is_empty() && s.skills_at(owner).any({ k => k.put == first }) { [gush.core.Named { from: 0, upto: first.len(), what: .Command }] } else { [] }
+    if !text.contains("@") && !text.contains("#") { return command }
+    let threads = if text.contains("#") { s.callable_from(owner) } else { [] }
+    for n in gush.core.named(text, threads.view_of(), { p => s.has_file(owner, p) }) { command.push(n) }
+    command
+}
+
+/// The threads named in it, once each.
+fn State.threads_named(s: State, owner: u64, text: str) -> Vec<gush.core.Callable> {
+    let all = s.callable_from(owner)
+    let out: Vec<gush.core.Callable> = []
+    for n in s.named_at(owner, text) {
+        if n.what is .Thread(number) && !out.any({ c => c.number == number }) { for c in all { if c.number == number { out.push(c.clone()) } } }
+    }
+    out
+}
+
+/// Opens, changes or shuts the menu after something happened. Only typing opens it.
+fn State.offer_names(mut s: State, typed: Option<u64>) {
+    let side = typed ?? (if s.offer is .Some(o) { o.side } else { return })
+    let had = s.offer.take()
+    if typed is .Some(_) { s.offer_waits = .None }
+    if s.over != .None || !(s.page == .New || s.page == .Threads) || (s.page == .Threads && side >= s.panes.len()) { return }
+    let owner = s.owner_of(side)
+    if typed is .None && (side != s.focus && s.page == .Threads || !(had is .Some(o) && o.owner == owner)) { return }
+    let w = s.writing(side)
+    let sure = w.caret == w.anchor && w.forming.is_empty()
+    let Some(a) = gush.core.asking(if sure { w.text.clone() } else { "" }, w.caret) else { s.hushed = .None; return }
+    if s.hushed == .Some((owner, a.from)) { return }
+    s.hushed = .None
+    // It's there in full already.
+    let whole = s.named_at(owner, w.text).any({ n => n.from == a.from && n.upto <= w.caret })
+    if whole && a.sign != '/' { return }
+    s.want_files(owner, FILES_AGAIN_MS, a.sign == '@')
+    if a.sign == '/' { s.want_skills(owner) }
+    let rows = if a.sign == '/' { s.skills_for(owner, a.query) } else { s.names_for(owner, a.sign, a.query) }
+    // Unless there's a longer one that begins the same, Enter sends it.
+    if rows.is_empty() { s.offer_waits = .Some((side, owner)); return }
+    if whole && rows.len() == 1 { return }
+    let same = had is .Some(o) && o.owner == owner && o.from == a.from && o.query == a.query
+    if !same || s.at >= rows.len() { s.at = 0 }
+    let o = Offer { side, owner, from: a.from, query: a.query.clone(), rows }
+    s.offer = .Some(o.clone())
+    s.last_offer = .Some(move o)
+}
+
+/// What fits, best first: files, and then threads with the newest first.
+priv fn State.names_for(s: State, owner: u64, sign: u8, query: str) -> Vec<Offered> {
+    let out: Vec<Offered> = []
+    let t = s.boxed(owner)
+    let q = query.trim().clone()
+    let threads: Vec<Offered> = []
+    let names = s.callable_from(owner)
+    let order: Vec<(bool, i64, u64)> = [(!s.is_open(i), 0 - s.threads[i].at_ms.to_i64(), i) for i in 0..s.threads.len() if i != owner && s.threads[i].computer == t.computer]
+    order.sort()
+    for (away, _, i) in order {
+        if threads.len() >= MOST_NAMES { break }
+        let o = s.threads[i]
+        // A closed one only turns up when it's looked for.
+        if (away && q.is_empty()) || !gush.core.title_fits(o.title, o.number, q) { continue }
+        for c in names { if c.number == o.number { threads.push(Offered { icon: agent_icon(o.agent), name: o.title.clone(), note: "${s.projects[o.project].name}${if away { ", closed" } else { "" }}", put: "#${c.label}" }) } }
+    }
+    if sign == '@' && !q.contains(" ") {
+        let most = MOST_NAMES - std.num.min(threads.len(), 3)
+        let near: Vec<(i64, u64, str)> = []
+        let files = s.files_at(owner)
+        for f in files {
+            if q.is_empty() {
+                // What was just changed, and then what's at the top.
+                let changed = t.changes.any({ c => c.path == f })
+                near.push(((if changed { 0 } else { 1 + f.split("/").len().to_i64() }), f.len(), f.clone()))
+            } else if gush.core.file_fits(f, q) is .Some(n) { near.push((0 - n, f.len(), f.clone())) }
+        }
+        near.sort()
+        // Next to one that fits well, letters found here and there are only in the way.
+        if !q.is_empty() && !near.is_empty() { let best = near[0].0; near.retain({ n => n.0 <= best + FAR_OFF }) }
+        near.truncate(most)
+        for n in near { out.push(Offered { icon: "file-text", name: gush.core.last_part(n.2), note: gush.core.folder_of(n.2), put: gush.core.file_mention(n.2) }) }
+    }
+    for t in threads { if out.len() < MOST_NAMES { out.push(t.clone()) } }
+    out
+}
+
+priv fn State.skills_at(s: State, owner: u64) -> Vec<gush.core.Skill> {
+    let t = s.boxed(owner)
+    if t.project >= s.projects.len() { return [] }
+    let key = s.past_key(t.project, t.computer)
+    for k in s.known_skills { if k.agent == t.agent && k.key == key { return k.all.clone() } }
+    []
+}
+
+priv fn State.skills_for(s: State, owner: u64, query: str) -> Vec<Offered> {
+    let near: Vec<(i64, str, u64)> = []
+    let all = s.skills_at(owner)
+    for i in 0..all.len() { if all[i].fit(query) is .Some(n) { near.push((0 - n, all[i].name.clone(), i)) } }
+    near.sort()
+    near.truncate(MOST_NAMES)
+    [Offered { icon: "terminal", name: all[n.2].put.clone(), note: all[n.2].about.clone(), put: all[n.2].put.clone() } for n in near]
+}
+
+priv fn State.want_skills(mut s: State, owner: u64) {
+    let t = s.boxed(owner)
+    if !s.live || t.project >= s.projects.len() || s.old_on(t.computer) || (t.computer > 0 && !s.far[t.computer - 1].ready) { return }
+    let folder = s.folder_on(t.project, t.computer)
+    if folder.is_empty() { return }
+    let key = s.past_key(t.project, t.computer)
+    let at = s.known_skills.find_index({ k => k.key == key && k.agent == t.agent }) ?? { s.known_skills.push(KnownSkills { key, agent: t.agent, asked_ms: 0 }); s.known_skills.len() - 1 }
+    if s.known_skills[at].asked_ms > 0 && s.now_ms < s.known_skills[at].asked_ms + SKILLS_AGAIN_MS { return }
+    s.known_skills[at].asked_ms = s.now_ms
+    s.names_asked_ms = s.now_ms
+    s.ask_on(t.computer, .Skills { agent: t.agent, folder })
+}
+
+pub fn State.take_skills(mut s: State, on: str, list: gush.core.SkillList) {
+    let key = if on.is_empty() { list.folder.clone() } else { "$on:${list.folder}" }
+    let new = true
+    for k in mut s.known_skills { if k.key == key && k.agent == list.agent { k.all = list.all.clone(); new = false } }
+    if new { s.known_skills.push(KnownSkills { key, agent: list.agent, asked_ms: 0, all: list.all.clone() }) }
+    s.offer_again()
+}
+
+/// Asks for the files of a thread's project, unless that was done not long ago.
+fn State.want_files(mut s: State, owner: u64, again_ms: u64, wanted: bool) {
+    if !s.live || !wanted { return }
+    let t = s.boxed(owner)
+    if t.project >= s.projects.len() || s.old_on(t.computer) || (t.computer > 0 && !s.far[t.computer - 1].ready) { return }
+    let folder = s.folder_on(t.project, t.computer)
+    if folder.is_empty() { return }
+    let key = s.past_key(t.project, t.computer)
+    let at = s.known_files.find_index({ k => k.key == key }) ?? { s.known_files.push(KnownFiles { key, asked_ms: 0 }); s.known_files.len() - 1 }
+    if s.known_files[at].asked_ms > 0 && s.now_ms < s.known_files[at].asked_ms + again_ms { return }
+    s.known_files[at].asked_ms = s.now_ms
+    s.names_asked_ms = s.now_ms
+    s.ask_on(t.computer, .Files { folder })
+}
+
+/// A message that was left half written can name files too, and they're only known once they're asked for.
+fn State.look_for_files(mut s: State) {
+    if s.page == .New { let has = s.fresh.draft.contains("@"); s.want_files(NEW_ONE, FILES_KEEP_MS, has) }
+    if s.page == .Threads { for at in s.panes.clone() { let has = s.threads[at].draft.contains("@"); s.want_files(at, FILES_KEEP_MS, has) } }
+}
+
+/// A list came in.
+priv fn State.offer_again(mut s: State) {
+    s.names_asked_ms = 0
+    let Some((side, owner)) = s.offer_waits.take() else { s.offer_names(.None); return }
+    if s.page == .New || (s.page == .Threads && side == s.focus && side < s.panes.len()) { if s.owner_of(side) == owner { s.offer_names(.Some(side)) } }
+}
+
+/// How soon to listen for a list that someone is waiting for. An agent that has to start for it can take a while.
+pub fn State.names_wait(s: State) -> Option<u64> { if s.names_asked_ms > 0 && s.now_ms < s.names_asked_ms + 20_000 { .Some(60) } else { .None } }
+
+/// A connection is new. What was asked on the old one may never be answered.
+fn State.names_anew(mut s: State) { for k in mut s.known_files { k.asked_ms = 0 }; for k in mut s.known_skills { k.asked_ms = 0 } }
+
+/// `on` is the far computer they're on, or empty.
+pub fn State.take_files(mut s: State, on: str, list: gush.core.FileList) {
+    let key = if on.is_empty() { list.folder.clone() } else { "$on:${list.folder}" }
+    for k in mut s.known_files { if k.key == key { k.files = list.files.clone() } }
+    s.offer_again()
+}
+
+/// Puts a row of the menu in the message, in place of what was typed after the sign.
+fn State.take_offer(mut s: State, row: u64) {
+    let Some(o) = s.offer.take() else { return }
+    s.offer_leaves = false
+    if row >= o.rows.len() { return }
+    let w = s.writing(o.side)
+    w.anchor = o.from
+    let spaced = w.caret < w.text.len() && w.text.byte(w.caret) == ' '
+    w.put("${o.rows[row].put}${if spaced { "" } else { " " }}", false)
+    s.keep_writing(move w)
+    s.to_field = true
+}
+
+/// Someone doesn't want it for this sign. It stays away until they're somewhere else.
+fn State.shut_offer(mut s: State) { if s.offer.take() is .Some(o) { s.hushed = .Some((o.owner, o.from)) } }
+
+pub fn names_id() -> ui.Id { ui.Id.root().child("window").child("names").child("box") }
+
+/// The menu, right above the message box, or under it on the new-thread page.
+pub fn name_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let seen = std.f32.clamp(v.spring("names-seen", if s.offer is .Some(_) { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
+    let live = s.offer is .Some(_)
+    let Some(o) = (if live { s.offer.clone() } else { s.last_offer.clone() }) else { return }
+    if !live && seen < 0.01 { return }
+    if !(s.page == .New || s.page == .Threads) || (s.page == .Threads && o.side >= s.panes.len()) { return }
+    let l = s.look
+    let new = s.page == .New
+    let lay = s.layout(w)
+    let pane_w = if new { w - SIDE_W } else { lay.each }
+    let read = read_w(pane_w)
+    let left = SIDE_W + (if new { 0.0 } else { (std.num.max(o.side, lay.first) - lay.first).to_f32() * lay.each }) + (pane_w - read) / 2.0
+    let wide = std.num.min(read, NAMES_W)
+    let line = line_h(s, mut v, if new { s.fresh.clone() } else { s.threads[s.panes[o.side]].clone() }, o.side, read)
+    let tall = v.spring("names-tall", o.rows.len().to_f32() * (NAME_ROW + 1.0) + 9.0, TOUCH)
+    let y = if new { fresh_top(h) + line + 6.0 } else { h - WRITE_LOW - line - 6.0 - tall }
+    if new && y + tall > h - 8.0 { y = fresh_top(h) - 6.0 - tall }
+    let st = v.style(ui.Style {
+        scale: 0.97 + 0.03 * seen, anchor_x: 0.1, anchor_y: if new { 0.0 } else { 1.0 }, bg: .Some(l.raised), radius: 12.0, border_w: 1.0, border: .Some(l.line), overlay: true
+        shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 }, clip_children: true, blocks_input: false
+    })
+    let around = v.style(ui.Style { overlay: true, opacity: std.num.max(seen, if live { 0.02 } else { 0.0 }), blocks_input: false })
+    let title = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT_MEDIUM), color: .Some(l.ink), overlay: true })
+    let small = v.style(ui.Style { font: ui.Font.sized(12.5, TEXT), color: .Some(l.faint), overlay: true })
+    v.col("names", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets { left, top: std.num.max(8.0, y), right: 0.0, bottom: 0.0 }, style: around }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: tall }, gap: 1.0, pad: ui.Insets.all(5.0), style: st }) { mut v =>
+            for i in 0..o.rows.len() {
+                let r = o.rows[i].clone()
+                let row = v.style(ui.Style { radius: 7.0, bg: if i == s.at { .Some(l.tint(l.raised, 0.08)) } else { .None }, overlay: true, blocks_input: false })
+                v.row_ix(i, ui.Box { h: .Fixed { pt: NAME_ROW }, align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0, 0.0), style: row }) { mut v =>
+                    if live { v.on_click(.TakeOffer(i)) }
+                    v.describe_label("${r.name} ${r.note}")
+                    icon(s, mut v, "i", r.icon, .Quiet)
+                    // A command's description gives way to its name, and a file's name to its folder.
+                    let name = fit(mut v, r.name, ui.Font.sized(13.0, TEXT_MEDIUM), wide - 60.0 - std.num.min(120.0, v.measure_text(r.note, ui.Font.sized(12.5, TEXT))))
+                    v.text_box("n", name, .Hug, .Hug, title)
+                    let room = wide - 66.0 - v.measure_text(name, ui.Font.sized(13.0, TEXT_MEDIUM))
+                    if !r.note.is_empty() && room > 30.0 { v.text_box("f", fit(mut v, r.note, ui.Font.sized(12.5, TEXT), room), .Hug, .Hug, small) }
+                }
+            }
+        }
+    }
+}
+
+/// Marks where a chip begins and ends in a line that's drawn. Nobody can type it.
+pub const CHIP: str = "\u{1}"
+
+/// The lines of a message of yours, with chips around what's named in it.
+pub fn said_lines(whole: str) -> Vec<str> {
+    let (text, _) = gush.core.without_files(whole)
+    let threads = gush.core.threads_in(whole)
+    let out = [chipped(line, threads) for line in text.replace(CHIP, "").lines()]
+    let first = gush.core.command_of(text)
+    if !first.is_empty() && !out.is_empty() && out[0].starts_with(first) { out[0] = "$CHIP$first$CHIP${out[0][first.len()..out[0].len()]}" }
+    out
+}
+
+priv fn chipped(line: str, threads: Vec<gush.core.Callable>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for n in gush.core.named(line, threads.view_of(), { p => gush.core.looks_like_file(p) }) {
+        // Inside a piece of code it's code.
+        if std.bytes.of_str(line[0..n.from].clone()).filter({ b => b == '`' }).len() % 2 == 1 { continue }
+        out.push("${line[at..n.from]}$CHIP${line[n.from..n.upto]}$CHIP")
+        at = n.upto
+    }
+    out.push(line[at..line.len()])
+    out
+}

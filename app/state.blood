@@ -1,0 +1,1102 @@
+/// What the window is showing, and what a click or key changes.
+namespace gush
+
+@derive(Copy, Eq)
+pub enum Page { Threads, New, Computers, SiteSettings, AddProject, Settings, Welcome }
+
+/// Which part of the site settings is open.
+@derive(Copy, Eq)
+pub enum Part { Local, Environment(u64), Steps, Copies }
+
+@derive(Copy, Eq)
+pub enum EnvField { Name, Host, Port, User, Root, Url, Branch }
+
+@derive(Copy, Eq)
+pub enum EnvSwitch { Live, Database, Uploads, Pull, Build, ClearCache }
+
+@derive(Copy, Eq)
+pub enum Over { None, Search, Pick, Keys, Accounts, Project, Picture }
+
+/// What a project's own menu does.
+@derive(Copy, Eq)
+pub enum ProjectDo { Rename, Save, Picture, Letters, Found, Sleep, TakeOut }
+
+/// What the message box lets you choose.
+@derive(Copy, Eq)
+pub enum Choice { Model, Project }
+
+/// What the line at the foot of the model menu can open.
+@derive(Copy, Eq)
+pub enum HowPart { Effort, May, Computer }
+
+pub struct State {
+    pub look: Look
+    /// The theme that's on, by its place in the list.
+    pub theme: u64 = 0
+    /// A change of theme under way, the free room above the first rows, and how far the scene has moved.
+    pub blend: Option<Blend> = .None
+    pub room: f32 = 0.0
+    pub moment: f32 = 0.0
+    /// The number of the beat the window is waiting for. Older ones are ignored.
+    pub beats: u64 = 0
+    /// Set when no beat is coming: nothing needs one.
+    pub resting: bool = false
+    /// Seconds, going round, for what moves while an agent works.
+    pub clock: f32 = 0.0
+    pub scene_ns: u64 = 0
+    /// Whether the system uses dark colours, and when it was last asked.
+    pub system_dark: bool = true
+    /// The picture that's in the taskbar or the Dock now.
+    pub worn: Option<(u64, u64)> = .None
+    /// How large everything is drawn now, in percent.
+    pub sized: u64 = 100
+    pub asked_ns: u64 = 0
+    pub art: Art
+    pub computers: Vec<gush.core.Computer> = []
+    pub far: Vec<FarEngine> = []
+    /// A computer to try again now, and commands about computers to run.
+    pub again: str = ""
+    pub commands: Vec<Vec<str>> = []
+    /// Adding a computer: whether the page is open for it, what's typed, what's going on, and what went wrong.
+    pub joining: Joining = Joining {}
+    pub projects: Vec<gush.core.Project> = []
+    pub threads: Vec<gush.core.Thread> = []
+    pub page: Page = .Threads
+    /// Threads side by side, left to right.
+    pub panes: Vec<u64> = []
+    pub focus: u64 = 0
+    /// The right side: whether it's open, which tab, and how wide someone made it.
+    pub side_open: bool = false
+    pub tab: Tab = .Changes
+    pub wide: f32 = PANEL_W
+    pub open_folders: Vec<str> = []
+    /// Long messages of yours that show all of themselves, by thread and place.
+    pub opened: Vec<(u64, u64)> = []
+    /// The projects the engine was last asked to look at, and the one whose page was open. None when it has to be asked anew.
+    pub looked_after: Option<(Vec<str>, str)> = .None
+    /// Logos that came in and aren't drawn yet, and a page or folder to open outside Gush.
+    pub new_logos: Vec<gush.core.Logo> = []
+    pub open_link: str = ""
+    /// The file being read, or "" for the list of files.
+    pub reading: str = ""
+    pub finding: str = ""
+    /// Made-up files' text, until there's an engine to read real ones.
+    pub texts: Vec<(str, str)> = []
+    pub over: Over = .None
+    /// What was open above the window last, so it can fade away.
+    pub last_over: Over = .None
+    pub query: str = ""
+    /// The letters typed in the project menu.
+    pub menu_query: str = ""
+    /// The highlighted search result.
+    pub at: u64 = 0
+    pub picking: Choice = .Model
+    /// Chats agents had outside Gush, when each folder was last asked about, what's searched for, and whether all of them show.
+    pub pasts: Vec<gush.core.PastList> = []
+    pub past_asked: Vec<(str, u64)> = []
+    pub past_find: Option<str> = .None
+    pub past_all: bool = false
+    /// What's known about each account, and the accounts the engine was told about last.
+    pub accounts: Vec<gush.core.AccountLook> = []
+    pub watched_accounts: Option<Vec<gush.core.AccountRef>> = .None
+    pub signing: Option<SigningIn> = .None
+    /// The account that's being taken out or renamed, with the name typed so far, and why something couldn't be done.
+    pub taking_out: Option<(gush.core.Agent, str)> = .None
+    pub renaming: Option<(gush.core.Agent, str, str)> = .None
+    /// The thread that's getting another name in its header, and that name so far.
+    pub naming_thread: Option<(str, str)> = .None
+    pub find: Option<Find> = .None
+    /// The chats that are scrolled away from their end, and how many things they held when that began.
+    pub away: Vec<(str, u64)> = []
+    /// The earlier message that's in the box, counted from the last one, and its text. Once that's changed it's a new message.
+    pub earlier: Option<(u64, u64, str)> = .None
+    pub menu: ProjectMenu = ProjectMenu {}
+    /// The project a picture is being chosen for, and what was chosen.
+    pub picture_for: str = ""
+    pub new_picture: str = ""
+    /// The computer whose icon is being chosen, what went wrong with it, and whether there's something new to keep.
+    pub look_of: Option<str> = .None
+    pub look_note: str = ""
+    pub looks_changed: bool = false
+    pub account_trouble: str = ""
+    /// The account whose buttons stay on show after a right-click.
+    pub account_more: Option<(gush.core.Agent, str)> = .None
+    /// The small list that's open on top of the model menu, and the one that was, so it can fade away.
+    pub how_open: Option<HowPart> = .None
+    pub how_last: HowPart = .Effort
+    /// Set when the shown thread changed, so its newest message gets scrolled into view.
+    pub to_end: bool = true
+    /// Set when typing should go to the box now on screen.
+    pub to_field: bool = true
+    /// The environment picked in the site panel, and what's being confirmed there.
+    pub env: u64 = 0
+    pub asking: Option<gush.core.Way> = .None
+    /// Real threads, run by the engine. Otherwise everything is made up, for pictures and tests.
+    pub live: bool = false
+    /// The list of projects and threads as it was last saved.
+    pub kept: gush.core.Desk = gush.core.Desk {}
+    /// What the engine still has to be told, and what's wrong with it, if anything.
+    pub orders: Vec<gush.core.Order> = []
+    pub asks: Vec<gush.link.ToEngine> = []
+    /// The models of each agent, as far as they've been heard.
+    pub lists: Vec<gush.core.ModelList> = []
+    /// Set when the lit row in the list of models has to come into view.
+    pub to_row: bool = false
+    /// On the page for adding projects: whether a row is marked, by typing, the arrows or the pointer.
+    pub marked: bool = false
+    /// The page's own marked row, while a menu or the search is open over it and uses `at`.
+    pub under_at: u64 = 0
+    /// What's selected in a chat.
+    pub pick: Option<Pick> = .None
+    pub widths: Widths = Widths {}
+    /// Whether the system can show its own window for choosing a folder.
+    pub chooses: bool = true
+    /// When the settings' file last changed, as this window knows it.
+    settings_at: i64 = 0
+    /// Agents being put on this computer, and why one couldn't be.
+    pub installing: Vec<gush.core.Agent> = []
+    pub install_said: Vec<(gush.core.Agent, str)> = []
+    /// Something happened since everything was last drawn.
+    pub changed: bool = false
+    /// The pictures in the chats, what came for them from an engine and from being drawn, and the ones that are open.
+    pub shots: Shots = Shots {}
+    pub came_shots: Vec<(str, str)> = []
+    pub drawn_shots: Vec<Drawn> = []
+    pub viewing: Viewing = Viewing {}
+    /// The chat that files are being held over, and how many they are.
+    pub drop_on: Option<u64> = .None
+    pub drop_n: u64 = 0
+    /// The marked row under the open folded line, and whether it still has to be brought into view.
+    pub peek_at: u64 = 0
+    pub to_peek: bool = false
+    /// Set when something in the chat was opened, so it isn't scrolled away for having become longer.
+    pub opened_part: bool = false
+    pub trouble: str = ""
+    /// Terminals this window has asked for, which of the two kinds is typed in, and when one was last heard from.
+    pub terms: Vec<OpenTerm> = []
+    pub typing: Option<gush.core.TermKind> = .None
+    /// The shell should get the keyboard, but it may still be sliding into view.
+    pub shell_waits: bool = false
+    pub heard_term_ms: u64 = 0
+    /// The window's size and the width of a letter in a terminal, as last drawn.
+    pub win_w: f32 = 0.0
+    pub win_h: f32 = 0.0
+    pub cell_w: f32 = TERM_CELL
+    /// Text on its way to or from the clipboard.
+    pub copied: str = ""
+    /// The code that was just copied with its button, which says so for a moment.
+    pub just_copied: str = ""
+    pub just_copied_ms: u64 = 0
+    pub paste_to: Option<(u64, gush.core.TermKind)> = .None
+    pub paste_in: Option<(u64, bool)> = .None
+    /// The menu for naming a file or thread, what it was last so it can fade away, and the sign it was shut for.
+    pub offer: Option<Offer> = .None
+    pub last_offer: Option<Offer> = .None
+    /// Its box lost the keyboard. It shuts when no button is held any more, because the press may be on the menu itself.
+    pub offer_leaves: bool = false
+    pub hushed: Option<(u64, u64)> = .None
+    /// The box, and what it belongs to, where nothing fitted yet. A list that comes in can change that.
+    pub offer_waits: Option<(u64, u64)> = .None
+    pub known_files: Vec<KnownFiles> = []
+    pub known_skills: Vec<KnownSkills> = []
+    /// When a list was last asked for that isn't here yet, or 0.
+    pub names_asked_ms: u64 = 0
+    /// The cursors of the message boxes, and the side whose box has the keyboard.
+    pub writings: Vec<Writing> = []
+    pub write_in: Option<u64> = .Some(0)
+    pub now_ms: u64 = 0
+    /// How far the clock here is ahead of UTC.
+    pub zone_ms: i64 = 0
+    /// The engine is from before an update and still has agents working, so it can't do everything yet.
+    pub engine_old: bool = false
+    /// See `list.blood`. `list_sent` has what was changed here and the engine hasn't said back, with the change's number.
+    pub agreed: Agreed = Agreed { projects: [], threads: [] }
+    pub list_ready: bool = false
+    pub list_sent: Vec<(str, u64)> = []
+    pub list_count: u64 = 0
+    pub sent: u64 = 0
+    /// A folder to look at, and what was wrong with the last one.
+    pub checking: str = ""
+    pub add_said: str = ""
+    /// The places projects usually are, the last look at each folder, and which ones are being watched.
+    pub usual: Vec<str> = []
+    pub looks: Vec<Looked> = []
+    pub watched: Vec<str> = []
+    /// The folder being checked is meant as a source.
+    pub as_source: bool = false
+    /// The system's window for choosing a folder: asked for, and open.
+    pub ask_folder: bool = false
+    pub choosing: bool = false
+    /// The message box a file is being chosen for: asked for, and open.
+    pub ask_file: Option<u64> = .None
+    pub file_for: Option<u64> = .None
+    /// Sleeping projects are on show for now.
+    /// Which folded line is open: a source's folder, or nothing for the others.
+    pub peek: Option<str> = .None
+    pub peek_find: str = ""
+    /// A folder someone chose as a project that turned out to hold many, and how many.
+    pub holds: Option<(str, u64)> = .None
+    /// Until when the window says how large everything is.
+    pub size_said_ms: u64 = 0
+    pub settings: gush.core.Settings = gush.core.Settings {}
+    /// How far the first start is.
+    pub step: u64 = 0
+    pub settings_page: gush.core.SettingsPage = .General
+    /// The one row and the one agent that are opened up there.
+    pub open_row: str = ""
+    pub open_agent: Option<gush.core.Agent> = .None
+    /// What a new shortcut is being asked for, and why the last try can't be used.
+    pub asked_keys: gush.core.Action = .Search
+    pub keys_said: str = ""
+    /// The project whose site settings are open, and which part.
+    pub site_of: u64 = 0
+    pub part: Part = .Environment(0)
+    /// What's in the box on the add-a-project page.
+    pub adding: str = ""
+    /// Folders found on this computer that aren't projects yet.
+    pub found: Vec<(str, str)> = []
+    /// Set for pictures, where Windows doesn't draw the window's buttons.
+    pub picture: bool = false
+    /// Set to draw the sidebar with nothing on it, for measuring how well words show on a scene.
+    pub bare: bool = false
+    /// The thread being set up on the new-thread page.
+    pub fresh: gush.core.Thread
+}
+
+pub enum Msg {
+    Open(u64)
+    OpenBeside(u64)
+    ClosePane(u64)
+    CloseThread(u64)
+    /// The agent's own terminal in place of the chat, or back. `sure` also stops what it's doing.
+    FlipTerminal { thread: u64, sure: bool }
+    TermAsk { thread: u64, kind: gush.core.TermKind, ask: gush.core.TermAsk }
+    TermPoint { thread: u64, kind: gush.core.TermKind, row: u64, col: u64, press: Press }
+    TermFocused(gush.core.TermKind)
+    TermCopy { thread: u64, kind: gush.core.TermKind }
+    TermPaste { thread: u64, kind: gush.core.TermKind }
+    /// Puts a project without threads back with the sleeping ones.
+    Sleep(u64)
+    Peek(str)
+    FlipSleeping
+    FlipRow(gush.core.RowPart)
+    OpenLink(str)
+    AddSource(str)
+    AddSourceTyped
+    AddOnly(str)
+    FlipEvery(u64)
+    PeekFind(str)
+    PeekMove { down: bool }
+    PeekGo
+    /// Opens the system's window for choosing a folder.
+    ChooseFolder { source: bool }
+    DropSource(u64)
+    FlipInside { source: u64, name: str }
+    Focus(u64)
+    Fold(u64)
+    ToggleSteps { thread: u64, item: u64 }
+    ToggleFile { thread: u64, file: u64 }
+    /// All of a long message, or its start again.
+    ShowWhole { thread: u64, item: u64 }
+    /// Shows what a thread changed, on the right.
+    Review(u64)
+    ShowPage(Page)
+    ToggleSide
+    ShowTab(Tab)
+    /// Opens the right side at a tab, or closes it if that's already what's showing.
+    OpenTab(Tab)
+    ChangesOf(u64)
+    Widen { to: f32, window: f32 }
+    FoldFolder(str)
+    Read(str)
+    FindFile(str)
+    CommitSays(str)
+    Commit
+    /// In or out of the next commit.
+    FlipFile { thread: u64, path: str }
+    Push
+    SetUpSite
+    ShowSettings(gush.core.SettingsPage)
+    SetColours(gush.core.Colours)
+    SetOpens(gush.core.Opens)
+    SetIcon(str)
+    SetSend(gush.core.SendKey)
+    SetBusy(gush.core.WhenBusy)
+    SetAgent(u64)
+    /// What every new thread may do, and what those of one agent may: 0 for the same as every other.
+    SetPermission(u64)
+    OpenAgent(gush.core.Agent)
+    OpenRow(str)
+    AgentOn { agent: gush.core.Agent, on: bool }
+    /// Puts it on this computer, the way its makers say.
+    InstallAgent(gush.core.Agent)
+    /// A row in the list of models, one of its efforts, and one more or less of that.
+    PickModel(u64)
+    PickEffort(str)
+    NudgeEffort(bool)
+    /// Takes the lit model and closes the menu.
+    ChooseModel
+    AgentPermission { agent: gush.core.Agent, at: u64 }
+    FlipSubagents
+    Nudge { what: gush.core.Amount, up: bool }
+    /// Own copy, or pushing after a commit.
+    FlipCode(bool)
+    SetBranchStart(str)
+    /// `Idle` stands for the sound.
+    FlipAlert(gush.core.Status)
+    AskKeys(gush.core.Action)
+    GotKeys { key: ui.KeyIn, mods: ui.Mods }
+    ResetSettings
+    Do(gush.core.Action)
+    NewIn(u64)
+    /// Adding another computer: on to the next step, or closed.
+    Join(JoinStep)
+    JoinHost(str)
+    JoinOffer(str)
+    TryComputer(str)
+    UpdateComputer(str)
+    /// Asks before one goes out of the list. Empty keeps it.
+    LeaveComputer(str)
+    DropComputer(str)
+    /// Adding a project on another computer. Empty closes it.
+    PlaceOn(str)
+    PlaceFolder(str)
+    PlaceIt
+    Move { down: bool }
+    Choose
+    PickEnv(u64)
+    AskRun(gush.core.Way)
+    StartRun { trial: bool }
+    CancelRun
+    StopRun
+    CloseRun
+    OpenSettings(u64)
+    PickPart(Part)
+    EditEnv { field: EnvField, text: str }
+    Flip(EnvSwitch)
+    FlipStep(u64)
+    Adding(str)
+    AddFound(u64)
+    ToggleSearch
+    CloseOver
+    /// A project's own menu, from a right-click.
+    ShowProject(u64)
+    ProjectDo(ProjectDo)
+    ProjectCalled(str)
+    /// On to the next step of the first start, or into Gush after the last.
+    Onward
+    BackAStep
+    UseTheme(u64)
+    Beat(u64)
+    Query(str)
+    MenuQuery(str)
+    Draft { side: u64, text: str }
+    /// Something typed or pressed in a message box, whose first line on screen was `first`.
+    Write { side: u64, first: u64, ask: WriteAsk }
+    WriteFocus { side: u64, on: bool }
+    /// Opens the menu of accounts, or closes it.
+    ShowAccounts
+    FoldUsage
+    View { all: Vec<Shot>, at: u64 }
+    ViewNext(bool)
+    FlipUsage
+    UseAccount { agent: gush.core.Agent, account: str }
+    AccountDo { agent: gush.core.Agent, account: str, what: AccountDo }
+    AccountCalled(str)
+    NameAccount
+    /// A thread's name: change it, what's typed, and whether it stays.
+    NameThread(u64)
+    ThreadCalled(str)
+    ThreadNamed(bool)
+    /// To the end of the chat in a pane.
+    ToEnd(u64)
+    /// Words in the chat.
+    Find(FindDo)
+    FindText(str)
+    SignIn(gush.core.Agent)
+    StopSignIn
+    /// Uses another account from now on, and tells the agent to carry on.
+    GoOnWith { thread: u64, account: str }
+    /// Holds the thread until its plan's limit starts again, and lets it go at once.
+    WaitForLimit(u64)
+    StopWaiting { thread: u64, go: bool }
+    /// Signs in to an account Gush knows already. With a thread, that one goes on afterwards.
+    SignInAgain { agent: gush.core.Agent, account: str, thread: Option<u64> }
+    TryAgain(u64)
+    /// Takes back a message that waits.
+    TakeBack { side: u64, id: str }
+    /// A press in a chat's text, and the end of it.
+    PickPress { pane: u64, press: ChatPress }
+    PickLetGo
+    CopyText(str)
+    /// Shows what a computer can look like, by its name. Empty shuts it.
+    ShowLooks(str)
+    ChooseLook { at: u64, icon: str }
+    LookPicture(u64)
+    /// Leaves a waiting message out for good.
+    DropWaiting { side: u64, id: str }
+    SendNow { side: u64, id: str }
+    /// Opens the system's window for choosing a file to go with the message, and takes one out again.
+    Attach(u64)
+    DropAttached { side: u64, at: u64 }
+    /// The agent, what it may do, and the computer, from the menu of the message box.
+    UseAgent(u64)
+    OpenHow(HowPart)
+    ChooseComputer
+    UsePermission(u64)
+    UseComputer(u64)
+    Star(str)
+    MakeDefault(str)
+    PickIn { side: u64, what: Choice }
+    /// Searches the earlier chats, or stops that.
+    FindPast(Option<str>)
+    /// Names what's in this row of the menu.
+    TakeOffer(u64)
+    ShutOffer
+    AllPast
+    /// The row in the list of earlier chats.
+    BringBack(u64)
+    Send(u64)
+    Stop(u64)
+    /// `ask` is the question's id.
+    Answer { thread: u64, ask: str, reply: gush.core.Reply }
+    AddTyped
+    Pick(Choice)
+    Picked(u64)
+    Nothing
+}
+
+/// The marked row of the page itself, whatever is open over it.
+pub fn State.page_at(s: State) -> u64 { if s.over == .None { s.at } else { s.under_at } }
+
+pub fn State.shown(s: State) -> u64 { if s.focus < s.panes.len() { s.panes[s.focus] } else { 0 } }
+
+pub fn update(mut s: State, move msg: Msg) {
+    s.changed = true
+    // Files and the site aren't there yet for real projects.
+    if s.live && (msg is .ShowTab(t) && !s.tabs().contains(t) || msg is .OpenTab(o) && !s.tabs().contains(o)) { return }
+    if msg is .Open(_) | .OpenBeside(_) | .Send(_) | .Answer { .. } | .Choose { s.to_end = true }
+    if msg is .Open(_) | .OpenBeside(_) | .Send(_) | .Answer { .. } | .Choose | .ShowPage(_) | .NewIn(_) | .ToggleSearch | .CloseOver | .AskKeys(_) | .Do(_) | .Pick(_) | .PickIn { .. } | .Picked(_) | .Focus(_) | .ChooseModel | .PickModel(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .MakeDefault(_) | .BringBack(_) | .OpenHow(_) | .UseAccount { .. } | .ShowAccounts | .FoldUsage | .NameAccount | .GoOnWith { .. } | .WaitForLimit(_) | .StopWaiting { .. } | .TryAgain(_) { s.to_field = true }
+    if msg is .Draft { .. } | .Write { .. } | .Send(_) | .Open(_) | .Focus(_) { s.typing = .None; s.shell_waits = false }
+    let project = s.site_project()
+    let first = s.page == .Welcome
+    let (was_over, was_page, was_at) = (s.over, s.page, s.at)
+    let fresh_in = s.fresh.project
+    let typed: Option<u64> = if msg is .Write { side, ask, .. } && !(ask is .Scroll(_) | .LetGo | .Copy) { .Some(side) } else { .None }
+    let shuts = msg is .MenuQuery(_) | .Move { .. } | .NudgeEffort(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .UseAgent(_) | .PickModel(_) | .Pick(_) | .PickIn { .. }
+    match move msg {
+        .Open(id) => {
+            s.page = .Threads
+            s.over = .None
+            s.threads[id].closed = false
+            if s.panes.is_empty() { s.panes.push(id) } else { s.panes[s.focus] = id }
+            if s.threads[id].status == .Finished { s.threads[id].status = .Idle }
+        }
+        .OpenBeside(id) => {
+            s.threads[id].closed = false
+            if s.panes.len() < 3 && !s.panes.contains(id) { s.panes.push(id); s.focus = s.panes.len() - 1 }
+        }
+        .ClosePane(at) => {
+            if s.panes.len() > 1 { s.panes = [s.panes[i] for i in 0..s.panes.len() if i != at]; s.focus = 0 }
+        }
+        .Focus(at) => s.focus = at
+        .CloseThread(at) => s.close_thread(at)
+        .FlipTerminal { thread, sure } => { s.flip_terminal(thread, sure); s.typing = if s.in_terminal(thread) { .Some(.Agent) } else { .None }; s.to_field = true }
+        .TermAsk { thread, kind, ask } => s.term_ask(thread, kind, ask)
+        .TermPoint { thread, kind, row, col, press } => s.term_point(thread, kind, row, col, press)
+        .TermFocused(kind) => { s.typing = .Some(kind); if kind == .Shell { s.shell_waits = false } }
+        .TermCopy { thread, kind } => if s.term_at(thread, kind) is .Some(i) { s.copied = s.terms[i].selected(); s.terms[i].from = .None }
+        .TermPaste { thread, kind } => s.paste_to = .Some((thread, kind))
+        .Sleep(at) => s.projects[at].awake = false
+        .ShowProject(at) => { s.menu = ProjectMenu { project: at }; s.over = .Project }
+        .ProjectDo(what) => s.project_do(what)
+        .ProjectCalled(text) => s.menu.name = .Some(text.clone())
+        .Peek(folder) => { s.peek = if s.peek == .Some(folder.clone()) { .None } else { .Some(folder) }; s.peek_find = ""; s.peek_at = 0 }
+        .PeekFind(text) => { s.peek_find = text; s.peek_at = 0; s.to_peek = true }
+        .PeekMove { down } => if s.peeked() is .Some((_, rows)) && !rows.is_empty() {
+            let n = rows.len()
+            s.peek_at = if down { (s.peek_at + 1) % n } else { (s.peek_at + n - 1) % n }
+            s.to_peek = true
+        }
+        .PeekGo => if s.peeked() is .Some((_, rows)) && s.peek_at < rows.len() { let p = rows[s.peek_at]; update(mut s, .NewIn(p)) }
+        .AddOnly(folder) => s.add_folder(folder)
+        .FlipEvery(at) => if at < s.settings.sources.len() { s.settings.sources[at].every = !s.settings.sources[at].every; s.sort_projects() }
+        .FlipRow(part) => s.settings.rows.flip(part)
+        .OpenLink(url) => s.open_link = move url
+        .FlipSleeping => s.settings.hide_sleeping = !s.settings.hide_sleeping
+        .AddSource(folder) => s.add_source(folder)
+        .AddSourceTyped => { s.checking = s.adding.trim().clone(); s.as_source = true }
+        .DropSource(at) => s.drop_source(at)
+        .FlipInside { source, name } => s.flip_inside(source, name)
+        .Fold(at) => s.projects[at].folded = !s.projects[at].folded
+        .ToggleSteps { thread, item } => {
+            s.opened_part = true
+            if s.threads[thread].items[item] is .Steps { steps, took, open } {
+                s.threads[thread].items[item] = .Steps { steps: steps.clone(), took: took.clone(), open: !open }
+            } else if s.threads[thread].items[item] is .Helper(c) {
+                let card = c.clone()
+                card.open = !c.open
+                s.threads[thread].items[item] = .Helper(card)
+            }
+        }
+        .ToggleFile { thread, file } => {
+            s.threads[thread].changes[file].open = !s.threads[thread].changes[file].open
+            if s.threads[thread].changes[file].open { s.ask_lines(thread, file) }
+        }
+        .ShowWhole { thread, item } => {
+            s.opened_part = true
+            if s.opened.contains((thread, item)) { s.opened.retain({ o => o != (thread, item) }) } else { s.opened.push((thread, item)) }
+        }
+        .Review(thread) => { for i in 0..s.panes.len() { if s.panes[i] == thread { s.focus = i } }; s.side_open = true; s.tab = .Changes }
+        .ShowPage(p) => { s.page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = false }
+        .ToggleSide => { s.side_open = !s.side_open; s.type_in_shell() }
+        .ShowTab(t) => { s.tab = t; s.asking = .None; s.type_in_shell() }
+        .OpenTab(t) => { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
+        .Widen { to, window } => { s.wide = to; s.wide = s.panel_w(window) }
+        .FoldFolder(path) => {
+            if s.open_folders.contains(path) { s.open_folders = [f.clone() for f in s.open_folders if f != path] } else { s.open_folders.push(move path) }
+        }
+        .Read(path) => s.reading = move path
+        .FindFile(text) => s.finding = move text
+        .CommitSays(text) => { let id = s.shown(); s.threads[id].commit_says = move text }
+        .FlipFile { thread, path } => s.flip_file(thread, path)
+        .Commit => if s.live { let id = s.shown(); s.commit_live(id) } else { let id = s.shown(); s.threads[id].commit(); if s.settings.push_after_commit { update(mut s, .Push) } }
+        .Push => if s.live { let id = s.shown(); s.push_live(id) } else { let id = s.shown(); for c in mut s.threads[id].commits { c.pushed = true } }
+        .SetUpSite => {
+            s.projects[project].site.environments.push(gush.core.Environment { name: "production" })
+            s.env = 0
+            update(mut s, .OpenSettings(project))
+        }
+        .ChangesOf(at) => {
+            let same = s.side_open && s.tab == .Changes && s.focus == at
+            s.side_open = !same
+            s.tab = .Changes
+            s.focus = at
+        }
+        .PickEnv(at) => { s.env = at; s.asking = .None }
+        .AskRun(way) => s.asking = .Some(way)
+        .CancelRun => s.asking = .None
+        .StartRun { trial } => s.start_run(trial)
+        .StopRun => s.end_run(.Failed)
+        .CloseRun => { let p = s.site_project(); s.projects[p].site.run = .None }
+        .OpenSettings(at) => { s.site_of = at; s.page = .SiteSettings; s.part = .Environment(s.env); s.over = .None }
+        .PickPart(part) => s.part = part
+        .EditEnv { field, text } => s.edit_env(field, move text)
+        .Flip(what) => s.flip(what)
+        .FlipStep(at) => { let p = s.site_of; s.projects[p].site.own_steps[at].on = !s.projects[p].site.own_steps[at].on }
+        .Adding(text) => { s.adding = move text; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = !s.adding.trim().is_empty(); s.to_row = true }
+        .ChooseFolder { source } => if !s.choosing { s.as_source = source; s.ask_folder = true }
+        .AddFound(at) => s.choose_candidate(at)
+        .NewIn(at) => { s.projects[at].awake = true; s.fresh.project = at; s.page = .New; s.over = .None }
+        .Join(step) => match step {
+            .Closed => s.joining = Joining {}
+            .Typing => { s.joining = Joining { step: .Typing }; s.to_field = true }
+            .Looking => s.join_computer(false)
+            .Copying => s.join_computer(true)
+            .Bare => {}
+        }
+        .JoinHost(text) => { s.joining.host = move text; s.joining.trouble = "" }
+        .JoinOffer(host) => { s.joining.host = move host; s.join_computer(false) }
+        .TryComputer(name) => { for c in mut s.computers { if c.name == name { c.away = "Getting there…" } }; s.again = move name }
+        .UpdateComputer(name) => { s.joining.busy = name.clone(); s.commands.push(["computer", "update", name]) }
+        .LeaveComputer(name) => s.joining.leaving = move name
+        .PlaceOn(name) => { s.joining.placing = move name; s.joining.folder = ""; s.joining.placed = ""; s.to_field = true }
+        .PlaceFolder(text) => { s.joining.folder = move text; s.joining.placed = "" }
+        .PlaceIt => { let f = s.joining.folder.trim().clone(); if !f.is_empty() && !s.joining.placing.is_empty() { s.commands.push(["project", "add", f, "--on", s.joining.placing.clone()]) } }
+        .DropComputer(name) => { s.joining.leaving = ""; s.commands.push(["computer", "rm", name]) }
+        .Move { down } => {
+            let n = if s.offer is .Some(o) { o.rows.len() } else if s.over == .None && s.page == .AddProject { s.candidates().len() } else if s.choosing_model() { s.model_rows().len() } else if s.over == .Pick { s.options().len() } else { s.hits().len() }
+            // The first press only shows where it is.
+            let first = s.over == .None && s.page == .AddProject && !s.marked
+            if n > 0 && !first { s.at = if down { (s.at + 1) % n } else { (s.at + n - 1) % n } }
+            s.marked = true
+            s.to_row = true
+        }
+        .Choose => {
+            let hits = s.hits()
+            if s.at < hits.len() { let go = hits[s.at].msg.clone(); s.over = .None; update(mut s, move go) }
+        }
+        .ToggleSearch => {
+            s.at = 0
+            s.query = ""
+            s.over = if s.over == .Search { .None } else { .Search }
+        }
+        .CloseOver => if s.over == .None && s.pick is .Some(_) { s.pick = .None } else if s.how_open is .Some(_) { s.how_open = .None } else { s.over = .None }
+        .ShowAccounts => {
+            s.over = if s.over == .Accounts { .None } else { .Accounts }
+            if s.over == .Accounts { for a in s.menu_agents() { s.asks.push(.Account { ask: .Look { agent: a } }) } }
+        }
+        .View { all, at } => { s.viewing = Viewing { all: move all, at }; s.over = .Picture }
+        .ViewNext(on) => s.view_next(on)
+        .FoldUsage => s.settings.usage_folded = !s.settings.usage_folded
+        .FlipUsage => s.settings.usage = !s.settings.usage
+        .UseAccount { agent, account } => { s.settings.use_account(agent, account); s.forget_causes(agent); if s.over == .Accounts { s.over = .None } }
+        .AccountDo { agent, account, what } => s.account_do(agent, account, what)
+        .AccountCalled(text) => if s.renaming is .Some((a, id, _)) { s.renaming = .Some((a, id.clone(), text.clone())) }
+        .NameThread(pane) => if pane < s.panes.len() { s.focus = pane; let t = s.panes[pane]; s.naming_thread = .Some((s.threads[t].id.clone(), s.threads[t].title.clone())); s.to_field = true }
+        .ThreadCalled(text) => if s.naming_thread is .Some((id, _)) { s.naming_thread = .Some((id.clone(), text.clone())) }
+        .ThreadNamed(stays) => s.name_thread(stays)
+        .Find(what) => s.find_do(what)
+        .FindText(text) => s.find_text(text)
+        .ToEnd(pane) => { s.focus = pane; s.to_end = true; s.to_field = true }
+        .NameAccount => if std.mem.take(mut s.renaming) is .Some((a, id, text)) { s.settings.name_account(a, id, text) }
+        .SignIn(a) => s.sign_in(a, "a${s.now_ms}", .None)
+        .SignInAgain { agent, account, thread } => s.sign_in(agent, account, thread)
+        .TryAgain(thread) => { s.threads[thread].cause = .Other; s.say_go_on(thread) }
+        .StopSignIn => if std.mem.take(mut s.signing) is .Some(x) { s.asks.push(.Account { ask: .Cancel { account: x.account.clone() } }) }
+        .GoOnWith { thread, account } => {
+            let agent = s.threads[thread].agent
+            s.settings.use_account(agent, account)
+            s.forget_causes(agent)
+            // The engine has to know before the message comes.
+            s.look_after_accounts()
+            if s.threads[thread].paused_ms > 0 { s.stop_waiting(thread, true) } else if s.stopped_midway(thread) { s.say_go_on(thread) }
+        }
+        .WaitForLimit(thread) => s.wait_for_limit(thread)
+        .StopWaiting { thread, go } => s.stop_waiting(thread, go)
+        .TakeOffer(row) => s.take_offer(row)
+        .ShutOffer => s.shut_offer()
+        .FindPast(q) => { if s.past_find is .None || q is .None { s.to_field = true }; s.past_find = move q }
+        .AllPast => s.past_all = true
+        .BringBack(at) => { let rows = s.past_rows(); if at < rows.len() { s.bring_back(rows[at]) }; s.past_find = .None }
+        .ChooseComputer => { update(mut s, .PickIn { side: 0, what: .Model }); update(mut s, .OpenHow(.Computer)) }
+        .OpenHow(p) => { s.how_open = if s.how_open == .Some(p) { .None } else { .Some(p) }; s.how_last = p }
+        .Onward => if s.step + 1 < s.welcome_steps() { s.step += 1 } else { s.page = .New; s.to_field = true }
+        .BackAStep => if s.step > 0 { s.step -= 1 }
+        .UseTheme(at) => s.settings.theme = theme(at).name
+        .Beat(_) => {}
+        .Query(text) => { s.query = move text; s.at = 0 }
+        .MenuQuery(text) => { s.menu_query = move text; s.at = 0; s.to_row = true }
+        .PickModel(row) => s.pick_model(row)
+        .PickEffort(e) => s.pick_effort(e)
+        .NudgeEffort(up) => s.nudge_effort(up)
+        .ChooseModel => { s.pick_model(s.at); if s.page == .Settings { s.open_row = "" } else { s.over = .None } }
+        .Draft { side, text } => {
+            if s.page == .New { s.fresh.draft = move text } else { s.focus = side; let id = s.shown(); s.threads[id].draft = move text }
+        }
+        .Write { side, first, ask } => s.write(side, first, ask)
+        .WriteFocus { side, on } => { s.offer_leaves = !on && s.offer is .Some(o) && o.side == side; s.write_in = if on { .Some(side) } else if s.write_in == .Some(side) { .None } else { s.write_in } }
+        .PickPress { pane, press } => s.pick_press(pane, press)
+        .PickLetGo => s.pick_let_go()
+        .ShowLooks(name) => { s.look_note = ""; s.look_of = if name.is_empty() || s.look_of == .Some(name.clone()) { .None } else { .Some(name.clone()) } }
+        .ChooseLook { at, icon } => s.choose_look(at, icon)
+        .LookPicture(at) => if !s.choosing && at < s.computers.len() { s.picture_for = computer_key(s.computers[at]); s.ask_file = .Some(NEW_ONE) }
+        .CopyText(text) => { s.copied = text.clone(); s.just_copied = move text; s.just_copied_ms = s.now_ms }
+        .TakeBack { side, id } => s.take_back(side, id, true)
+        .DropWaiting { side, id } => s.take_back(side, id, false)
+        .SendNow { side, id } => { let at = s.owner_of(side); if at != NEW_ONE { s.send_now(at, id) } }
+        .Attach(side) => if !s.choosing { if s.page != .New { s.focus = side }; s.ask_file = .Some(s.owner_of(side)) }
+        .DropAttached { side, at } => { let o = s.owner_of(side); let left = s.files_of(o); let _ = left.remove(at) ?? ""; s.set_files(o, move left) }
+        .UseAgent(at) => { let on = s.agents(); if s.page == .New && at < on.len() { s.start_with(on[at]); s.open_models(); s.to_field = true } }
+        .UsePermission(at) => s.change_setup({ mut t => t.permission = PERMISSIONS[at].0.clone() })
+        .UseComputer(at) => if s.page == .New { let on = s.known_computers(); if at < on.len() && (!s.live || !s.folder_on(s.fresh.project, on[at]).is_empty()) { s.move_fresh(on[at]) } }
+        .Star(id) => s.star(id)
+        .MakeDefault(id) => s.make_default(id)
+        .PickIn { side, what } => { if s.page != .New { s.focus = side }; s.over = .Pick; s.picking = what; s.menu_query = ""; s.at = 0; if what == .Model { s.open_models() } }
+        .Send(side) => { if s.page != .New { s.focus = side }; s.send() }
+        .Stop(side) => {
+            s.focus = side
+            let id = s.shown()
+            // The engine says when it has really stopped.
+            if s.live { s.orders.push(.Stop { thread: s.threads[id].id.clone() }) } else { s.threads[id].status = .Idle }
+        }
+        .AddTyped => if is_path(s.adding.trim()) { s.checking = s.adding.trim().clone(); s.as_source = false } else if s.marked { let at = s.at; s.choose_candidate(at) }
+        .Answer { thread, ask, reply } => {
+            if s.live { s.orders.push(.Answer { thread: s.threads[thread].id.clone(), ask: move ask, reply }); return }
+            let yes = reply != .No
+            if s.threads[thread].items.is_empty() { return }
+            let end = s.threads[thread].items.len() - 1
+            let last = s.threads[thread].items[end].clone()
+            s.threads[thread].items.truncate(end)
+            if yes && last is .Ask { command, .. } {
+                let step = gush.core.Step { kind: .Run, what: command.clone() }
+                s.threads[thread].items.push(.Steps { steps: [step], took: "", open: true })
+            }
+            s.threads[thread].status = if yes { .Working } else { .Idle }
+            s.threads[thread].when = "now"
+        }
+        .Pick(what) => { s.over = .Pick; s.picking = what; s.menu_query = ""; s.at = 0; if what == .Model { s.open_models() } }
+        .Picked(at) => { s.pick(at); s.over = .None }
+        .ShowSettings(p) => { s.page = .Settings; s.settings_page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.open_row = ""; s.open_agent = .None; if p == .Agents { s.find_agents() } }
+        .SetColours(c) => s.settings.colours = c
+        .SetOpens(o) => s.settings.opens = o
+        .SetIcon(name) => s.settings.icon = name
+        .SetSend(k) => s.settings.send = k
+        .SetBusy(b) => s.settings.busy = b
+        .SetAgent(at) => { let on = s.agents(); if at < on.len() { s.settings.agent = on[at] }; s.open_row = "" }
+        .OpenAgent(a) => { s.open_agent = if s.open_agent == .Some(a) { .None } else { .Some(a) }; s.open_row = "" }
+        .OpenRow(key) => {
+            s.open_row = if s.open_row == key { "" } else { move key }
+            if s.choosing_model() { s.open_models(); s.to_field = true }
+        }
+        .AgentOn { agent, on } => { let c = s.settings.choice(agent); c.on = on; let there = s.installed(); s.settings.set_choice(move c, there.view_of()) }
+        .InstallAgent(a) => {
+            s.installing.push(a)
+            s.install_said = [x.clone() for x in s.install_said if x.0 != a]
+            s.commands.push(["install", agent_word(a), "--yes"])
+        }
+        .AgentPermission { agent, at } => { let c = s.settings.choice(agent); c.permission = if at == 0 { "" } else { PERMISSIONS[at - 1].0.clone() }; s.settings.set_choice(move c, AGENTS); s.open_row = "" }
+        .SetPermission(at) => { s.settings.permission = PERMISSIONS[at].0.clone(); s.open_row = "" }
+        .FlipSubagents => s.settings.subagents.on = !s.settings.subagents.on
+        .Nudge { what, up } => s.settings.nudge(what, up)
+        .FlipCode(push) => { if push { s.settings.push_after_commit = !s.settings.push_after_commit } else { s.settings.own_copy = !s.settings.own_copy } }
+        .SetBranchStart(text) => s.settings.branch_start = move text
+        .FlipAlert(what) => match what {
+            .NeedsYou => s.settings.tell_needs = !s.settings.tell_needs
+            .Finished => s.settings.tell_finished = !s.settings.tell_finished
+            .Failed => s.settings.tell_failed = !s.settings.tell_failed
+            _ => s.settings.sound = !s.settings.sound
+        }
+        .AskKeys(a) => { s.asked_keys = a; s.keys_said = ""; s.over = .Keys }
+        .GotKeys { key, mods } => s.got_keys(key, mods)
+        .ResetSettings => { let p = s.settings_page; s.settings.reset(p); s.open_row = "" }
+        .Do(a) => match a {
+            .Search => update(mut s, .ToggleSearch)
+            .NewThread => update(mut s, .ShowPage(.New))
+            .CloseThread => if s.page == .Threads && !s.panes.is_empty() { let at = s.shown(); s.close_thread(at) }
+            .RightSide => update(mut s, .ToggleSide)
+            .Changes => update(mut s, .OpenTab(.Changes))
+            .Terminal => update(mut s, .OpenTab(.Terminal))
+            .Files => update(mut s, .OpenTab(.Files))
+            .Site => update(mut s, .OpenTab(.Site))
+            .Computers => update(mut s, .ShowPage(.Computers))
+            .Bigger => { s.settings.nudge(.Size, true); s.size_said_ms = s.now_ms + SIZE_SAID_MS }
+            .Smaller => { s.settings.nudge(.Size, false); s.size_said_ms = s.now_ms + SIZE_SAID_MS }
+            .Find => s.find_do(.Open)
+            .NormalSize => { s.settings.set_amount(.Size, 100); s.size_said_ms = s.now_ms + 1200 }
+            .Settings => update(mut s, .ShowSettings(.General))
+        }
+        .Nothing => {}
+    }
+    if s.page == .Threads && s.panes.is_empty() && !s.projects.is_empty() { s.page = .New }
+    // Going anywhere else is a fine way out of the first start too.
+    if first && s.page != .Welcome { s.settings.welcomed = true }
+    s.obey()
+    s.offer_names(typed)
+    if s.page == .New { s.fit_agent() }
+    if s.over != .None { s.last_over = s.over }
+    // What's open over a page has a mark of its own, and leaves the page's where it was.
+    if was_over == .None && s.over != .None { s.under_at = was_at }
+    if was_over != .None && s.over == .None && s.page == was_page { s.at = s.under_at }
+    if s.page != .New || s.fresh.project != fresh_in { s.past_find = .None; s.past_all = false }
+    s.fit_find()
+    // Doing anything else keeps the name as it is by then.
+    if s.naming_thread is .Some((id, _)) && !(s.page == .Threads && s.focus < s.panes.len() && s.threads[s.shown()].id == id && s.over == .None && s.typing is .None) { s.name_thread(true) }
+    if s.over != .Pick || shuts { s.how_open = .None }
+    if s.over != .Accounts && s.page != .Settings { s.renaming = .None; s.taking_out = .None; s.account_more = .None; s.account_trouble = "" }
+    // Another project has its own site and files.
+    if s.site_project() != project { s.env = 0; s.asking = .None; s.reading = ""; s.finding = ""; s.open_folders = [] }
+}
+
+/// The thread the message box is talking about.
+pub fn State.target(s: State) -> gush.core.Thread { if s.page == .New { s.fresh.clone() } else { s.threads[s.shown()].clone() } }
+
+/// Puts your message in the thread, starting a new one from the new-thread page.
+priv fn State.send(mut s: State) {
+    let had = s.target()
+    if had.draft.trim().is_empty() { return }
+    let owner = if s.page == .New { NEW_ONE } else { s.shown() }
+    let text = gush.core.with_files(gush.core.with_threads(had.draft.trim(), s.threads_named(owner, had.draft)), had.files)
+    if s.live { s.send_live(text); return }
+    let at = s.shown()
+    if s.page == .New {
+        let t = s.fresh.clone()
+        t.title = had.draft.trim().clone()
+        t.files = []
+        s.fresh.draft = ""
+        s.fresh.files = []
+        s.threads.push(move t)
+        at = s.threads.len() - 1
+        s.page = .Threads
+        s.panes = [at]
+        s.focus = 0
+    }
+    s.threads[at].draft = ""
+    s.threads[at].files = []
+    if s.threads[at].status == .Working { s.sent += 1; s.threads[at].next.push(("m${s.sent}", move text)); return }
+    s.threads[at].items.push(.You { text: move text })
+    s.threads[at].status = .Working
+    s.threads[at].when = "now"
+    s.threads[at].ran = ""
+}
+
+pub const AGENTS: [gush.core.Agent; 6] = [.Claude, .Codex, .OpenCode, .OhMyPi, .Pi, .Antigravity]
+
+pub const PERMISSIONS: [(str, str); 4] = [
+    ("Ask first", "Asks before changing files or running commands"), ("Edit freely", "Changes files by itself, asks before commands"),
+    ("Plan only", "Reads and plans, changes nothing"), ("Full access", "Never asks"),
+]
+
+/// The word `gush` knows an agent by.
+pub fn agent_word(a: gush.core.Agent) -> str { match a { .Claude => "claude", .Codex => "codex", .OpenCode => "opencode", .OhMyPi => "omp", .Pi => "pi", .Antigravity => "agy" } }
+
+/// The agents that are offered for new threads.
+/// Only ones that are on the computer in question. Before the engine has looked, they all count.
+pub fn State.agents(s: State) -> Vec<gush.core.Agent> { [a for a in s.installed() if s.settings.choice(a).on] }
+
+pub fn State.installed(s: State) -> Vec<gush.core.Agent> { [a for a in AGENTS if !s.list_of(a).missing()] }
+
+/// The agent new threads start with where the next one goes: the person's own choice, or the first one that's there.
+fn State.first_agent(s: State) -> gush.core.Agent {
+    let on = s.agents()
+    if on.is_empty() || on.contains(s.settings.agent) { s.settings.agent } else { on[0] }
+}
+
+/// The next new thread never waits for an agent that isn't there.
+fn State.fit_agent(mut s: State) {
+    let on = s.agents()
+    if on.is_empty() || on.contains(s.fresh.agent) { return }
+    let a = s.first_agent()
+    s.start_with(a)
+}
+
+/// Someone opened the list of agents: look again for ones that weren't there.
+priv fn State.find_agents(mut s: State) { for a in AGENTS { if s.list_of(a).missing() { s.ask_on(0, .Models { agent: .Some(a) }) } } }
+
+/// Whether the small pictures of the themes are on screen.
+pub fn State.shows_themes(s: State) -> bool { (s.page == .Welcome && s.step == 0) || (s.page == .Settings && s.settings_page == .General) }
+
+/// Makes the window match the settings: its colours, and how the next new thread starts.
+pub fn State.obey(mut s: State) {
+    let dark = match s.settings.colours { .System => s.system_dark, .Light => false, .Dark => true }
+    let at = theme_named(s.settings.theme)
+    // Left alone when nothing changed: the colours may be halfway through a change.
+    if s.look.dark != dark || s.theme != at { s.theme = at; s.look = theme(at).look(dark) }
+    if s.page != .New { let a = s.first_agent(); s.start_with(a) }
+}
+
+/// Sets the new thread up the way `a` starts.
+fn State.start_with(mut s: State, a: gush.core.Agent) {
+    let c = s.settings.choice(a)
+    let (model, _) = s.start_model(a)
+    s.fresh.agent = a
+    s.fresh.model = model
+    s.fresh.effort = c.effort.clone()
+    s.fresh.permission = s.settings.may(a)
+}
+
+/// The keys someone pressed for a shortcut. Holding only Ctrl or Shift isn't one yet.
+priv fn State.got_keys(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    if key == .Escape { s.over = .None; return }
+    let a = s.asked_keys
+    let keys = if key == .Backspace || key == .Delete { gush.core.Keys {} } else {
+        let name = key_name(key)
+        if name.is_empty() { s.keys_said = "That key can't be a shortcut. Try a letter with ${if gush.core.on_mac() { "Cmd" } else { "Ctrl" }}."; return }
+        gush.core.Keys { key: move name, cmd: mods.cmd || mods.ctrl, shift: mods.shift, alt: mods.opt }
+    }
+    s.keys_said = s.settings.set_keys(a, move keys)
+    if s.keys_said.is_empty() { s.over = .None }
+}
+
+/// What can be picked, and a few words on each.
+pub fn State.options(s: State) -> Vec<(str, str)> {
+    match s.picking {
+        // It has a panel of its own.
+        .Model => []
+        .Project => [(s.projects[p].name.clone(), "") for p in s.projects_offered()]
+    }
+}
+
+priv fn State.pick(mut s: State, at: u64) {
+    let order = s.projects_offered()
+    if s.picking == .Project && at < order.len() && s.page == .New { s.fresh.project = order[at] }
+}
+
+/// Changes how the thread on screen runs. A thread that has started runs that way from its next message on.
+priv fn State.change_setup(mut s: State, how: |mut gush.core.Thread| -> ()) {
+    if s.page == .New { how(mut s.fresh); return }
+    let at = s.shown()
+    how(mut s.threads[at])
+    s.threads[at].changed_setup = true
+}
+
+priv fn State.files_of(s: State, owner: u64) -> Vec<str> { if owner == NEW_ONE { s.fresh.files.clone() } else { s.threads[owner].files.clone() } }
+
+pub fn State.set_files(mut s: State, owner: u64, move files: Vec<str>) { if owner == NEW_ONE { s.fresh.files = move files } else { s.threads[owner].files = move files } }
+
+/// The file that was chosen goes with the message, once.
+pub fn State.attach(mut s: State, owner: u64, path: str) {
+    if path.is_empty() || (owner != NEW_ONE && owner >= s.threads.len()) { return }
+    // The computer may have been changed while the file was being chosen.
+    if !(if owner == NEW_ONE { s.can_attach(s.fresh) } else { s.can_attach(s.threads[owner]) }) { return }
+    let files = s.files_of(owner)
+    if !files.contains(path) { files.push(path.clone()) }
+    s.set_files(owner, move files)
+    s.to_field = true
+}
+
+/// Ends giving a thread another name. Without one it keeps what it had.
+fn State.name_thread(mut s: State, stays: bool) {
+    let .Some((id, text)) = std.mem.take(mut s.naming_thread) else { return }
+    s.to_field = true
+    let name = gush.core.title_from(text)
+    if !stays || name.is_empty() { return }
+    for t in mut s.threads { if t.id == id { t.title = name.clone() } }
+}
+
+/// A message that waits comes out again. Its words go back in the box when that's empty.
+/// A waiting message goes first, and the agent stops for it.
+pub fn State.send_now(mut s: State, at: u64, id: str) {
+    let i = s.threads[at].next.find_index({ n => n.0 == id }) ?? return
+    let n = s.threads[at].next.remove(i) ?? return
+    s.threads[at].next.insert(0, n) ?? ()
+    if s.live { s.orders.push(.SendNow { thread: s.threads[at].id.clone(), id: id.clone() }) }
+}
+
+/// It doesn't wait any more. With `edit` it's in the message box again, before what's there already.
+priv fn State.take_back(mut s: State, side: u64, id: str, edit: bool) {
+    let at = s.owner_of(side)
+    if at == NEW_ONE { return }
+    for n in s.threads[at].next.clone() {
+        if n.0 != id { continue }
+        let (text, files) = gush.core.without_files(n.1)
+        if !edit { continue }
+        let had = s.threads[at].draft.clone()
+        s.threads[at].draft = if had.trim().is_empty() { text } else { "$text\n\n$had" }
+        for f in files { if !s.threads[at].files.contains(f) { s.threads[at].files.push(f.clone()) } }
+    }
+    s.threads[at].forget_next(id)
+    if s.live { s.orders.push(.TakeBack { thread: s.threads[at].id.clone(), id: id.clone() }) }
+    s.to_field = true
+}
+
+/// Opening the shell means typing in it, and closing it means typing to the agent again.
+priv fn State.type_in_shell(mut s: State) {
+    s.typing = if s.shell_shown() { .Some(.Shell) } else { .None }
+    s.shell_waits = s.shell_shown()
+    s.to_field = true
+}
+
+/// The message or search box that typing should go to.
+pub fn State.field_id(s: State) -> ui.Id {
+    let window = ui.Id.root().child("window")
+    if s.over == .Keys { return window.child("over").child("keys") }
+    if s.over == .Accounts && s.renaming is .Some((a, id, _)) { return window.child("over").child("box").child("all").child("of-${a.title()}").child("account-$id").child("name") }
+    if s.over == .Search || (s.over == .Pick && s.menu_has_search()) { return window.child("over").child("box").child("ask").child("q") }
+    if s.over == .Pick && s.picking == .Model { return s.menu_models_id().child("ask").child("q") }
+    if s.over == .Project { return window.child("over").child("box").child("rename").child("name") }
+    let parts = window.child("parts")
+    if s.page == .Settings && s.choosing_model() { return s.settings_models_id().child("ask").child("q") }
+    match s.page {
+        .New => if s.past_find is .Some(_) { parts.child("fresh").child("past").child("head").child("q") } else { box_id(parts.child("fresh")) }
+        .Threads => if s.typing == .Some(.Shell) && s.shell_shown() { parts.child("panel").child("full").child("body").child("${s.tab.title()}${s.shown()}").child("term") }
+        else if !s.panes.is_empty() && s.in_terminal(s.shown()) { parts.child("panes").child("pane${s.focus}").child("body").child("term") }
+        else if s.find is .Some(_) { s.find_id() }
+        else if s.naming_thread is .Some(_) { parts.child("panes").child("pane${s.focus}").child("body").child("head${s.shown()}").child("name") }
+        else { box_id(parts.child("panes").child("pane${s.focus}").child("body").child("write")) }
+        .AddProject => parts.child("add").child("mid").child("box").child("line").child("text")
+        .Computers => if s.joining.step == .Typing { parts.child("board").child("join-place").child("join").child("line").child("host") } else if !s.joining.placing.is_empty() { parts.child("board").child("all").child("c-${s.joining.placing}").child("place").child("line").child("folder") } else { ui.Id.none() }
+        .SiteSettings | .Settings | .Welcome => ui.Id.none()
+    }
+}
+
+/// The text in the message box that's in `place`.
+pub fn box_id(place: ui.Id) -> ui.Id { place.child("composer").child("box").child("line").child("say").child("text") }
+
+priv fn State.menu_models_id(s: State) -> ui.Id { ui.Id.root().child("window").child("over").child("box").child("top").child("models") }
+
+priv fn State.settings_models_id(s: State) -> ui.Id {
+    ui.Id.root().child("window").child("parts").child("preferences").child("body").child("part").child("p-Agents").child("agent-${s.model_agent().title()}").child("more").child("all").child("model").child("open").child("models-in").child("models")
+}
+
+pub fn State.models_id(s: State) -> ui.Id {
+    let panel = if s.page == .Settings { s.settings_models_id() } else { s.menu_models_id() }
+    panel.child("list")
+}
+
+/// Every message box there can be on this page.
+pub fn State.write_ids(s: State) -> Vec<ui.Id> {
+    let parts = ui.Id.root().child("window").child("parts")
+    if s.page == .New { return [box_id(parts.child("fresh"))] }
+    [box_id(parts.child("panes").child("pane$i").child("body").child("write")) for i in 0..s.panes.len()]
+}
+
+/// The list that the arrow keys go through, and where the marked row is in it.
+pub fn State.marked_row(s: State) -> Option<(ui.Id, f32, f32)> {
+    let window = ui.Id.root().child("window")
+    if s.choosing_model() { return .Some((s.models_id(), s.model_top(), MODEL_H)) }
+    if s.over == .Pick { return .Some((window.child("over").child("box").child("all"), s.at.to_f32() * 35.0, 34.0)) }
+    if s.over == .None && s.page == .AddProject { return .Some((window.child("parts").child("add").child("mid").child("found"), s.above_found() + s.at.to_f32() * (FOUND_H + FOUND_GAP), FOUND_H)) }
+    .None
+}
+
+/// Rows of one height that light up where the pointer is: the list, what's above the first row, a row, the way to the next one, and how many.
+@derive(Copy)
+pub struct PointRows { pub id: ui.Id, pub lead: f32, pub high: f32, pub step: f32, pub n: u64, pub side: bool }
+
+pub fn State.point_rows(s: State) -> Vec<PointRows> {
+    let window = ui.Id.root().child("window")
+    if s.over == .Search { return [PointRows { id: window.child("over").child("box").child("found"), lead: 8.0, high: 38.0, step: 39.0, n: s.hits().len(), side: false }] }
+    if s.over == .Pick && !s.choosing_model() && s.menu_has_search() { return [PointRows { id: window.child("over").child("box").child("all"), lead: 0.0, high: 34.0, step: 35.0, n: s.options().len(), side: false }] }
+    if s.over != .None { return [] }
+    let out: Vec<PointRows> = []
+    if s.offer is .Some(o) { out.push(PointRows { id: names_id(), lead: 5.0, high: NAME_ROW, step: NAME_ROW + 1.0, n: o.rows.len(), side: false }) }
+    if s.page == .AddProject && s.marked_row() is .Some((id, _, _)) { out.push(PointRows { id, lead: s.above_found(), high: FOUND_H, step: FOUND_H + FOUND_GAP, n: s.candidates().len(), side: false }) }
+    if s.peeked() is .Some((f, rows)) { if f.has_search() { out.push(PointRows { id: peek_id(f.folder), lead: 0.0, high: 30.0, step: 31.0, n: rows.len(), side: true }) } }
+    out
+}
+
+pub fn State.talk_id(s: State, pane: u64) -> ui.Id {
+    ui.Id.root().child("window").child("parts").child("panes").child("pane$pane").child("body").child("talks").child("talk")
+}
+
+/// What the window has to do after a change, beyond drawing it.
+pub fn follow(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.shell_waits { if s.shell_shown() && s.over == .None { s.to_field = true } else { s.shell_waits = false } }
+    if std.mem.take(mut s.to_field) { let id = s.field_id(); if !id.is_none() { cmds.focus(id) } }
+}
+
+/// The project the site panel is about.
+pub fn State.site_project(s: State) -> u64 { if s.page == .SiteSettings { s.site_of } else if s.panes.is_empty() { 0 } else { s.threads[s.shown()].project } }
+
+/// Starts the run that was just confirmed. Trials change nothing.
+priv fn State.start_run(mut s: State, trial: bool) {
+    let .Some(way) = s.asking else { return }
+    s.asking = .None
+    let p = s.site_project()
+    let e = s.projects[p].site.environments[s.env].clone()
+    let steps = s.projects[p].site.steps(e, way)
+    steps[0].status = .Working
+    s.projects[p].site.run = .Some(gush.core.Run { way, environment: e.name.clone(), steps: move steps, took: "0 s", trial })
+}
+
+priv fn State.end_run(mut s: State, as: gush.core.Status) {
+    let p = s.site_project()
+    let .Some(run) = s.projects[p].site.run.clone() else { return }
+    for step in mut run.steps {
+        if step.status == .Working { step.status = as; step.note = "You stopped it" }
+    }
+    run.status = as
+    s.projects[p].site.run = .Some(move run)
+}
+
+priv fn State.edit_env(mut s: State, field: EnvField, move text: str) {
+    let .Environment(at) = s.part else { return }
+    let e = s.projects[s.site_of].site.environments[at].clone()
+    match field {
+        .Name => e.name = move text
+        .Host => e.host = move text
+        .Port => e.port = move text
+        .User => e.user = move text
+        .Root => e.root = move text
+        .Url => e.url = move text
+        .Branch => e.branch = move text
+    }
+    // It may be a different server now, so it counts as live again until someone says otherwise.
+    if field == .Host || field == .Port || field == .User || field == .Root { e.live = true }
+    s.projects[s.site_of].site.environments[at] = move e
+}
+
+priv fn State.flip(mut s: State, what: EnvSwitch) {
+    let .Environment(at) = s.part else { return }
+    let e = s.projects[s.site_of].site.environments[at].clone()
+    match what {
+        .Live => e.live = !e.live
+        .Database => e.database = !e.database
+        .Uploads => e.uploads = !e.uploads
+        .Pull => e.pull = !e.pull
+        .Build => e.build = !e.build
+        .ClearCache => e.clear_cache = !e.clear_cache
+    }
+    s.projects[s.site_of].site.environments[at] = move e
+}

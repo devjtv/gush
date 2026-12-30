@@ -1,0 +1,112 @@
+/// The files in a project's folder, so one can be named in a message.
+namespace gush.engine
+
+/// With `ask` it's an agent's commands that are wanted.
+struct FilesJob { folder: str, conn: u64, env: Vec<str>, data: str, ask: Option<(gush.core.Agent, str, gush.harness.Question)> = .None }
+
+enum FilesDone {
+    Files { conn: u64, list: gush.core.FileList }
+    Skills { list: gush.core.SkillList }
+}
+
+/// Without git a folder is walked through, for no longer than this and no deeper.
+const WALK_NS: u64 = 3_000_000_000
+const DEEPEST: u64 = 16
+/// What tools make and nobody writes in. With git, the project says so itself.
+const MADE: [str; 7] = ["node_modules", "target", "dist", "build", "vendor", "__pycache__", "venv"]
+
+fn files_task(jobs: std.sync.Channel<FilesJob>, done: std.sync.Channel<FilesDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let _ = done.send(match j.ask {
+        .Some((agent, account, q)) => {
+            let env = account_env(j.data, j.env, agent, account) catch { Trouble { .. } => j.env.clone() }
+            FilesDone.Skills { list: gush.core.SkillList { agent, folder: j.folder.clone(), all: gush.harness.read_skills(agent, hear_answer(q, j.folder, j.data, env) ?? "") } }
+        },
+        .None => FilesDone.Files { conn: j.conn, list: files_in(j) },
+    })
+    waker.wake()
+}
+
+priv fn files_in(j: FilesJob) -> gush.core.FileList needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let r = RepoJob { thread: 0, folder: j.folder.clone(), ask: .Look, env: j.env.clone(), data: j.data.clone(), number: 0 }
+    let said = git(r, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"], LOOK_NS)
+    let files: Vec<str> = []
+    let more = false
+    if said.ok {
+        for f in said.out.split("\0") {
+            if f.is_empty() { continue }
+            if files.len() >= gush.core.MOST_LISTED { more = true; break }
+            files.push(f.clone())
+        }
+    } else { more = !walk(j.folder, "", 0, std.sys.Clock.now() + WALK_NS, mut files) }
+    gush.core.FileList { folder: j.folder.clone(), files, more }
+}
+
+/// False when it stopped before the end.
+priv fn walk(root: str, at: str, deep: u64, until: u64, mut files: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let whole = true
+    for e in std.sys.Fs.list(if at.is_empty() { root.clone() } else { gush.link.join(root, at) }) ?? [] {
+        if files.len() >= gush.core.MOST_LISTED || std.sys.Clock.now() > until { return false }
+        if e.name.starts_with(".") { continue }
+        let path = if at.is_empty() { e.name.clone() } else { "$at/${e.name}" }
+        match e.kind {
+            .Dir => if MADE.any({ m => m == e.name }) { continue } else if deep >= DEEPEST || !walk(root, path, deep + 1, until, mut files) { whole = false }
+            .File => files.push(path)
+            // A link can lead back to where it is.
+            _ => {}
+        }
+    }
+    whole
+}
+
+fn Hub.want_files(mut h: Hub, conn: u64, folder: str) {
+    if folder.is_empty() || h.finds.any({ f => f.conn == conn && f.folder == folder && f.ask is .None }) { return }
+    h.finds.push(FilesJob { folder: folder.clone(), conn, env: h.env.clone(), data: h.data.clone() })
+}
+
+fn Hub.next_find(mut h: Hub) -> Option<FilesJob> {
+    if h.stopping || h.finding >= DIGS || h.finds.is_empty() { return .None }
+    h.finding += 1
+    .Some(h.finds.remove(0) ?? return .None)
+}
+
+fn Hub.find_done(mut h: Hub, move d: FilesDone) needs { std.sys.Fs } {
+    h.finding -= 1
+    match move d {
+        .Files { conn, list } => if conn < h.conns.len_linear() && h.conns[conn].is_open() { h.say(conn, .Files { list }) },
+        // Nothing means it couldn't be asked, and then what's known still counts.
+        .Skills { list } => if !list.all.is_empty() { h.keep_skills(list) },
+    }
+}
+
+// Commands and skills
+
+/// The folders whose lists are kept.
+const KEPT_SKILLS: u64 = 60
+
+priv fn skills_path(data: str) -> str { gush.link.join(data, "skills.json") }
+
+fn read_kept_skills(data: str) -> Vec<gush.core.SkillList> needs { std.sys.Fs } { (try std.json.decode<Vec<gush.core.SkillList>>(std.sys.Fs.read_text(skills_path(data)) ?? "[]")).ok() ?? [] }
+
+fn Hub.want_skills<T: Speaks>(mut h: Hub, conn: u64, agent: gush.core.Agent, folder: str) {
+    if folder.is_empty() { return }
+    // An agent that has to say it itself most likely has the same ones here as in another project.
+    let known: Option<gush.core.SkillList> = .None
+    for k in h.skills { if k.agent == agent && (gush.core.same_folder(k.folder, folder) || known is .None) { known = .Some(gush.core.SkillList { agent, folder: folder.clone(), all: k.all.clone() }) } }
+    if known is .Some(list) { h.say(conn, .Skills { list }) }
+    let .Some(q) = Speaks.skills<T>(agent, folder) else { return }
+    if h.finds.any({ f => f.folder == folder && f.ask is .Some((a, _, _)) && a == agent }) { return }
+    h.finds.push(FilesJob { folder: folder.clone(), conn, env: h.env.clone(), data: h.data.clone(), ask: .Some((agent, h.account_of(agent), q.clone())) })
+}
+
+/// Everyone who's connected hears it.
+fn Hub.keep_skills(mut h: Hub, list: gush.core.SkillList) needs { std.sys.Fs } {
+    let same = h.skills.any({ k => k == list })
+    if !same {
+        h.skills = [k.clone() for k in h.skills if !(k.agent == list.agent && gush.core.same_folder(k.folder, list.folder))]
+        h.skills.insert(0, list.clone()) ?? ()
+        h.skills.truncate(KEPT_SKILLS)
+        std.sys.Fs.write_atomic(skills_path(h.data), std.bytes.of_str(std.json.encode(h.skills))) ?? ()
+    }
+    for c in 0..h.conns.len_linear() { if h.conns[c].is_open() { h.say(c, .Skills { list: list.clone() }) } }
+}

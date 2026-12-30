@@ -1,0 +1,112 @@
+/// Keeps the list of projects and threads, and tells every window what changes in it.
+namespace gush.engine
+
+struct Lists {
+    list: gush.core.List
+    /// Folders and thread ids that changed since windows were last told.
+    changed: Vec<str>
+    /// The connections that want to know, and the last change each asked for.
+    watching: Vec<(u64, u64)>
+    /// When to save it, or 0. A few changes often come together.
+    save_ns: u64
+}
+
+const SAVE_AFTER_NS: u64 = 500_000_000
+
+priv fn list_path(data: str) -> str { gush.link.join(data, "list.json") }
+
+fn read_list(data: str) -> Lists needs { std.sys.Fs } {
+    let path = list_path(data)
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let list: gush.core.List = gush.link.read_line<gush.core.List>(text) ?? {
+        // Windows still have what they had, and give it back. This is for whoever wants to look.
+        if !text.is_empty() { let _ = std.sys.Fs.copy_file(path, "$path.damaged") ?? 0 }
+        gush.core.List {}
+    }
+    Lists { list: move list, changed: [], watching: [], save_ns: 0 }
+}
+
+fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+fn Hub.ask_list(mut h: Hub, conn: u64, ask: gush.core.ListAsk, change: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if ask is .Watch {
+        h.lists.watching = [(w.0, w.1) for w in h.lists.watching if w.0 != conn]
+        h.lists.watching.push((conn, 0))
+        let l = h.lists.list
+        let news = gush.core.ListNews { whole: true, projects: l.projects.clone(), threads: l.threads.clone(), gone: l.gone.clone() }
+        h.say(conn, .List { news })
+        return
+    }
+    h.lists.watching = [if w.0 == conn { (w.0, change) } else { (w.0, w.1) } for w in h.lists.watching]
+    let fresh = ask is .Thread { thread } && h.lists.list.thread_at(thread.id) is .None
+    let had = if ask is .Project { project } && h.lists.list.project_at(project.folder) is .Some(at) { h.lists.list.projects[at].picture.clone() } else { "" }
+    if !h.lists.list.change(ask) { return }
+    if ask is .Project { project } && project.picture != had { h.picture_changed(project.folder) }
+    // A window brings threads from before the engine kept a list.
+    if fresh && ask is .Thread { thread } && h.lists.list.thread_at(thread.id) is .Some(at) {
+        h.lists.list.threads[at].last = if h.places.lookup(thread.id) is .Some(known) { h.threads[known].history.last } else if is_plain_id(thread.id) { count_entries(thread_folder(h.data, thread.id)) ?? 0 } else { 0 }
+    }
+    h.list_changed(match ask { .Project { project } => project.folder.clone(), .DropProject { folder } => folder.clone(), .Thread { thread } => thread.id.clone(), .Watch => "" })
+}
+
+fn Hub.list_changed(mut h: Hub, what: str) needs { std.sys.Clock } {
+    if !h.lists.changed.contains(what) { h.lists.changed.push(what.clone()) }
+    if h.lists.save_ns == 0 { h.lists.save_ns = std.sys.Clock.now() + SAVE_AFTER_NS }
+}
+
+/// A thread was opened, by a window or from the command line.
+fn Hub.list_opened(mut h: Hub, setup: gush.core.Setup) needs { std.sys.Clock } {
+    let projects = h.lists.list.projects.len()
+    h.lists.list.opened(setup, wall_ms())
+    if h.lists.list.projects.len() > projects { h.list_changed(setup.folder) }
+    h.list_changed(setup.thread)
+}
+
+/// Something was written down in a thread.
+fn Hub.list_heard(mut h: Hub, at: u64, what: gush.core.Happening, ms: u64) needs { std.sys.Clock } {
+    let id = h.threads[at].setup.thread.clone()
+    let .Some(i) = h.lists.list.thread_at(id) else { return }
+    h.lists.list.threads[i].last = h.threads[at].history.last
+    h.lists.list.threads[i].at_ms = ms
+    if !gush.core.is_news(what) { return }
+    let turn = h.threads[at].turn
+    h.lists.list.threads[i].doing = if !turn.asks.is_empty() { .NeedsYou } else if turn.working { .Working } else if turn.failed { .Failed } else { .Nothing }
+    h.lists.list.threads[i].paused_ms = turn.paused_ms
+    if what is .Sent { text, .. } | .Waits { text, .. } {
+        h.lists.list.threads[i].closed = false
+        if h.lists.list.threads[i].title.is_empty() { h.lists.list.threads[i].title = gush.core.title_from(gush.core.without_files(text).0) }
+    }
+    h.list_changed(id)
+}
+
+/// After a start: what was going on when the last engine stopped isn't any more.
+fn Hub.list_begin(mut h: Hub) needs { std.sys.Fs, std.sys.Clock } {
+    for t in h.lists.list.threads.clone() {
+        if t.doing is .Nothing | .Failed { continue }
+        // Reading its history says that it was cut short.
+        let _ = h.find(t.id)
+        if h.lists.list.thread_at(t.id) is .Some(i) && !(h.lists.list.threads[i].doing is .Failed) { h.lists.list.threads[i].doing = .Nothing; h.list_changed(t.id) }
+    }
+}
+
+fn Hub.list_due(h: Hub) -> Option<u64> { if h.lists.save_ns > 0 { .Some(h.lists.save_ns) } else { .None } }
+
+/// Tells every window what changed, and saves it once it's quiet or `now` for good.
+fn Hub.tell_list(mut h: Hub, leaving: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if !h.lists.changed.is_empty() {
+        let changed = std.mem.take(mut h.lists.changed)
+        let l = h.lists.list
+        let news = gush.core.ListNews {
+            projects: [p.clone() for p in l.projects if changed.any({ c => c == p.folder })], threads: [t.clone() for t in l.threads if changed.contains(t.id)]
+            gone: [g.clone() for g in l.gone if changed.contains(g)]
+        }
+        h.lists.watching = [(w.0, w.1) for w in h.lists.watching if h.conns[w.0].is_open()]
+        for (conn, heard) in h.lists.watching.clone() {
+            news.heard = heard
+            h.say(conn, .List { news: news.clone() })
+        }
+    }
+    if h.lists.save_ns == 0 || (!leaving && std.sys.Clock.now() < h.lists.save_ns) { return }
+    h.lists.save_ns = 0
+    std.sys.Fs.write_atomic(list_path(h.data), std.bytes.of_str(gush.link.write_line(h.lists.list))) ?? ()
+}

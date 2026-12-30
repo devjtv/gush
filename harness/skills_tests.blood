@@ -1,0 +1,24 @@
+namespace gush.harness
+
+test "commands and skills from each agent" {
+    let claude = read_skills(.Claude, "{\"type\":\"control_response\",\"response\":{\"response\":{\"commands\":[{\"name\":\"tide\",\"description\":\"Says the tide (user)\",\"descriptionEnding\":\" (user)\"},{\"name\":\"clear\",\"description\":\"\"},{\"name\":\"odd one\",\"description\":\"\"}]}}}")
+    assert claude == [gush.core.Skill { name: "tide", about: "Says the tide", put: "/tide" }]
+    let codex = read_skills(.Codex, "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"data\":[{\"cwd\":\"/f\",\"skills\":[{\"name\":\"tide\",\"description\":\"a\\nb\",\"enabled\":true},{\"name\":\"off\",\"description\":\"\",\"enabled\":false}]}]}}")
+    assert codex == [gush.core.Skill { name: "tide", about: "a b", put: "$$tide" }]
+    let pi = read_skills(.Pi, "{\"id\":\"1\",\"type\":\"response\",\"command\":\"get_commands\",\"success\":true,\"data\":{\"commands\":[{\"name\":\"skill:tide\",\"description\":\"x\"}]}}")
+    assert pi.len() == 1 && pi[0].put == "/skill:tide"
+}
+
+test "agents that speak ACP say it when a conversation starts" {
+    let t = Talk.new(gush.core.Setup { thread: "t", agent: .OpenCode, folder: "/x", session: "s" })
+    t.session = "s"
+    let h = Talk.take(mut t, "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"init\",\"description\":\"Writes AGENTS.md\"},{\"name\":\"model\"}]}}}")
+    assert h.happenings.is_empty() && h.skills is .Some(all) && all.len() == 1 && all[0].put == "/init"
+}
+
+test "what a message starts with" {
+    assert gush.core.command_of("/review the last commit") == "/review" && gush.core.command_of("$$tide") == "$$tide"
+    assert gush.core.command_of("/etc/hosts is wrong") == "" && gush.core.command_of("$$5 a day") == "" && gush.core.command_of("/") == "" && gush.core.command_of("a /b") == ""
+    let k = gush.core.Skill { name: "code-review", put: "/code-review" }
+    assert (k.fit("code") ?? 0) > (k.fit("review") ?? 0) && (k.fit("review") ?? 0) > (k.fit("evi") ?? 0) && k.fit("zz") is .None
+}

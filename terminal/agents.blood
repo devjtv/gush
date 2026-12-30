@@ -1,0 +1,108 @@
+/// Which agents there are, and what each can be told to use.
+namespace gush.terminal
+
+@derive(std.Json)
+struct AgentOut {
+    agent: str
+    name: str
+    /// ready, not installed, signed out, no active plan, or can't be used
+    state: str
+    why: str = ""
+    /// What a new thread gets when nobody says otherwise.
+    default_model: str = ""
+    default_effort: str = ""
+    default_permission: str = ""
+    limits: Vec<LimitOut> = []
+    models: Vec<ModelOut> = []
+}
+
+@derive(std.Json)
+struct LimitOut { limit: str, used_percent: u64, resets_ms: u64 }
+
+@derive(std.Json)
+struct ModelOut { model: str, name: str, from: str = "", efforts: Vec<str> = [], is_default: bool = false, favourite: bool = false, free: bool = false, older: bool = false }
+
+priv fn Line.about(l: Line, a: gush.core.Agent, m: gush.core.ModelList) -> AgentOut needs { std.sys.Clock } {
+    let choice = l.settings.choice(a)
+    let (word, effort) = choice.start_model(m)
+    let out = AgentOut { agent: agent_word(a), name: a.title(), state: "ready", why: "", default_permission: permission_word(gush.core.permission_id(l.settings.may(a))) }
+    if m.find(word) is .Some(i) { out.default_model = m.models[i].id.clone(); out.default_effort = m.models[i].effort_for(std.text.ascii_lower_str(effort)) }
+    if m.models.is_empty() {
+        out.state = if m.missing() { "not installed" } else { "can't be used" }
+        out.why = if out.state == "not installed" { "" } else { short(m.problem, 200) }
+    }
+    let used = l.settings.account_in_use(a)
+    for k in l.accounts {
+        if k.agent != a || k.account != used { continue }
+        if k.signed_out { out.state = "signed out" } else if k.no_plan() { out.state = "no active plan" }
+        let now = wall_ms()
+        out.limits = [LimitOut { limit: x.span.said(), used_percent: (x.at(now) + 0.5).to_u64(), resets_ms: x.resets_ms } for x in k.limits]
+    }
+    out.models = [ModelOut { model: x.id.clone(), name: x.name.clone(), from: x.maker.clone(), efforts: x.efforts.clone(), is_default: x.id == out.default_model, favourite: choice.stars.contains(x.id), free: x.free, older: x.older } for x in m.models]
+    out
+}
+
+fn agents(x: Agents) -> u8 needs { Everything } fails { Wrong } {
+    let only: Option<gush.core.Agent> = if x.agent is .Some(a) { .Some(agent_called(a)?) } else { .None }
+    let l = reach()?
+    defer l.close()
+    let want: Vec<gush.core.Agent> = if only is .Some(a) { [a] } else { [a for a in AGENTS] }
+    l.client.ask(.Models { agent: .None })
+    let plans = [gush.core.AccountRef { agent: a, account: l.settings.account_in_use(a), used: true } for a in want if gush.core.has_accounts(a)]
+    if !plans.is_empty() { l.client.ask(.Account { ask: .Watch { accounts: plans.clone() } }) }
+    // Models are needed. How full a plan is is only good to know, so that gets a few seconds.
+    let start = std.sys.Clock.now()
+    loop {
+        let models = want.all({ a => l.models.any({ m => m.agent == a }) })
+        let full = plans.all({ p => l.accounts.any({ k => k.agent == p.agent }) || l.models.any({ m => m.agent == p.agent && m.models.is_empty() }) })
+        let waited = std.sys.Clock.now() - start
+        if (models && (full || waited > 8 * SECOND)) || waited > 45 * SECOND { break }
+        l.look(SECOND / 10)
+    }
+    let all: Vec<AgentOut> = []
+    for a in want {
+        let list = gush.core.ModelList { agent: a, problem: "It didn't answer in time." }
+        for m in l.models { if m.agent == a { list = m.clone() } }
+        all.push(l.about(a, list))
+    }
+    if x.json { say(std.json.encode(all)); return DONE }
+    if only is .Some(_) || x.search is .Some(_) { return show_models(all, x)? }
+    say_part(table([[a.agent.clone(), a.name.clone(), a.state.clone(), limits_said(a.limits), default_said(a)] for a in all]))
+    for a in all { if !a.why.is_empty() { say("${a.agent}: ${a.why}") } }
+    hint("Models and efforts of one: gush agents claude. Start it: gush new --agent claude \"what to do\"")
+    DONE
+}
+
+fn limits_said(limits: Vec<LimitOut>) -> str { std.text.join(["${if x.limit == "5-hour" { "5h" } else { "week" }} ${x.used_percent}% used" for x in limits], ", ") }
+
+priv fn default_said(a: AgentOut) -> str { if a.default_model.is_empty() { "" } else { "default: ${a.default_model}${if a.default_effort.is_empty() { "" } else { ", ${a.default_effort}" }}" } }
+
+priv fn show_models(all: Vec<AgentOut>, x: Agents) -> u8 needs { std.sys.Stdio } fails { Wrong } {
+    let words = [w.clone() for w in std.text.ascii_lower_str(x.search ?? "").split(" ") if !w.is_empty()]
+    let shown: u64 = 0
+    for a in all {
+        let fits = [m.clone() for m in a.models if (x.all || !m.older || m.is_default) && words.all({ w => std.text.ascii_lower_str("${m.model} ${m.name} ${m.from}${if m.free { " free" } else { "" }}").contains(w) })]
+        if x.agent is .None && fits.is_empty() { continue }
+        shown += fits.len()
+        if x.agent is .Some(_) || all.len() > 1 { say("${a.agent}: ${a.name}, ${a.state}${if a.why.is_empty() { "" } else { ". ${a.why}" }}${if a.state == "not installed" { ". Which ones work here: gush agents" } else { "" }}${if a.limits.is_empty() { "" } else { ", ${limits_said(a.limits)}" }}") }
+        if fits.is_empty() { continue }
+        let rows: Vec<Vec<str>> = [["MODEL", "EFFORTS", "GOOD TO KNOW"]]
+        let most = std.num.min(fits.len(), if x.all || x.search is .Some(_) { fits.len() } else { 40 })
+        for i in 0..most {
+            let m = fits[i]
+            let notes: Vec<str> = []
+            if m.is_default { notes.push("used when you don't choose${if a.default_effort.is_empty() { "" } else { ", at ${a.default_effort}" }}") }
+            if m.favourite { notes.push("favourite") }
+            if m.free { notes.push("free") }
+            if m.older { notes.push("older") }
+            rows.push([m.model.clone(), if m.efforts.is_empty() { "none" } else { std.text.join(m.efforts, " ") }, std.text.join(notes, ", ")])
+        }
+        say_part(table(rows))
+        if most < fits.len() { say("${fits.len() - most} more. Narrow it down: gush agents ${a.agent} --search \"words\", or: --all") }
+    }
+    if shown == 0 && x.search is .None { return FAILED }
+    if shown == 0 { fail Wrong { why: "No models fit \"${short(x.search ?? "", 60)}\". Leave --search out to see them all." } }
+    if x.agent is .Some(_) { say("Permissions, all of them for every agent (default: ${all[0].default_permission}):\n$PERMISSIONS") }
+    hint("Leave --model and --effort out unless someone asked for another one.")
+    DONE
+}

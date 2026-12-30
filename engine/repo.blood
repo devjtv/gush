@@ -1,0 +1,197 @@
+/// Git, for the changes view. Every request runs on a task of its own, so a slow push holds up nobody.
+namespace gush.engine
+
+/// Something to do for a thread's folder.
+@derive(Eq)
+struct RepoJob { thread: u64, folder: str, ask: gush.core.RepoAsk, env: Vec<str>, data: str, number: u64 }
+
+struct RepoDone { thread: u64, says: gush.core.RepoSays }
+
+struct GitSaid { ok: bool, out: str, err: str }
+
+const LOOK_NS: u64 = 20_000_000_000
+/// Committing runs the project's own checks, which can take a while.
+const COMMIT_NS: u64 = 300_000_000_000
+const PUSH_NS: u64 = 120_000_000_000
+const MOST_BYTES: u64 = 8_388_608
+/// New files are read to count their lines, up to this big and this many.
+const COUNT_BYTES: u64 = 1_048_576
+const COUNT_FILES: u64 = 200
+/// The tree with nothing in it, which git knows by this name everywhere.
+const NOTHING_YET: str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+fn repo_task(jobs: std.sync.Channel<RepoJob>, done: std.sync.Channel<RepoDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let says = match j.ask {
+        .Look => gush.core.RepoSays.Looked { look: look(j) },
+        .Lines { path, fresh } => lines_of(j, path, fresh),
+        .Commit { says, paths, fresh } => gush.core.RepoSays.Committed { problem: commit(j, says, paths, fresh) },
+        .Push => gush.core.RepoSays.Pushed { problem: push(j) },
+    }
+    let _ = done.send(RepoDone { thread: j.thread, says })
+    waker.wake()
+}
+
+priv fn git(j: RepoJob, args: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process, std.sys.Fs } {
+    let no = GitSaid { ok: false, out: "", err: "Git isn't installed, or Gush can't find it." }
+    // Names are taken as they are: a file called "*.txt" is only that file.
+    let all: Vec<str> = ["--literal-pathspecs", "-c", "core.quotepath=off", "-c", "color.ui=false"]
+    for a in args { all.push(a.clone()) }
+    let .Ok(found) = (try find_program(gush.harness.Launch { program: "git", args: all }, j.env)) else { return no }
+    let cmd = std.sys.command(found.program)
+    cmd.args = found.args.clone()
+    cmd.cwd = j.folder.clone()
+    cmd.timeout_ns = limit_ns
+    let env = j.env.filter { e => !sets(e, "GIT_TERMINAL_PROMPT") && !sets(e, "GIT_OPTIONAL_LOCKS") && !sets(e, "GIT_DIR") && !sets(e, "GIT_WORK_TREE") && !sets(e, "GIT_INDEX_FILE") }
+    // Nobody can type an answer here. And looking must never get in the way of an agent that's using git.
+    env.push("GIT_TERMINAL_PROMPT=0")
+    env.push("GIT_OPTIONAL_LOCKS=0")
+    cmd.env = .Some(env)
+    match try std.sys.run_bytes(cmd, MOST_BYTES) {
+        .Ok(o) => GitSaid { ok: o.status is .Code { code } && code == 0, out: std.text.from_utf8_lossy(o.stdout.view_of()), err: std.text.from_utf8_lossy(o.stderr.view_of()) },
+        .Err(e) => GitSaid { ok: false, out: "", err: if e.kind is .TimedOut { "Git took too long, so Gush stopped waiting." } else { "Git couldn't be started." } },
+    }
+}
+
+priv fn look(j: RepoJob) -> gush.core.RepoLook needs { std.sys.Process, std.sys.Fs } {
+    let top = git(j, ["rev-parse", "--show-toplevel"], LOOK_NS)
+    if !top.ok {
+        let plain = top.err.contains("not a git repository")
+        return gush.core.RepoLook { git: false, why: if plain { "" } else { complaint_of(top) } }
+    }
+    let root = top.out.trim().clone()
+    let status = git(j, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--no-renames", "--", "."], LOOK_NS)
+    if !status.ok { return gush.core.RepoLook { git: false, why: complaint_of(status) } }
+    let now = gush.core.read_standing(status.out)
+    let base = if now.empty { NOTHING_YET } else { "HEAD" }
+    let diff = git(j, ["diff", base, "--raw", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--", "."], LOOK_NS)
+    let files = gush.core.read_changed(diff.out)
+    let counted: u64 = 0
+    for path in now.fresh {
+        let c = gush.core.Changed { path: path.clone(), kind: .New, fresh: true }
+        if files.len() < gush.core.MOST_FILES && counted < COUNT_FILES {
+            counted += 1
+            match read_new(gush.link.join(root, path)) {
+                .Ok(text) => for i in 0..text.len() { if text.byte(i) == '\n' || i + 1 == text.len() { c.added += 1 } },
+                .Err(why) => c.note = why.clone(),
+            }
+        }
+        files.push(c)
+    }
+    files.sort_by_key({ f => f.path.clone() })
+    let more = if files.len() > gush.core.MOST_FILES { files.len() - gush.core.MOST_FILES } else { 0 }
+    files.truncate(gush.core.MOST_FILES)
+    let out = gush.core.RepoLook { git: true, branch: now.branch.clone(), files, more }
+    if now.empty { return out }
+    out.can_push = !git(j, ["remote"], LOOK_NS).out.trim().is_empty() && now.branch != "No branch"
+    let waiting = if out.can_push { git(j, ["rev-list", "HEAD", "--not", "--remotes", "-n", "500"], LOOK_NS).out } else { "" }
+    for line in waiting.lines() { if !line.trim().is_empty() { out.unpushed += 1 } }
+    out.commits = gush.core.read_commits(git(j, ["log", "-n", "8", "-z", "--format=%H%x1f%ct%x1f%s"], LOOK_NS).out, waiting)
+    out
+}
+
+/// The text of a file git doesn't know, or why it can't be shown.
+priv fn read_new(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, COUNT_BYTES) catch { std.sys.IoError { .. } => return .Err("Too big to show") }
+    let all = bytes.view_of()
+    for i in 0..std.num.min(all.len, 8000) { if all[i] == 0 { return .Err("Not a text file") } }
+    .Ok(std.text.from_utf8_lossy(all))
+}
+
+priv fn no_lines(path: str, note: str) -> gush.core.RepoSays { .Lines { path: path.clone(), lines: [], note: note.clone() } }
+
+priv fn lines_of(j: RepoJob, path: str, fresh: bool) -> gush.core.RepoSays needs { std.sys.Process, std.sys.Fs } {
+    let top = git(j, ["rev-parse", "--show-toplevel"], LOOK_NS)
+    if !top.ok { return no_lines(path, complaint_of(top)) }
+    let root = top.out.trim().clone()
+    if fresh {
+        return match read_new(gush.link.join(root, path)) {
+            .Ok(text) => .Lines { path: path.clone(), lines: gush.core.new_lines(text), note: "" },
+            .Err(why) => no_lines(path, why),
+        }
+    }
+    let here = RepoJob { folder: root, ..j.clone() }
+    let empty = !git(here, ["rev-parse", "--verify", "-q", "HEAD"], LOOK_NS).ok
+    let diff = git(here, ["diff", if empty { NOTHING_YET } else { "HEAD" }, "--no-ext-diff", "--no-textconv", "--no-renames", "-U3", "--", path.clone()], LOOK_NS)
+    if !diff.ok { return no_lines(path, complaint_of(diff)) }
+    let lines = gush.core.read_patch(diff.out)
+    if lines.is_empty() { return no_lines(path, if diff.out.contains("Binary files ") { "Not a text file" } else { "Only its settings changed, not its text" }) }
+    .Lines { path: path.clone(), lines, note: "" }
+}
+
+/// Commits exactly these files. Whatever else someone had made ready stays as it was.
+priv fn commit(j: RepoJob, says: str, paths: Vec<str>, fresh: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if paths.is_empty() { return "There's nothing to commit." }
+    let top = git(j, ["rev-parse", "--show-toplevel"], LOOK_NS)
+    if !top.ok { return complaint_of(top) }
+    let here = RepoJob { folder: top.out.trim().clone(), ..j.clone() }
+    // The names go through a file: there can be more of them than fit on a command line.
+    let list = gush.link.join(gush.link.private_folder(j.data), "paths-${j.number}")
+    defer { std.sys.Fs.remove(list) ?? () }
+    if !fresh.is_empty() {
+        if !write_paths(list, fresh) { return "Gush couldn't write in ${j.data}." }
+        let added = patient(here, ["add", "--pathspec-from-file=$list", "--pathspec-file-nul"], COMMIT_NS)
+        if !added.ok { return complaint_of(added) }
+    }
+    if !write_paths(list, paths) { return "Gush couldn't write in ${j.data}." }
+    let done = patient(here, ["commit", "-q", "--only", "-m", says.clone(), "--pathspec-from-file=$list", "--pathspec-file-nul"], COMMIT_NS)
+    if done.ok { return "" }
+    // The new files go back to being unknown to git, as they were.
+    if !fresh.is_empty() && write_paths(list, fresh) { let _ = patient(here, ["rm", "-q", "--cached", "--ignore-unmatch", "--pathspec-from-file=$list", "--pathspec-file-nul"], LOOK_NS) }
+    complaint_of(done)
+}
+
+priv fn write_paths(file: str, paths: Vec<str>) -> bool needs { std.sys.Fs } {
+    let all = ""
+    for p in paths { all.push(p); all.push("\u{0}") }
+    (try std.sys.Fs.write_atomic(file, std.bytes.of_str(all))).is_ok()
+}
+
+/// An agent may be using git at the same moment, so this tries a few times.
+priv fn patient(j: RepoJob, args: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let said = git(j, args, limit_ns)
+    for _ in 0..4 {
+        if said.ok || !said.err.contains("index.lock") { break }
+        std.sys.Clock.sleep(std.time.millis(400))
+        said = git(j, args, limit_ns)
+    }
+    said
+}
+
+/// Sends the branch to where it belongs, and never by force. One that belongs nowhere yet gets the same
+/// name on the server.
+priv fn push(j: RepoJob) -> str needs { std.sys.Process, std.sys.Fs } {
+    let branch = git(j, ["symbolic-ref", "--short", "-q", "HEAD"], LOOK_NS).out.trim().clone()
+    if branch.is_empty() { return "There's no branch to push." }
+    let remote = git(j, ["config", "--get", "branch.$branch.remote"], LOOK_NS).out.trim().clone()
+    let there = git(j, ["config", "--get", "branch.$branch.merge"], LOOK_NS).out.trim().clone()
+    if !remote.is_empty() && !there.is_empty() {
+        let sent = git(j, ["push", "-q", remote, "HEAD:$there"], PUSH_NS)
+        return if sent.ok { "" } else { push_trouble(sent) }
+    }
+    let all = [r.trim().clone() for r in git(j, ["remote"], LOOK_NS).out.lines() if !r.trim().is_empty()]
+    if all.is_empty() { return "This project has no server to push to." }
+    let to = if all.contains("origin") { "origin" } else { all[0].clone() }
+    let sent = git(j, ["push", "-q", "-u", to, "HEAD:refs/heads/$branch"], PUSH_NS)
+    if sent.ok { "" } else { push_trouble(sent) }
+}
+
+priv fn push_trouble(said: GitSaid) -> str {
+    let e = said.err.lower()
+    if e.contains("non-fast-forward") || e.contains("fetch first") { return "The server has commits you don't have yet. Pull them in first, then push." }
+    if e.contains("could not read username") || e.contains("authentication failed") || e.contains("permission denied") { return "The server didn't let you in. Sign in to it once with git in a terminal, then push again." }
+    complaint_of(said)
+}
+
+/// What went wrong, in git's words but without its noise.
+priv fn complaint_of(said: GitSaid) -> str {
+    if said.err.contains("empty ident name") || said.err.contains("Please tell me who you are") { return "Git doesn't know your name yet. Set it once in a terminal with git config --global user.name and user.email." }
+    let kept: Vec<str> = []
+    for line in "${said.err}\n${said.out}".lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("warning:") || t.starts_with("hint:") { continue }
+        kept.push(if t.starts_with("fatal: ") { t[7..].clone() } else if t.starts_with("error: ") { t[7..].clone() } else { t.clone() })
+        if kept.len() == 4 { break }
+    }
+    if kept.is_empty() { "Git stopped without saying why." } else { std.text.join(kept, " ") }
+}

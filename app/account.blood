@@ -1,0 +1,644 @@
+/// Which account an agent uses and how full its plan is, at the bottom of the left side, and the menu to change it.
+namespace gush
+
+/// Someone is signing in. Without a `page` the agent hasn't given one yet, and with a `why` it went wrong.
+@derive(Eq)
+pub struct SigningIn { pub agent: gush.core.Agent, pub account: str, pub page: str = "", pub why: str = "", pub thread: Option<u64> = .None }
+
+@derive(Copy, Eq)
+pub enum AccountDo { More, Rename, TakeOut, Keep }
+
+const ACCOUNT_AGENTS: [gush.core.Agent; 2] = [.Claude, .Codex]
+
+pub fn State.account_look(s: State, agent: gush.core.Agent, account: str) -> Option<gush.core.AccountLook> {
+    for a in s.accounts { if a.agent == agent && a.account == account { return .Some(a.clone()) } }
+    .None
+}
+
+/// The agent whose account shows: the one you're talking to.
+pub fn State.usage_agent(s: State) -> gush.core.Agent { if s.page == .New || s.threads.is_empty() || s.panes.is_empty() { s.fresh.agent } else { s.threads[s.shown()].agent } }
+
+/// What the bottom of the left side shows. None when there's nothing to say, such as for an agent without plans.
+pub fn State.usage(s: State) -> Option<gush.core.AccountLook> {
+    let agent = s.usage_agent()
+    // Another computer's plans aren't these.
+    if !s.settings.usage || !gush.core.has_accounts(agent) || (s.live && s.now_on() > 0) { return .None }
+    let account = s.settings.account_in_use(agent)
+    let look = s.account_look(agent, account) ?? return .None
+    // An added account shows even without limits, so it can always be changed back. So does one that can't be used.
+    if look.limits.is_empty() && account.is_empty() && !look.signed_out && !look.no_plan() { .None } else { .Some(look) }
+}
+
+/// What an account is called: by its own name, its address, or else what it is.
+pub fn State.account_name(s: State, agent: gush.core.Agent, account: str) -> str {
+    let own = s.settings.account_named(agent, account)
+    if !own.is_empty() { return own }
+    match s.account_look(agent, account) {
+        .Some(l) => if !l.who.is_empty() { l.who.clone() } else if account.is_empty() { "As set up here" } else { "Not signed in" }
+        .None => "Asking ${agent.title()}"
+    }
+}
+
+/// Tells the engine which accounts there are and which are used, whenever that changed.
+fn State.look_after_accounts(mut s: State) {
+    if s.engine_old { return }
+    let want: Vec<gush.core.AccountRef> = []
+    for a in ACCOUNT_AGENTS { for id in s.settings.accounts_of(a) { want.push(gush.core.AccountRef { agent: a, account: id.clone(), used: s.settings.account_in_use(a) == id }) } }
+    if s.watched_accounts is .Some(had) && had == want { return }
+    s.asks.push(.Account { ask: .Watch { accounts: want.clone() } })
+    s.watched_accounts = .Some(want)
+}
+
+pub fn State.take_account(mut s: State, look: gush.core.AccountLook) {
+    let was = s.account_look(look.agent, look.account)
+    let had_room = !(was is .Some(w) && w.used_up(s.now_ms) is .Some(_))
+    s.accounts.retain({ a => !(a.agent == look.agent && a.account == look.account) })
+    s.accounts.push(look.clone())
+    // This one just ran out, so it helps to know how the others are doing.
+    if had_room && look.used_up(s.now_ms) is .Some(_) && s.settings.accounts_of(look.agent).len() > 1 { s.asks.push(.Account { ask: .Look { agent: look.agent } }) }
+}
+
+pub fn State.account_said(mut s: State, agent: gush.core.Agent, account: str, says: gush.core.AccountSays) {
+    match says {
+        .Removed => {
+            s.settings.drop_account(agent, account)
+            s.accounts.retain({ a => !(a.agent == agent && a.account == account) })
+            s.taking_out = .None
+        }
+        .Stays { why } => { s.taking_out = .None; s.account_trouble = why.clone() }
+        .Waiting { page } => if s.signing is .Some(x) && x.account == account && x.page != page {
+            s.signing = .Some(SigningIn { agent, account: account.clone(), page: page.clone(), thread: x.thread })
+            s.open_link = page.clone()
+        }
+        // Whoever adds an account wants to use it.
+        .SignedIn => {
+            s.forget_causes(agent)
+            // It's asked anew, and until then nothing old should say that it's signed out.
+            for a in mut s.accounts { if a.agent == agent && a.account == account { a.signed_out = false } }
+            let mine = s.signing is .Some(x) && x.account == account && x.agent == agent
+            if !mine { return }
+            let then: Option<u64> = if s.signing is .Some(x) { x.thread } else { .None }
+            s.signing = .None
+            if !account.is_empty() { s.settings.add_account(agent, account) }
+            s.settings.use_account(agent, account)
+            s.look_after_accounts()
+            if then is .Some(thread) && s.stopped_midway(thread) { s.say_go_on(thread) }
+        }
+        .Failed { why } => if s.signing is .Some(x) && x.account == account { s.signing = if why.is_empty() { .None } else { .Some(SigningIn { agent, account: account.clone(), why: why.clone(), thread: x.thread }) } }
+    }
+}
+
+/// For every click in the menu.
+pub fn State.account_do(mut s: State, agent: gush.core.Agent, account: str, what: AccountDo) {
+    s.account_trouble = ""
+    s.account_more = if what == .More { .Some((agent, account.clone())) } else { .None }
+    match what {
+        .More => {}
+        .Rename => { s.taking_out = .None; s.renaming = .Some((agent, account.clone(), s.settings.account_named(agent, account))); s.to_field = true }
+        .Keep => { s.taking_out = .None; s.renaming = .None }
+        // The first click asks, and the second does it.
+        .TakeOut => if s.taking_out is .Some((a, id)) && a == agent && id == account { s.asks.push(.Account { ask: .Remove { agent, account: account.clone() } }) } else { s.renaming = .None; s.taking_out = .Some((agent, account.clone())) }
+    }
+}
+
+/// Signs in to `account`, a new one or one that's known. `thread` goes on once that worked.
+pub fn State.sign_in(mut s: State, agent: gush.core.Agent, account: str, thread: Option<u64>) {
+    if s.signing is .Some(x) && x.why.is_empty() { return }
+    s.account_trouble = ""
+    s.signing = .Some(SigningIn { agent, account: account.clone(), thread })
+    s.asks.push(.Account { ask: .SignIn { agent, account: account.clone() } })
+}
+
+/// The limit that stops this thread, and the accounts that could go on with it, the emptiest first.
+pub fn State.stopped_by(s: State, t: gush.core.Thread) -> Option<(gush.core.Limit, Vec<str>)> {
+    if t.status == .Working || t.status == .NeedsYou || !gush.core.has_accounts(t.agent) { return .None }
+    let used = s.settings.account_in_use(t.agent)
+    let limit = s.limit_of(t, used) ?? return .None
+    .Some((limit, s.others_for(t)))
+}
+
+/// The limit that's used up, from the account or from how the last turn ended, whichever is newer.
+priv fn State.limit_of(s: State, t: gush.core.Thread, used: str) -> Option<gush.core.Limit> {
+    let look = s.account_look(t.agent, used)
+    if t.cause == .Limit && !(look is .Some(l) && l.at_ms > t.at_ms && !l.limits.is_empty()) && t.ended_by is .Some(x) && x.at(s.now_ms) > 0.0 { return .Some(x) }
+    if look is .Some(l) { l.used_up(s.now_ms) } else { .None }
+}
+
+/// Why this thread's account can't be used at all.
+@derive(Copy, Eq)
+pub enum Unusable { SignedOut, NoPlan }
+
+pub fn State.unusable(s: State, t: gush.core.Thread) -> Option<Unusable> {
+    if t.status == .Working || t.status == .NeedsYou || !gush.core.has_accounts(t.agent) { return .None }
+    // What's known about accounts is about the ones on this computer.
+    let look: Option<gush.core.AccountLook> = if t.computer > 0 { .None } else { s.account_look(t.agent, s.settings.account_in_use(t.agent)) }
+    if look is .Some(l) && l.signed_out { return .Some(.SignedOut) }
+    // The account has been fine since.
+    if look is .Some(l) && l.at_ms > t.at_ms && l.signed_in && !l.limits.is_empty() { return .None }
+    match t.cause { .SignIn => .Some(.SignedOut), .Plan => .Some(.NoPlan), _ => .None }
+}
+
+/// How the last turns ended says nothing about another account.
+fn State.forget_causes(mut s: State, agent: gush.core.Agent) { for t in mut s.threads { if t.agent == agent { t.cause = .Other; t.ended_by = .None } } }
+
+/// Accounts are looked after on this computer, so one on another has no others to go on with.
+priv fn State.others_for(s: State, t: gush.core.Thread) -> Vec<str> { if t.computer > 0 { [] } else { s.others_with_room(t.agent) } }
+
+priv fn State.others_with_room(s: State, agent: gush.core.Agent) -> Vec<str> {
+    let used = s.settings.account_in_use(agent)
+    let others: Vec<(u64, str)> = []
+    for id in s.settings.accounts_of(agent) { if id != used && s.account_look(agent, id) is .Some(o) && o.has_room(s.now_ms) { others.push((o.fullest(s.now_ms).to_u64(), id.clone())) } }
+    others.sort_by_key({ o => o.0 })
+    [o.1.clone() for o in others]
+}
+
+// The bottom of the left side
+
+const USAGE_HEAD: f32 = 32.0
+priv const USAGE_BAR: f32 = 21.0
+
+/// What's wrong with an account, in a word or two.
+priv fn account_word(a: gush.core.AccountLook) -> str { if a.signed_out || (!a.signed_in && !a.account.is_empty()) { "Signed out" } else if a.no_plan() { "No active plan" } else { "" } }
+
+priv fn percent(l: gush.core.Limit, now: u64) -> str { "${(l.at(now) + 0.5).to_u64()}%" }
+
+priv fn heat_ink(l: Look, h: gush.core.Heat, plain: ui.Color) -> ui.Color { match h { .Plain => plain, .Warm => l.needs, .Hot => l.failed } }
+
+/// How high it is when it's open or folded, for placing the menu above it.
+pub fn State.usage_h(s: State) -> f32 {
+    let .Some(look) = s.usage() else { return 0.0 }
+    USAGE_HEAD + 8.0 + if s.settings.usage_folded || look.limits.is_empty() { 0.0 } else { look.limits.len().to_f32() * USAGE_BAR + 3.0 }
+}
+
+pub fn usage_block(s: State, mut v: ui.View<Msg>) {
+    let l = s.look
+    let now = s.usage()
+    let folded = s.settings.usage_folded
+    let bars = if now is .Some(a) && !a.limits.is_empty() { a.limits.len().to_f32() * USAGE_BAR + 3.0 } else { 0.0 }
+    unfold(mut v, "usage", now is .Some(_), USAGE_HEAD + 8.0 + if folded { 0.0 } else { bars }) { mut v =>
+        let .Some(look) = now else { return }
+        let old = look.is_old(s.now_ms)
+        let open = s.over == .Accounts
+        let name = s.account_name(look.agent, look.account)
+        // One button for all of it: what's more to know or to change is in the menu it opens.
+        let st = v.style(ui.Style { radius: 9.0, hover_bg: .Some(l.glass(l.ground, 0.06)), pressed_bg: .Some(l.glass(l.ground, 0.10)), bg: if open { .Some(l.glass(l.ground, 0.10)) } else { .None } })
+        let tall = v.spring("tall", if folded { 0.0 } else { bars }, MOVE)
+        v.spacer("above", .Fill, .Fixed { pt: 6.0 })
+        v.row("edges", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.col("plan", ui.Box { w: .Fill, h: .Fixed { pt: USAGE_HEAD + tall }, style: st }) { mut v =>
+                v.on_click(.ShowAccounts)
+                v.describe_label("How full your plan is. ${look.agent.title()} uses $name")
+                v.row("who", ui.Box { h: .Fixed { pt: USAGE_HEAD }, align: .Center, gap: 9.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                    icon(s, mut v, "i", agent_icon(look.agent), .Ink)
+                    if folded && !look.limits.is_empty() {
+                        v.row("short", ui.Box { w: .Fill, align: .Center, gap: 5.0, style: v.style(arrives(ui.Style { opacity: if old { 0.5 } else { 1.0 } })) }) { mut v =>
+                            for i in 0..look.limits.len() {
+                                let x = look.limits[i]
+                                if i > 0 { v.spacer("g$i", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 }) }
+                                v.text_box("s$i", x.span.title(), .Hug, .Hug, v.style(ink(12.0, TEXT, l.faint)))
+                                v.text_box("n$i", percent(x, s.now_ms), .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, heat_ink(l, x.heat(s.now_ms), l.ink))))
+                            }
+                        }
+                    } else {
+                        let font = ui.Font.sized(13.0, TEXT_MEDIUM)
+                        let bad = account_word(look)
+                        let ago = if !bad.is_empty() { bad } else if old { "${gush.core.ago(s.now_ms - look.at_ms)} ago" } else { "" }
+                        // Without the edges, both icons and the gaps.
+                        let room = SIDE_W - 16.0 - 18.0 - ICON_PT * 2.0 - 27.0 - (if ago.is_empty() { 0.0 } else { v.measure_text(ago, ui.Font.sized(12.0, TEXT)) + 9.0 })
+                        v.text_box("n", fit(mut v, name, font, room), .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
+                        v.space()
+                        if !ago.is_empty() { v.text_box("a", ago, .Hug, .Hug, v.style(if account_word(look).is_empty() { ink(12.0, TEXT, l.faint) } else { ink(12.0, TEXT_MEDIUM, l.needs) })) }
+                    }
+                    icon(s, mut v, "o", "chevrons-up-down", .Faint)
+                }
+                unfold(mut v, "bars", !folded, bars) { mut v =>
+                    v.spacer("top", .Fill, .Fixed { pt: 1.0 })
+                    v.col("all", ui.Box { pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 2.0 }, style: v.style(ui.Style { opacity: if old { 0.5 } else { 1.0 } }) }) { mut v =>
+                        for i in 0..look.limits.len() { limit_row(s, mut v, i, look.limits[i]) }
+                    }
+                }
+            }
+        }
+        v.spacer("under", .Fill, .Fixed { pt: 2.0 })
+    }
+}
+
+priv const LIMIT_WORD: f32 = 40.0
+priv const LIMIT_USED: f32 = 40.0
+priv const LIMIT_LEFT: f32 = 52.0
+
+/// One limit: its bar, how much is used, and how long until it starts again.
+priv fn limit_row(s: State, mut v: ui.View<Msg>, i: u64, x: gush.core.Limit) {
+    let l = s.look
+    let room = SIDE_W - 34.0 - LIMIT_WORD - LIMIT_USED - LIMIT_LEFT
+    let heat = x.heat(s.now_ms)
+    let used = x.at(s.now_ms)
+    let left = if x.resets_ms > s.now_ms { gush.core.left_said(s.now_ms, x.resets_ms) } else { "" }
+    v.row_ix(i, ui.Box { h: .Fixed { pt: USAGE_BAR }, align: .Center }) { mut v =>
+        v.describe_label("${percent(x, s.now_ms)} of the ${x.span.said()} limit is used${if left.is_empty() { "" } else { ". It starts again in $left" }}")
+        v.text_box("w", x.span.title(), .Fixed { pt: LIMIT_WORD }, .Hug, v.style(ink(12.0, TEXT, l.faint)))
+        let full = std.f32.clamp(v.spring("full", used.to_f32() / 100.0, MOVE), 0.0, 1.0) * room
+        let passed = x.passed(s.now_ms)
+        // What's used beyond the time that has passed. A little ahead isn't worth a colour.
+        let fair = if passed is .Some(p) && used / 100.0 > p + 0.03 { std.num.min(full, p.to_f32() * room) } else { full }
+        v.stack("bar", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 11.0 } }) { mut v =>
+            v.col("mid", ui.Box { w: .Fixed { pt: room }, h: .Fill, justify: .Center }) { mut v =>
+                v.row("track", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.tint(l.ground, 0.11)), radius: 2.0, clip_children: true }) }) { mut v =>
+                    v.rect("used", ui.Box { w: .Fixed { pt: fair }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.quiet) }) })
+                    if full > fair { v.rect("over", ui.Box { w: .Fixed { pt: full - fair }, h: .Fill, style: v.style(ui.Style { bg: .Some(if heat == .Hot { l.failed } else { l.needs }) }) }) }
+                }
+            }
+            if passed is .Some(p) {
+                v.row("time", ui.Box { w: .Fixed { pt: room }, h: .Fill }) { mut v =>
+                    v.spacer("to", .Fixed { pt: std.f32.clamp(p.to_f32() * room - 0.75, 0.0, room - 1.5) }, .Fixed { pt: 1.0 })
+                    v.rect("mark", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.tint(l.ground, 0.62)), radius: 0.75 }) })
+                }
+            }
+        }
+        v.row("n", ui.Box { w: .Fixed { pt: LIMIT_USED }, justify: .End }) { mut v => v.text_box("t", percent(x, s.now_ms), .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, heat_ink(l, heat, l.ink)))) }
+        v.row("r", ui.Box { w: .Fixed { pt: LIMIT_LEFT }, justify: .End }) { mut v => v.text_box("t", left, .Hug, .Hug, v.style(ink(12.0, TEXT, l.faint))) }
+    }
+}
+
+// The menu
+
+priv const ACCOUNT_ROW: f32 = 46.0
+priv const ACCOUNT_ADD: f32 = 34.0
+priv const ACCOUNT_HEAD: f32 = 28.0
+const ACCOUNTS_W: f32 = 348.0
+
+/// How high one agent's accounts are, with everything that's open among them.
+fn State.accounts_h(s: State, a: gush.core.Agent) -> f32 {
+    let tall = s.settings.accounts_of(a).len().to_f32() * (ACCOUNT_ROW + 1.0) + ACCOUNT_ADD
+    if s.taking_out is .Some((of, _)) && of == a { tall += ACCOUNT_ADD }
+    if s.signing is .Some(x) && x.agent == a { tall += if x.why.is_empty() { 22.0 } else { said_h(x.why) } }
+    tall
+}
+
+/// A reason can take two lines.
+priv fn said_h(text: str) -> f32 { if text.len() > 48 { 42.0 } else { 24.0 } }
+
+fn State.menu_agents(s: State) -> Vec<gush.core.Agent> { [a for a in ACCOUNT_AGENTS if s.settings.choice(a).on && !s.missing_here(a)] }
+
+pub fn accounts_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
+    let l = s.look
+    let live = s.over == .Accounts
+    let card = v.style(ui.Style {
+        bg: .Some(l.raised), radius: 12.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 }, clip_children: true
+        scale: 0.96 + 0.04 * seen, anchor_x: 0.2, anchor_y: 1.0
+    })
+    let agents = s.menu_agents()
+    let tall: f32 = 4.0
+    for a in agents { tall += ACCOUNT_HEAD + s.accounts_h(a) + 8.0 }
+    if !s.account_trouble.is_empty() { tall += said_h(s.account_trouble) }
+    let bars = s.usage() is .Some(k) && !k.limits.is_empty()
+    if bars { tall += ACCOUNT_ADD + 8.0 }
+    let low = h - 52.0 - s.usage_h() + 2.0
+    tall = std.num.min(tall, low - 12.0)
+    let top = low - tall
+    v.col("over", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets { left: 8.0, top, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, opacity: seen, blocks_input: live }) }) { mut v =>
+        if live { v.on_click(.CloseOver) }
+        v.key(.Escape, ui.Mods {}, .CloseOver)
+        v.describe_label("Close the menu")
+        v.col("box", ui.Box { w: .Fixed { pt: ACCOUNTS_W }, h: .Fixed { pt: tall }, style: card }) { mut v =>
+            if live { v.on_click(.Nothing) }
+            v.scroll("all", ui.Box { h: .Fill, pad: ui.Insets.all(5.0), style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                for i in 0..agents.len() {
+                    let a = agents[i]
+                    if i > 0 {
+                        v.spacer("a$i", .Fill, .Fixed { pt: 3.0 })
+                        v.rect("l$i", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line), overlay: true }) })
+                        v.spacer("b$i", .Fill, .Fixed { pt: 4.0 })
+                    }
+                    v.row("h$i", ui.Box { h: .Fixed { pt: ACCOUNT_HEAD }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                        icon(s, mut v, "i", agent_icon(a), .Quiet)
+                        v.text_box("t", a.title(), .Hug, .Hug, v.style(over_ink(12.5, TEXT_MEDIUM, l.quiet)))
+                        v.space()
+                        // What the numbers below are, right above them.
+                        let spans: Vec<gush.core.Span> = []
+                        for id in s.settings.accounts_of(a) { if s.account_look(a, id) is .Some(k) { for x in k.limits { if k.limits.len() > spans.len() { spans = [y.span for y in k.limits] } } } }
+                        for j in 0..spans.len() { v.row("s$j", ui.Box { w: .Fixed { pt: 37.0 }, justify: .End }) { mut v => v.text_box("t", spans[j].title(), .Hug, .Hug, v.style(over_ink(12.0, TEXT, l.faint))) } }
+                        v.spacer("e", .Fixed { pt: 0.0 }, .Fixed { pt: 1.0 })
+                    }
+                    account_list(s, mut v, a, ACCOUNTS_W - 12.0, l.raised, live)
+                }
+                if !s.account_trouble.is_empty() { said(s, mut v, "trouble", s.account_trouble, ACCOUNTS_W - 30.0) }
+                if bars {
+                    v.spacer("a-bars", .Fill, .Fixed { pt: 3.0 })
+                    v.rect("l-bars", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line), overlay: true }) })
+                    v.spacer("b-bars", .Fill, .Fixed { pt: 4.0 })
+                    bars_switch(s, mut v, live)
+                }
+            }
+        }
+    }
+}
+
+/// Whether the bars stay in sight at the bottom left, or only the numbers.
+priv fn bars_switch(s: State, mut v: ui.View<Msg>, live: bool) {
+    let l = s.look
+    let on = !s.settings.usage_folded
+    let on_by = std.f32.clamp(v.spring("bars-on", if on { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
+    let row = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.raised, 0.06)), overlay: true, blocks_input: false })
+    let track = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.mix_srgb(l.tint(l.raised, 0.22), l.ink, on_by)), overlay: true, blocks_input: false })
+    v.row("bars", ui.Box { h: .Fixed { pt: ACCOUNT_ADD }, align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0, 0.0), style: row }) { mut v =>
+        if live { v.on_click(.FoldUsage) }
+        v.describe_label("Keep the bars in sight: ${if on { "on" } else { "off" }}")
+        icon(s, mut v, "i", "gauge", .Faint)
+        v.text_box("t", "Keep the bars in sight", .Fill, .Hug, v.style(over_ink(13.0, TEXT, l.quiet)))
+        v.row("track", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 16.0 }, align: .Center, pad: ui.Insets { left: 2.0 + 12.0 * on_by, top: 0.0, right: 0.0, bottom: 0.0 }, style: track }) { mut v =>
+            v.rect("knob", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: v.style(ui.Style { radius: 6.0, bg: .Some(l.raised), overlay: true }) })
+        }
+    }
+}
+
+priv fn over_ink(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color), overlay: true } }
+
+priv fn said(s: State, mut v: ui.View<Msg>, key: str, text: str, room: f32) {
+    v.col(key, ui.Box { h: .Fixed { pt: said_h(text) }, pad: ui.Insets.xy(9.0, 3.0) }) { mut v => paragraph(s.look, mut v, "t", text, room, 12.5, 18.0, TEXT, s.look.quiet) }
+}
+
+/// One agent's accounts and the way to add one. The menu and the settings both show this.
+pub fn account_list(s: State, mut v: ui.View<Msg>, a: gush.core.Agent, room: f32, under: ui.Color, live: bool) {
+    let l = s.look
+    let used = s.settings.account_in_use(a)
+    v.col("of-${a.title()}", ui.Box { w: .Fixed { pt: room }, gap: 1.0 }) { mut v =>
+        for id in s.settings.accounts_of(a) {
+            account_row(s, mut v, a, id, id == used, room, under, live)
+            if s.taking_out is .Some((of, which)) && of == a && which == id {
+                v.row("sure-$id", ui.Box { h: .Fixed { pt: ACCOUNT_ADD - 1.0 }, align: .Center, gap: 14.0, pad: ui.Insets { left: 34.0, top: 0.0, right: 9.0, bottom: 0.0 } }) { mut v =>
+                    v.text_box("t", "Take it out? Your chats stay.", .Hug, .Hug, v.style(over_ink(12.5, TEXT, l.quiet)))
+                    v.space()
+                    words_button(l, mut v, "yes", "Take out", l.failed, under, .AccountDo { agent: a, account: id.clone(), what: .TakeOut })
+                    words_button(l, mut v, "no", "Keep", l.quiet, under, .AccountDo { agent: a, account: id.clone(), what: .Keep })
+                }
+            }
+        }
+        let row = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(under, 0.06)), overlay: true, blocks_input: false })
+        let signing = s.signing is .Some(x) && x.agent == a && x.why.is_empty()
+        if signing && s.signing is .Some(x) {
+            v.col("signing", ui.Box { h: .Fixed { pt: ACCOUNT_ADD + 21.0 }, gap: 1.0, pad: ui.Insets { left: 34.0, top: 7.0, right: 9.0, bottom: 0.0 } }) { mut v =>
+                v.text_box("t", if x.page.is_empty() { "Getting the page to sign in on" } else { "Sign in on the page in your browser" }, .Hug, .Hug, v.style(over_ink(13.0, TEXT_MEDIUM, l.ink)))
+                v.row("b", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center, gap: 14.0 }) { mut v =>
+                    if !x.page.is_empty() { words_button(l, mut v, "again", "Open the page again", l.quiet, under, .OpenLink(x.page.clone())) }
+                    words_button(l, mut v, "stop", "Cancel", l.quiet, under, .StopSignIn)
+                }
+            }
+        } else {
+            v.row("add", ui.Box { h: .Fixed { pt: ACCOUNT_ADD - 1.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0, 0.0), style: row }) { mut v =>
+                if live && s.signing is .None || (s.signing is .Some(y) && !y.why.is_empty()) { v.on_click(.SignIn(a)) }
+                v.describe_label("Add an account for ${a.title()}")
+                icon(s, mut v, "i", "plus", .Faint)
+                v.text_box("t", "Add an account", .Hug, .Hug, v.style(over_ink(13.0, TEXT, l.quiet)))
+            }
+            if s.signing is .Some(x) && x.agent == a && !x.why.is_empty() { said(s, mut v, "why", x.why, room - 18.0) }
+        }
+    }
+}
+
+/// Words that work as a button inside the menu.
+priv fn words_button(l: Look, mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, under: ui.Color, move msg: Msg) {
+    let over = v.hover_within(v.scope_id().child(key))
+    let wide = v.measure_text(label, ui.Font.sized(12.5, TEXT_MEDIUM))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        wash(mut v, over, wide, 24.0, l.tint(under, 0.09))
+        v.on_click(msg.clone())
+        v.describe_label(label)
+        v.text_box("t", label, .Hug, .Hug, v.style(over_ink(12.5, TEXT_MEDIUM, color)))
+    }
+}
+
+priv fn account_row(s: State, mut v: ui.View<Msg>, a: gush.core.Agent, id: str, on: bool, room: f32, under: ui.Color, live: bool) {
+    let l = s.look
+    let key = "account-$id"
+    let look = s.account_look(a, id)
+    let over = v.hover_within(v.scope_id().child(key)) || (s.account_more is .Some((of, which)) && of == a && which == id)
+    let naming = s.renaming is .Some((of, which, _)) && of == a && which == id
+    let row = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(under, 0.06)), overlay: true, blocks_input: false })
+    let title = ui.Font.sized(13.0, TEXT_MEDIUM)
+    let small = v.style(over_ink(12.0, TEXT, l.faint))
+    v.row(key, ui.Box { h: .Fixed { pt: ACCOUNT_ROW }, align: .Center, gap: 9.0, pad: ui.Insets { left: 9.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: row }) { mut v =>
+        let bad = if look is .Some(k) { account_word(k) } else { "" }
+        // One that's signed out has to be signed in before it's of any use.
+        if live && !naming { v.on_click(if bad == "Signed out" { .SignInAgain { agent: a, account: id.clone(), thread: .None } } else { .UseAccount { agent: a, account: id.clone() } }); v.on_right_click(.AccountDo { agent: a, account: id.clone(), what: .More }) }
+        v.describe_label("${if on { "In use: " } else { "Use " }}${s.account_name(a, id)}")
+        if on { icon(s, mut v, "on", "check", .Ink) } else { v.spacer("on", .Fixed { pt: ICON_PT }, .Fixed { pt: ICON_PT }) }
+        if naming && s.renaming is .Some((_, _, text)) {
+            let field = v.style(ui.Style { font: title, color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(under), pad: ui.Insets.xy(1.0, 0.0), overlay: true })
+            v.field("name", "A name for this account", text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move typed => .AccountCalled(move typed) }
+            v.on_key(.Enter, ui.Mods {}, .NameAccount)
+            v.on_key(.Escape, ui.Mods {}, .AccountDo { agent: a, account: id.clone(), what: .Keep })
+            words_button(l, mut v, "save", "Save", l.ink, under, .NameAccount)
+            v.spacer("e", .Fixed { pt: 3.0 }, .Fixed { pt: 1.0 })
+            return
+        }
+        let limits = if look is .Some(k) { k.limits.clone() } else { [] }
+        // The buttons take the numbers' place while you point at it.
+        let numbers: f32 = if over { if id.is_empty() { 32.0 } else { 62.0 } } else { limits.len().to_f32() * 46.0 }
+        let words = room - 15.0 - ICON_PT - 18.0 - numbers
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text_box("t", fit(mut v, s.account_name(a, id), title, words), .Hug, .Hug, v.style(over_ink(13.0, TEXT_MEDIUM, l.ink)))
+            let resets = ""
+            for x in limits { if x.resets_ms > s.now_ms { resets.push("${if resets.is_empty() { "Resets in " } else { ", " }}${gush.core.left_said(s.now_ms, x.resets_ms)}${if x.span == .Week { " (week)" } else { "" }}") } }
+            let plan = match look { .Some(k) => if !bad.is_empty() { if bad == "Signed out" { "Signed out. Click to sign in again" } else { bad.clone() } } else if limits.is_empty() { "${if k.plan.is_empty() { "" } else { "${k.plan}, " }}no plan limits" } else { k.plan.clone() }, .None => "" }
+            let note = if over && !resets.is_empty() { resets } else if plan.starts_with("no ") { "No plan limits" } else { plan }
+            if !note.is_empty() { v.text_box("p", fit(mut v, note, ui.Font.sized(12.0, TEXT), words), .Hug, .Hug, if bad.is_empty() { small } else { v.style(over_ink(12.0, TEXT, l.needs)) }) }
+        }
+        if over {
+            account_tool(s, mut v, "rename", "pencil", "Rename", under, .AccountDo { agent: a, account: id.clone(), what: .Rename })
+            if !id.is_empty() { account_tool(s, mut v, "out", "x", "Take this account out of Gush", under, .AccountDo { agent: a, account: id.clone(), what: .TakeOut }) }
+        } else {
+            for i in 0..limits.len() {
+                let x = limits[i]
+                v.row("l$i", ui.Box { w: .Fixed { pt: 37.0 }, justify: .End }) { mut v => v.text_box("t", percent(x, s.now_ms), .Hug, .Hug, v.style(over_ink(12.5, TEXT_MEDIUM, heat_ink(l, x.heat(s.now_ms), l.quiet)))) }
+            }
+            v.spacer("e", .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 })
+        }
+    }
+}
+
+priv fn account_tool(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, under: ui.Color, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(s.look.tint(under, 0.12)), overlay: true, blocks_input: false }) }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(says)
+        icon(s, mut v, "i", name, .Quiet)
+    }
+}
+
+const GO_ON_SAYS: str = "Go on where you stopped."
+/// The plan's clock and the one here can differ a little.
+const LIMIT_LATE_MS: u64 = 60_000
+
+/// Whether there's something to go on with: the agent didn't get to the end.
+pub fn State.stopped_midway(s: State, thread: u64) -> bool { s.threads[thread].status == .Failed || s.threads[thread].stopped }
+
+/// Sends that it should go on, and leaves what's being written alone.
+fn State.say_go_on(mut s: State, thread: u64) {
+    let .Some(side) = s.panes.find_index({ p => p == thread }) else { return }
+    let (kept, files) = (s.threads[thread].draft.clone(), s.threads[thread].files.clone())
+    s.threads[thread].draft = GO_ON_SAYS
+    s.threads[thread].files = []
+    s.page = .Threads
+    s.focus = side
+    update(mut s, .Send(side))
+    s.threads[thread].draft = kept
+    s.threads[thread].files = files
+}
+
+fn State.wait_for_limit(mut s: State, thread: u64) {
+    let .Some((limit, _)) = s.stopped_by(s.threads[thread]) else { return }
+    if limit.resets_ms == 0 || s.old_on(s.threads[thread].computer) { return }
+    let midway = s.stopped_midway(thread)
+    s.threads[thread].paused_ms = limit.resets_ms + LIMIT_LATE_MS
+    if s.live { s.orders.push(.Pause { thread: s.threads[thread].id.clone(), until_ms: limit.resets_ms + LIMIT_LATE_MS }) }
+    if midway && s.live { s.say_go_on(thread) } else if midway { s.threads[thread].next = [("go-on", GO_ON_SAYS)] }
+}
+
+/// With `go` everything that waited goes to the agent. Without it, only what someone wrote themselves does.
+fn State.stop_waiting(mut s: State, thread: u64, go: bool) {
+    let id = s.threads[thread].id.clone()
+    if !go { for n in s.threads[thread].next.clone() { if n.1 == GO_ON_SAYS { s.threads[thread].forget_next(n.0); if s.live { s.orders.push(.TakeBack { thread: id.clone(), id: n.0.clone() }) } } } }
+    s.threads[thread].paused_ms = 0
+    if s.live { s.orders.push(.Pause { thread: id, until_ms: 0 }) }
+}
+
+/// Under the end of a thread whose plan is used up: until when, and what to do about it. Go on with another account, or wait.
+pub fn limit_box(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, read: f32) {
+    let l = s.look
+    let paused = t.paused_ms > s.now_ms
+    if s.unusable(t) is .Some(why) { unusable_box(s, mut v, t, why, read); return }
+    let stopped = s.stopped_by(t)
+    if !paused && stopped is .None { return }
+    let thread = s.thread_called(t.id) ?? s.shown()
+    let used = s.settings.account_in_use(t.agent)
+    let others: Vec<str> = if stopped is .Some((_, o)) { o.clone() } else { [] }
+    let resets = if stopped is .Some((x, _)) { x.resets_ms } else { t.paused_ms - LIMIT_LATE_MS }
+    let clock = gush.core.clock_said(s.now_ms, resets, s.zone_ms)
+    let title = if paused { "Waiting until $clock" } else if stopped is .Some((x, _)) { "Your ${x.span.said()} limit is used up" } else { "" }
+    let midway = t.status == .Failed || t.stopped
+    let more = if paused { if t.next.is_empty() { "What you send now goes out then, even with this window closed." } else { "Then it goes on by itself, even with this window closed." } }
+        else if resets > s.now_ms { "${s.account_name(t.agent, used)} can go on in ${gush.core.left_said(s.now_ms, resets)}, ${if clock.len() > 5 { "on" } else { "at" }} $clock." } else { "${t.agent.title()} doesn't say when it starts again." }
+    let calm = paused
+    let (tone, bg, card) = box_look(l, calm)
+    let wide = std.num.min(read, 600.0)
+    v.spacer("limit-gap", .Fill, .Fixed { pt: 6.0 })
+    v.row("limit", ui.Box { w: .Fixed { pt: wide }, gap: 13.0, pad: ui.Insets { left: 16.0, top: 15.0, right: 16.0, bottom: 15.0 }, style: v.style(card) }) { mut v =>
+        v.describe_label("$title. $more")
+        limit_dial(l, mut v, tone, bg, if resets > s.now_ms && stopped is .Some((x, _)) { (x.passed(s.now_ms) ?? 0.0).to_f32() } else { 0.0 })
+        v.col("words", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+            let room = wide - 32.0 - DIAL - 13.0
+            v.text_box("t", title, .Hug, .Hug, v.style(ink(14.5, TEXT_BOLD, l.ink)))
+            v.spacer("g1", .Fill, .Fixed { pt: 4.0 })
+            paragraph(l, mut v, "m", more, room, 13.0, 19.0, TEXT, l.quiet)
+            v.spacer("g2", .Fill, .Fixed { pt: 13.0 })
+            let font = ui.Font.sized(13.0, TEXT_MEDIUM)
+            let free = !(stopped is .Some(_))
+            let wait = "Wait until $clock"
+            let can_wait = !paused && resets > s.now_ms && !s.old_on(t.computer)
+            v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                if paused && free { button(l, mut v, "now", "Go on now", true, bg, .StopWaiting { thread, go: true }) }
+                else if !others.is_empty() {
+                    let word = if midway || !t.next.is_empty() { "Go on with" } else { "Switch to" }
+                    let left = room - 34.0 - (if can_wait { v.measure_text(wait, font) + 34.0 } else { 100.0 }) - (if others.len() > 1 { 56.0 } else { 0.0 })
+                    let label = fit(mut v, "$word ${s.account_name(t.agent, others[0])}", font, left)
+                    button(l, mut v, "switch", label, true, bg, .GoOnWith { thread, account: others[0].clone() })
+                }
+                if can_wait { button(l, mut v, "wait", wait, others.is_empty(), bg, .WaitForLimit(thread)) }
+                if paused { button(l, mut v, "stop", "Stop waiting", false, bg, .StopWaiting { thread, go: false }) }
+                if !paused && others.is_empty() && t.computer == 0 { button(l, mut v, "add", "Add an account", false, bg, .ShowAccounts) }
+                if others.len() > 1 { button(l, mut v, "more", "More", false, bg, .ShowAccounts) }
+            }
+        }
+    }
+}
+
+/// Waiting is calm. Only what needs you gets the colour for that.
+priv fn box_look(l: Look, calm: bool) -> (ui.Color, ui.Color, ui.Style) {
+    let tone = if calm { l.quiet } else { l.needs }
+    let bg = ui.Color.over_srgb(l.sheet, tone, if calm { 0.05 } else if l.dark { 0.08 } else { 0.07 })
+    (tone, bg, arrives(ui.Style { bg: .Some(bg), radius: 12.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(l.sheet, tone, if calm { 0.18 } else { 0.38 })) }))
+}
+
+/// The account is signed out, or its plan doesn't work any more. The agent's own words are right above it.
+priv fn unusable_box(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, why: Unusable, read: f32) {
+    let l = s.look
+    let thread = s.thread_called(t.id) ?? s.shown()
+    let used = s.settings.account_in_use(t.agent)
+    let others = s.others_for(t)
+    let far = if t.computer > 0 { s.computers[t.computer].name.clone() } else { "" }
+    let out = why == .SignedOut
+    let signing = s.signing is .Some(x) && x.agent == t.agent && x.account == used
+    let failed = if signing && s.signing is .Some(x) { x.why.clone() } else { "" }
+    let page = if signing && s.signing is .Some(x) { x.page.clone() } else { "" }
+    let busy = signing && failed.is_empty()
+    let known = s.account_look(t.agent, used) is .Some(k) && !k.who.is_empty() || !s.settings.account_named(t.agent, used).is_empty()
+    let name = if !far.is_empty() { t.agent.title() } else if known { s.account_name(t.agent, used) } else { t.agent.title() }
+    let midway = t.status == .Failed || t.stopped
+    let title = if busy { "Sign in on the page in your browser" } else if out && !far.is_empty() { "$name is signed out on $far" } else if out { "$name is signed out" } else { "$name has no active plan" }
+    let more = if busy { if page.is_empty() { "Getting the page from ${t.agent.title()}." } else if midway { "This goes on by itself once you're in." } else { "This closes by itself once you're in." } }
+        else if !failed.is_empty() { failed }
+        else if out && !far.is_empty() { "Sign in there once, in a terminal: ssh ${s.computers[t.computer].host}, then start ${t.agent.title()}." }
+        else if out { if midway { "Sign in again and this goes on where it stopped." } else { "Sign in again before your next message." } }
+        else { "The subscription may have ended, or a payment didn't go through." }
+    let (tone, bg, card) = box_look(l, busy)
+    let wide = std.num.min(read, 600.0)
+    let room = wide - 32.0 - DIAL - 13.0
+    v.spacer("limit-gap", .Fill, .Fixed { pt: 6.0 })
+    v.row("unusable", ui.Box { w: .Fixed { pt: wide }, gap: 13.0, pad: ui.Insets { left: 16.0, top: 15.0, right: 16.0, bottom: 15.0 }, style: v.style(card) }) { mut v =>
+        v.describe_label("$title. $more")
+        v.canvas("sign", ui.Size { w: DIAL, h: DIAL }) { mut p, _ =>
+            let ring = ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.over_srgb(bg, tone, 0.45), caps: ui.CAP_ROUND }
+            let line = ui.canvas.StrokeStyle { width: 2.4, ink: tone, caps: ui.CAP_ROUND }
+            let mid = DIAL / 2.0
+            for i in 0..48 { p.line(on_dial(i), on_dial(i + 1), ring) }
+            p.line(spot(mid, mid - 6.0), spot(mid, mid + 1.5), line)
+            p.line(spot(mid, mid + 6.0), spot(mid, mid + 6.1), line)
+        }
+        v.decorative()
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            v.text_box("t", fit(mut v, title, ui.Font.sized(14.5, TEXT_BOLD), room), .Hug, .Hug, v.style(ink(14.5, TEXT_BOLD, l.ink)))
+            v.spacer("g1", .Fill, .Fixed { pt: 4.0 })
+            paragraph(l, mut v, "m", more, room, 13.0, 19.0, TEXT, l.quiet)
+            v.spacer("g2", .Fill, .Fixed { pt: 13.0 })
+            v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                if busy {
+                    if !page.is_empty() { button(l, mut v, "again", "Open the page again", false, bg, .OpenLink(page.clone())) }
+                    button(l, mut v, "cancel", "Cancel", false, bg, .StopSignIn)
+                    return
+                }
+                if out && far.is_empty() { button(l, mut v, "in", "Sign in again", true, bg, .SignInAgain { agent: t.agent, account: used.clone(), thread: .Some(thread) }) }
+                if !others.is_empty() {
+                    let label = fit(mut v, "${if midway { "Go on with" } else { "Switch to" }} ${s.account_name(t.agent, others[0])}", ui.Font.sized(13.0, TEXT_MEDIUM), room - 34.0 - if out { 126.0 } else { 220.0 })
+                    button(l, mut v, "switch", label, !out, bg, .GoOnWith { thread, account: others[0].clone() })
+                }
+                if !out {
+                    button(l, mut v, "plan", "See your plan", others.is_empty(), bg, .OpenLink(plan_page(t.agent)))
+                    if midway { button(l, mut v, "try", "Try again", false, bg, .TryAgain(thread)) }
+                }
+                if out && !far.is_empty() { button(l, mut v, "try", "Try again", true, bg, .TryAgain(thread)) }
+                if out && others.is_empty() && far.is_empty() { button(l, mut v, "add", "Use another account", false, bg, .ShowAccounts) }
+            }
+        }
+    }
+}
+
+priv fn plan_page(a: gush.core.Agent) -> str { if a == .Codex { "https://chatgpt.com/codex/settings/usage" } else { "https://claude.ai/settings/billing" } }
+
+priv const DIAL: f32 = 34.0
+
+priv fn on_dial(i: u64) -> ui.canvas.Pt { let a = i.to_f32() / 48.0 * 6.2831855; spot(DIAL / 2.0 + 14.0 * std.f32.sin(a), DIAL / 2.0 - 14.0 * std.f32.cos(a)) }
+
+/// A small clock face that fills up as the time passes.
+priv fn limit_dial(l: Look, mut v: ui.View<Msg>, tone: ui.Color, bg: ui.Color, passed: f32) {
+    v.canvas("dial", ui.Size { w: DIAL, h: DIAL }) { mut p, _ =>
+        let track = ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.over_srgb(bg, tone, 0.22), caps: ui.CAP_ROUND }
+        let done = ui.canvas.StrokeStyle { width: 3.0, ink: tone, caps: ui.CAP_ROUND }
+        let hand = ui.canvas.StrokeStyle { width: 1.8, ink: tone, caps: ui.CAP_ROUND }
+        let mid = DIAL / 2.0
+        for i in 0..48 { p.line(on_dial(i), on_dial(i + 1), track) }
+        for i in 0..(std.f32.clamp(passed, 0.0, 1.0) * 48.0).to_u64() { p.line(on_dial(i), on_dial(i + 1), done) }
+        p.line(spot(mid, mid), spot(mid, mid - 7.0), hand)
+        p.line(spot(mid, mid), spot(mid + 5.0, mid + 2.5), hand)
+    }
+    v.decorative()
+}

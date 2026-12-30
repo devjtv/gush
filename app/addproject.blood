@@ -1,0 +1,102 @@
+/// Adding a project: one box that takes a folder, a git address or a setup link, and what was found already.
+namespace gush
+
+const FOUND_H: f32 = 48.0
+const FOUND_GAP: f32 = 4.0
+const FOUND_HEAD: f32 = 36.0
+
+/// What's above the first project in the list, while nothing is typed: whole folders, and the heading.
+fn State.above_found(s: State) -> f32 {
+    if !s.adding.trim().is_empty() && !is_path(s.adding.trim()) { return 0.0 }
+    let rows = s.offers().len() + (if s.chooses || !s.live { 1 } else { 0 })
+    rows.to_f32() * (FOUND_H + FOUND_GAP) + FOUND_HEAD + FOUND_GAP
+}
+
+pub fn add_project(s: State, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let bg = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
+    let ask = v.style(ink(24.0, TEXT_BOLD, l.ink))
+    let head = v.style(ink(13.0, TEXT_BOLD, l.ink))
+    let name = v.style(ink(13.5, TEXT_MEDIUM, l.ink))
+    let path = v.style(ink(12.5, TEXT, l.faint))
+    let box = v.style(ui.Style { bg: .Some(l.raised), radius: 14.0, border_w: 1.0, border: .Some(l.line) })
+    let field = v.style(ui.Style { font: ui.Font.sized(14.0, TEXT), color: .Some(if s.adding.is_empty() { l.faint } else { l.ink }), bg: .Some(l.raised), pad: ui.Insets.xy(1.0, 0.0) })
+    let row = v.style(ui.Style { radius: 9.0, hover_bg: .Some(l.tint(l.sheet, 0.04)) })
+    let read = std.num.min(640.0, width - 48.0)
+    v.col("add", ui.Box { w: .Fixed { pt: width }, h: .Fill, align: .Center, style: bg, pad: ui.Insets { left: 0.0, top: 96.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("mid", ui.Box { w: .Fixed { pt: read }, h: .Fill }) { mut v =>
+            v.row("ask", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(17.0, 0.0) }) { mut v => v.text_box("t", "Add a project", .Hug, .Hug, ask) }
+            v.spacer("s1", .Fill, .Fixed { pt: 16.0 })
+            v.row("box", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: box }) { mut v =>
+                v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    v.field("text", "Search, or paste a folder's path", s.adding, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move text => .Adding(move text) }
+                    // These belong to the box itself, so they come right after it.
+                    v.on_key(.Down, ui.Mods {}, .Move { down: true })
+                    v.on_key(.Up, ui.Mods {}, .Move { down: false })
+                }
+                if is_path(s.adding.trim()) { button(l, mut v, "go", "Add", true, l.raised, .AddTyped) }
+                else if s.chooses || !s.live { button(l, mut v, "browse", if s.choosing { "Choosing…" } else { "Choose a folder" }, false, l.raised, .ChooseFolder { source: false }) }
+                v.key(.Enter, ui.Mods {}, .AddTyped)
+            }
+            if !s.add_said.is_empty() { v.row("said", ui.Box { h: .Fixed { pt: 30.0 }, align: .End, pad: ui.Insets.xy(17.0, 0.0) }) { mut v => v.text("t", s.add_said, v.style(ink(13.0, TEXT, l.failed))) } }
+            v.spacer("s2", .Fill, .Fixed { pt: 18.0 })
+            let looking = !s.adding.trim().is_empty() && !is_path(s.adding.trim())
+            // A question comes first, and what it's about isn't listed under it again.
+            let asked = s.holds is .Some(_)
+            let all = if asked { [] } else { s.candidates() }
+            v.scroll("found", ui.Box { h: if s.live { .Fill } else { .Hug }, gap: FOUND_GAP }) { mut v =>
+                if s.holds is .Some((folder, n)) {
+                    v.row("holds", ui.Box { h: .Fixed { pt: 58.0 }, align: .Center, gap: 11.0, pad: ui.Insets { left: 17.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 12.0, bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+                        icon(s, mut v, "i", "folder", .Quiet)
+                        v.col("w", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                            v.text("n", "${gush.core.folder_name(folder)} holds ${gush.core.counted(n, "project")}", name)
+                            v.text("p", "All of them take one line in your list.", path)
+                        }
+                        button(l, mut v, "one", "Only this folder", false, l.sheet, .AddOnly(folder.clone()))
+                        button(l, mut v, "all", "Add all $n", true, l.sheet, .AddSource(folder.clone()))
+                    }
+                    v.spacer("after", .Fill, .Fixed { pt: 12.0 })
+                }
+                if !looking && !asked {
+                    if s.chooses || !s.live {
+                        v.row("whole", ui.Box { h: .Fixed { pt: FOUND_H }, align: .Center, gap: 11.0, pad: ui.Insets { left: 17.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: row }) { mut v =>
+                            icon(s, mut v, "i", "folder", .Quiet)
+                            v.col("w", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                                v.text("n", "A whole folder of projects or sites", name)
+                                v.text("p", "Such as Sites. New ones turn up in it by themselves.", path)
+                            }
+                            button(l, mut v, "go", "Choose…", false, l.sheet, .ChooseFolder { source: true })
+                        }
+                    }
+                    for (folder, n) in s.offers() {
+                        v.row("offer-$folder", ui.Box { h: .Fixed { pt: FOUND_H }, align: .Center, gap: 11.0, pad: ui.Insets { left: 17.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: row }) { mut v =>
+                            icon(s, mut v, "i", "folder", .Quiet)
+                            v.col("w", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                                v.text("n", "Everything in ${gush.core.folder_name(folder)}", name)
+                                v.text("p", "${gush.core.counted(n, "project")} now, and new ones as they come", path)
+                            }
+                            button(l, mut v, "all", "Add all", false, l.sheet, .AddSource(folder.clone()))
+                        }
+                    }
+                }
+                if !all.is_empty() && !looking { v.row("fh", ui.Box { h: .Fixed { pt: FOUND_HEAD }, align: .End, pad: ui.Insets { left: 17.0, top: 0.0, right: 17.0, bottom: 6.0 } }) { mut v => v.text_box("t", "Found on this PC", .Hug, .Hug, head) } }
+                for i in 0..all.len() {
+                    let c = all[i]
+                    // The arrows and the pointer move the same mark, so only one is ever lit.
+                    let on = s.marked && i == s.page_at()
+                    let lit = v.style(ui.Style { radius: 9.0, bg: if on { .Some(l.tint(l.sheet, 0.06)) } else { .None } })
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: FOUND_H }, align: .Center, gap: 11.0, pad: ui.Insets { left: 17.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: lit }) { mut v =>
+                        v.on_click(.AddFound(i))
+                        icon(s, mut v, "i", "folder", .Quiet)
+                        v.col("w", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                            v.text("n", c.name, name)
+                            v.text("p", if c.known is .Some(_) { "Already in your list" } else { fit_end(mut v, c.path, ui.Font.sized(12.5, TEXT), read - 140.0) }, path)
+                        }
+                        button(l, mut v, "add", if c.known is .Some(_) { "Open" } else { "Add" }, on, l.sheet, .AddFound(i))
+                    }
+                }
+                if looking && !asked && all.is_empty() { v.row("none", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(17.0, 0.0) }) { mut v => v.text("t", "Nothing here is called “${s.adding.trim()}”. Choose its folder instead.", path) } }
+            }
+        }
+    }
+}

@@ -1,0 +1,123 @@
+namespace gush
+
+/// A thread whose first turn is over, in a window of an ordinary size.
+priv fn at_rest() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry" }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.page = .New
+    s.fresh.draft = "hello"
+    s.obey()
+    update(mut s, .Send(0))
+    s.threads[0].status = .Idle
+    s.threads[0].session = "s1"
+    s.win_w = 1440.0
+    s.win_h = 900.0
+    s.settle()
+    s.orders = []
+    s
+}
+
+priv fn asked(mut s: State) -> Vec<gush.core.TermAsk> {
+    let out: Vec<gush.core.TermAsk> = []
+    for o in std.mem.take(mut s.orders) { if o is .Term { ask, .. } { out.push(ask.clone()) } }
+    out
+}
+
+priv fn drew(rows: u64, cols: u64, text: str) -> gush.core.TermSays {
+    .Drew { rows, cols, whole: true, lines: [gush.core.TermRow { at: 0, runs: [gush.core.TermRun { at: 0, to: text.str_width(), text: text.clone() }] }], cursor: .Hidden, title: "", back: 0, above: 0 }
+}
+
+test "the shell opens once, in the size it has here, and follows a new size" {
+    let s = at_rest()
+    update(mut s, .OpenTab(.Terminal))
+    s.settle()
+    let first = asked(mut s)
+    assert first.len() == 1 && first[0] is .Open { rows, cols, paper, .. } && rows > 40 && cols > 40 && paper < 0x404040
+    s.settle()
+    assert asked(mut s).is_empty()
+    s.win_h = 600.0
+    s.settle()
+    let second = asked(mut s)
+    assert second.len() == 1 && second[0] is .Size { rows, .. } && rows < 35
+    assert s.typing == .Some(.Shell) && s.term_wait() is .Some(16)
+    update(mut s, .ToggleSide)
+    assert s.typing is .None && s.term_wait() is .None
+}
+
+test "the chat makes room for the agent's own screen, and comes back when that ends" {
+    let s = at_rest()
+    s.threads[0].status = .Working
+    update(mut s, .FlipTerminal { thread: 0, sure: false })
+    assert !s.in_terminal(0)
+    s.threads[0].status = .Idle
+    update(mut s, .FlipTerminal { thread: 0, sure: false })
+    s.settle()
+    assert s.in_terminal(0) && asked(mut s).len() == 1
+    s.hear_term(0, .Agent, drew(20, 80, "hi"))
+    // It drew only just now, so leaving asks first.
+    update(mut s, .FlipTerminal { thread: 0, sure: false })
+    assert s.in_terminal(0) && s.terms[0].leaving && asked(mut s).is_empty()
+    update(mut s, .FlipTerminal { thread: 0, sure: true })
+    assert !s.in_terminal(0) && asked(mut s) == [gush.core.TermAsk.Close]
+    update(mut s, .FlipTerminal { thread: 0, sure: false })
+    s.settle()
+    let before = s.threads[0].items.len()
+    s.hear_term(0, .Agent, .Ended { why: "It couldn't be opened." })
+    assert !s.in_terminal(0) && s.threads[0].items.len() == before + 1
+}
+
+test "a shell that ended starts again with Enter, and nothing else reaches it" {
+    let s = at_rest()
+    update(mut s, .OpenTab(.Terminal))
+    s.settle()
+    s.hear_term(0, .Shell, .Ended { why: "" })
+    let _ = asked(mut s)
+    update(mut s, .TermAsk { thread: 0, kind: .Shell, ask: .Type { text: "x" } })
+    s.settle()
+    assert asked(mut s).is_empty()
+    update(mut s, .TermAsk { thread: 0, kind: .Shell, ask: .Press { key: "Enter" } })
+    s.settle()
+    let again = asked(mut s)
+    assert again.len() == 1 && again[0] is .Open { .. }
+}
+
+test "closing a thread ends its terminals" {
+    let s = at_rest()
+    update(mut s, .OpenTab(.Terminal))
+    s.settle()
+    let _ = asked(mut s)
+    update(mut s, .CloseThread(0))
+    assert asked(mut s) == [gush.core.TermAsk.Close] && s.terms.is_empty()
+}
+
+test "selected text keeps its columns, and loses the spaces at the end" {
+    let t = OpenTerm { thread: 0, kind: .Shell }
+    t.view.take(.Drew { rows: 2, cols: 12, whole: true, cursor: .Hidden, title: "", back: 0, above: 0, lines: [
+        gush.core.TermRow { at: 0, runs: [gush.core.TermRun { at: 0, to: 4, text: "漢字" }, gush.core.TermRun { at: 6, to: 9, text: "end" }] }
+        gush.core.TermRow { at: 1, runs: [gush.core.TermRun { at: 2, to: 6, text: "two " }] }
+    ] })
+    t.from = .Some(Cell { row: 1, col: 4 })
+    t.upto = Cell { row: 0, col: 2 }
+    assert t.selected() == "字  end\n  two"
+    t.from = .None
+    assert t.selected() == ""
+}
+
+test "keys go to the program, but for what's the window's own" {
+    assert pressed(.Char { ch: 99 }, ui.Mods { cmd: true }, false) == .Some(.Press { key: "c", ctrl: true })
+    assert pressed(.Char { ch: 99 }, ui.Mods { cmd: true }, true) is .None
+    assert pressed(.Tab, ui.Mods { shift: true }, false) == .Some(.Press { key: "Tab", shift: true })
+    assert pressed(.Space, ui.Mods {}, false) == .Some(.Type { text: " " })
+    assert pressed(.F { n: 5 }, ui.Mods {}, false) == .Some(.Press { key: "F5" })
+    assert pressed(.Char { ch: 97 }, ui.Mods {}, false) is .None
+}
+
+test "icons from terminal fonts leave an empty place" {
+    assert without_icons("a\u{e0b0}b 漢\u{f0001}") == "a b 漢 " && without_icons("plain") == "plain"
+}
+
+test "the known colours, and a colour as numbers" {
+    assert known_colour(196, true) == 0xff0000 && known_colour(16, true) == 0 && known_colour(255, true) == 0xeeeeee && known_colour(1, true) != known_colour(1, false)
+    for c in [0x000000u32, 0xffffff, 0x202124, 0x7aa8f5] { assert rgb_of(hex(c)) == c }
+}

@@ -1,0 +1,160 @@
+/// Finding an agent's program and starting it the right way on each system.
+namespace gush.engine
+
+/// A program and its arguments, ready to start.
+pub struct Found {
+    pub program: str
+    pub args: Vec<str>
+    /// Used instead of `args` when `cmd` has to run it, because `cmd` has its own rules for quotes.
+    pub raw: Option<str> = .None
+}
+
+/// Finds `launch.program` the way a terminal does.
+pub fn find_program(launch: gush.harness.Launch, env: Vec<str>) -> Found needs { std.sys.Fs } fails { Trouble } {
+    let name = launch.program
+    for dir in search_folders(env) {
+        let place = gush.link.join(dir, name)
+        if !on_windows() {
+            if can_run(place) { return Found { program: place, args: launch.args.clone() } }
+            continue
+        }
+        for end in [".exe", ".cmd", ".bat"] {
+            let full = "$place$end"
+            if !is_file(full) { continue }
+            if end == ".exe" { return Found { program: full, args: launch.args.clone() } }
+            return open_script(full, launch.args, env)?
+        }
+    }
+    fail Trouble { why: "$name isn't installed, or Gush can't find it" }
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) ?? return false
+    (try std.sys.Fs.stat(real)) is .Ok(info) && info.kind is .File
+}
+
+/// On Mac and Linux a program is a file someone is allowed to run.
+priv fn can_run(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) ?? return false
+    (try std.sys.Fs.stat(real)) is .Ok(info) && info.kind is .File && (info.mode & 73) != 0
+}
+
+/// The folders in PATH, and then the usual places. A window opened from the desktop, mostly on a Mac, gets
+/// a much shorter PATH than a terminal does.
+priv fn search_folders(env: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let flavor = std.path.host_flavor()
+    for dir in std.path.split_paths_in(flavor, env_value(env, "PATH")) { if std.path.is_abs_in(flavor, dir) { out.push(dir.clone()) } }
+    let home = env_value(env, if on_windows() { "USERPROFILE" } else { "HOME" })
+    if home.is_empty() { return out }
+    let more: Vec<str> = if on_windows() {
+        [gush.link.join(env_value(env, "APPDATA"), "npm"), gush.link.join(home, ".local\\bin"), gush.link.join(home, ".bun\\bin"), gush.link.join(env_value(env, "LOCALAPPDATA"), "agy\\bin"), gush.link.join(env_value(env, "LOCALAPPDATA"), "omp"), gush.link.join(env_value(env, "LOCALAPPDATA"), "Programs\\OpenAI\\Codex\\bin")]
+    } else {
+        ["$home/.local/bin", "$home/.bun/bin", "$home/.npm-global/bin", "$home/.opencode/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+    }
+    for dir in more { if std.path.is_abs_in(flavor, dir) && !out.contains(dir) { out.push(dir.clone()) } }
+    out
+}
+
+/// npm installs programs on Windows as small `.cmd` files. Most only pass everything on to a real program,
+/// so start that one: `cmd` would read signs in the arguments as its own.
+priv fn open_script(script: str, args: Vec<str>, env: Vec<str>) -> Found needs { std.sys.Fs } fails { Trouble } {
+    let bytes = std.sys.Fs.read_regular_bounded(script, 65_536) catch { std.sys.IoError { .. } => fail Trouble { why: "$script can't be read" } }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let folder = gush.link.parent(script)
+    if script_target(text) is .Some(inside) {
+        let target = gush.link.join(folder, inside)
+        if is_file(target) {
+            if target.lower().ends_with(".exe") { return Found { program: target, args: args.clone() } }
+            let node = gush.link.join(folder, "node.exe")
+            if !is_file(node) { node = find_exe("node", env) }
+            if !node.is_empty() {
+                let all: Vec<str> = [target]
+                for a in args { all.push(a.clone()) }
+                return Found { program: node, args: all }
+            }
+        }
+    }
+    let system = env_value(env, "SystemRoot")
+    let shell = if system.is_empty() { "cmd.exe" } else { gush.link.join(gush.link.join(system, "System32"), "cmd.exe") }
+    Found { program: shell, args: args.clone(), raw: .Some("/d /s /c \"${cmd_line(script, args)?}\"") }
+}
+
+priv fn find_exe(name: str, env: Vec<str>) -> str needs { std.sys.Fs } {
+    for dir in search_folders(env) {
+        let full = gush.link.join(dir, "$name.exe")
+        if is_file(full) { return full }
+    }
+    ""
+}
+
+/// What an npm `.cmd` file passes everything on to, as a path from the file's own folder. `None` when the
+/// file does anything else.
+pub fn script_target(text: str) -> Option<str> {
+    if !text.contains("dp0") { return .None }
+    let found: Option<str> = .None
+    for line in text.lines() {
+        if !line.trim().ends_with("%*") { continue }
+        // The end is always the same: "%dp0%\node_modules\name\cli.js" %*
+        let parts = line.split("\"")
+        let n = parts.len()
+        if n < 3 || parts[n - 1].trim() != "%*" || !parts[n - 3].trim().is_empty() || found is .Some(_) { return .None }
+        let path = parts[n - 2].clone()
+        let start = if path.starts_with("%dp0%\\") { 6 } else if path.starts_with("%~dp0\\") { 6 } else { return .None }
+        let inside = path[start..].clone()
+        let low = inside.lower()
+        let script = low.ends_with(".js") || low.ends_with(".cjs") || low.ends_with(".mjs")
+        let by_node = n > 4 && parts[n - 4] == "%_prog%"
+        if inside.contains("%") || !(low.ends_with(".exe") || (script && by_node)) { return .None }
+        found = .Some(inside)
+    }
+    found
+}
+
+/// The command for `cmd /d /s /c`. Everything is in quotes, where `cmd` leaves signs like & alone. It still
+/// reads % and quotes there and nothing prevents that, so those are refused.
+pub fn cmd_line(script: str, args: Vec<str>) -> str fails { Trouble } {
+    let line = ""
+    let all: Vec<str> = [script.clone()]
+    for a in args { all.push(a.clone()) }
+    for a in all {
+        for bad in ["\"", "%", "\r", "\n", "\u{0}"] {
+            if a.contains(bad) { fail Trouble { why: "$script can't safely be given what it needs, because of a ${named(bad)} in it" } }
+        }
+        if !line.is_empty() { line.push(" ") }
+        line.push("\"$a")
+        // A \ right before the closing quote would undo it.
+        if a.ends_with("\\") { line.push("\\") }
+        line.push("\"")
+    }
+    line
+}
+
+priv fn named(sign: str) -> str { if sign == "\"" { "quote" } else if sign == "%" { "%" } else { "line break" } }
+
+/// What agents get as their environment: the user's own, without the traces of a Claude Code session that
+/// Gush itself may have been started from. An agent that finds those thinks it's part of that session.
+pub fn agent_env() -> Vec<str> needs { std.sys.Env } {
+    let all: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if name.upper() != gush.core.THREAD_ENV && name != MAC_CACHE { all.push("$name=$value") } }
+    without_session(all)
+}
+
+pub fn without_session(all: Vec<str>) -> Vec<str> {
+    let inside = all.any({ e => sets(e, "CLAUDECODE") || sets(e, "CLAUDE_CODE_ENTRYPOINT") || sets(e, "CLAUDE_CODE_SESSION_ID") })
+    // Outside a session these are the user's own settings, such as which cloud Claude Code should use.
+    if !inside { return all.clone() }
+    all.filter { e =>
+        !(e.starts_with("CLAUDE_CODE_") || sets(e, "CLAUDECODE") || sets(e, "CLAUDE_PID") || sets(e, "CLAUDE_EFFORT") || sets(e, "AI_AGENT"))
+    }
+}
+
+/// Whether `entry`, written `NAME=value`, is about `name`. Windows doesn't mind capitals there.
+fn sets(entry: str, name: str) -> bool {
+    if on_windows() { entry.lower().starts_with("${name.lower()}=") } else { entry.starts_with("$name=") }
+}
+
+pub fn env_value(env: Vec<str>, name: str) -> str {
+    for e in env { if sets(e, name) { return e[name.len() + 1..].clone() } }
+    ""
+}

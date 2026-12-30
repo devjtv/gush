@@ -1,0 +1,135 @@
+/// The accounts an agent can use, and how much of each plan is gone. Only Claude Code and Codex have these.
+namespace gush.core
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Span { Hours, Week }
+
+/// One limit of a plan. `used` is a percentage.
+@derive(Copy, Eq, std.Show, std.Json)
+pub struct Limit { pub span: Span, pub used: f64, pub resets_ms: u64 = 0 }
+
+/// What's known about one account. The one an agent had before Gush is called "".
+@derive(Eq, std.Show, std.Json)
+pub struct AccountLook {
+    pub agent: Agent
+    pub account: str = ""
+    pub signed_in: bool = false
+    /// The agent itself says that nobody is. Not signed in without this can also mean that it's set up in another way, such as with a key.
+    pub signed_out: bool = false
+    /// The address it's signed in with, and the plan's name.
+    pub who: str = ""
+    pub plan: str = ""
+    pub limits: Vec<Limit> = []
+    /// When this was heard.
+    pub at_ms: u64 = 0
+}
+
+/// An account Gush made a folder for. `name` is what someone called it, or "" for its address.
+@derive(Eq, std.Show, std.Json)
+pub struct KeptAccount { pub id: str, pub name: str = "" }
+
+/// What a window asks about accounts.
+@derive(Eq, std.Show, std.Json)
+pub enum AccountAsk {
+    /// The accounts this window shows, all of them each time, with the one in use for each agent.
+    Watch { accounts: Vec<AccountRef> }
+    /// Someone is looking: hear how full they are now.
+    Look { agent: Agent }
+    /// Starts the agent's own sign-in for a new account.
+    SignIn { agent: Agent, account: str }
+    Cancel { account: str }
+    /// Signs out and removes the folder Gush made. The first account can't be removed.
+    Remove { agent: Agent, account: str }
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct AccountRef { pub agent: Agent, pub account: str = "", pub used: bool = false }
+
+@derive(Eq, std.Show, std.Json)
+pub enum AccountSays {
+    /// Someone has to sign in on this page.
+    Waiting { page: str }
+    SignedIn
+    /// Signing in went wrong. Without a reason someone cancelled it.
+    Failed { why: str }
+    Removed
+    Stays { why: str }
+}
+
+pub fn has_accounts(a: Agent) -> bool { a == .Claude || a == .Codex }
+
+/// Folders are named after them, so nothing else gets in.
+pub fn is_account_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 40 { return false }
+    for i in 0..id.len() { let b = id.byte(i); if !(std.text.is_ascii_alnum(b) || b == '-') { return false } }
+    true
+}
+
+pub const LOOK_OLD_MS: u64 = 900_000
+
+pub fn Span.length_ms(s: Span) -> u64 { match s { .Hours => 18_000_000, .Week => 604_800_000 } }
+
+pub fn Span.title(s: Span) -> str { match s { .Hours => "5h", .Week => "Week" } }
+
+pub fn Span.said(s: Span) -> str { match s { .Hours => "5-hour", .Week => "weekly" } }
+
+/// Someone is signed in, but there's no plan that has limits. A subscription that ended looks like this.
+/// With a plan's name but no limits it only didn't answer about them.
+pub fn AccountLook.no_plan(a: AccountLook) -> bool { a.signed_in && a.limits.is_empty() && (a.plan.is_empty() || a.plan == "Free") }
+
+/// How much is used at `now`: nothing, once it was reset.
+pub fn Limit.at(l: Limit, now: u64) -> f64 { if l.resets_ms > 0 && now >= l.resets_ms { 0.0 } else { std.f64.clamp(l.used, 0.0, 100.0) } }
+
+/// How much of the time has passed, from 0 to 1. None when nobody said when it resets.
+pub fn Limit.passed(l: Limit, now: u64) -> Option<f64> {
+    if l.resets_ms == 0 || now >= l.resets_ms { return .None }
+    .Some(std.f64.clamp(1.0 - (l.resets_ms - now).to_f64() / l.span.length_ms().to_f64(), 0.0, 1.0))
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum Heat { Plain, Warm, Hot }
+
+/// Amber from 75% when it's used faster than the time passes, and red from 90%.
+pub fn Limit.heat(l: Limit, now: u64) -> Heat {
+    let used = l.at(now)
+    if used >= 90.0 { return .Hot }
+    if used >= 75.0 && used / 100.0 > (l.passed(now) ?? 0.0) { .Warm } else { .Plain }
+}
+
+/// The limit that's used up. With two of them it's the one that takes longest.
+pub fn AccountLook.used_up(a: AccountLook, now: u64) -> Option<Limit> {
+    let found: Option<Limit> = .None
+    for l in a.limits { if l.at(now) >= 99.95 && (found is .None || (found is .Some(f) && l.resets_ms > f.resets_ms)) { found = .Some(l) } }
+    found
+}
+
+/// Whether it can be worked with for a while.
+pub fn AccountLook.has_room(a: AccountLook, now: u64) -> bool { a.signed_in && !a.limits.is_empty() && a.fullest(now) < 90.0 }
+
+/// Its fullest limit, which is the one that stops it.
+pub fn AccountLook.fullest(a: AccountLook, now: u64) -> f64 {
+    let out = 0.0
+    for l in a.limits { out = std.f64.max(out, l.at(now)) }
+    out
+}
+
+pub fn AccountLook.is_old(a: AccountLook, now: u64) -> bool { now > a.at_ms + LOOK_OLD_MS }
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The time on the clock then: "15:40", or "Fri 09:00" when that isn't today. `zone_ms` is how far local time is ahead.
+pub fn clock_said(now: u64, then: u64, zone_ms: i64) -> str {
+    let (here, there) = ((now.to_i64() + zone_ms).to_u64(), (then.to_i64() + zone_ms).to_u64())
+    let minutes = there / 60_000 % 1440
+    let time = "${two(minutes / 60)}:${two(minutes % 60)}"
+    let names: [str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+    if here / 86_400_000 == there / 86_400_000 { time } else { "${names[(there / 86_400_000) % 7]} $time" }
+}
+
+/// How long until then: "5m", "2h 10m", "1d 8h".
+pub fn left_said(now: u64, then: u64) -> str {
+    let m = (then - std.num.min(now, then) + 59_999) / 60_000
+    if m < 60 { return "${std.num.max(1, m)}m" }
+    if m < 1440 { return if m % 60 == 0 { "${m / 60}h" } else { "${m / 60}h ${m % 60}m" } }
+    if m / 60 % 24 == 0 { "${m / 1440}d" } else { "${m / 1440}d ${m / 60 % 24}h" }
+}

@@ -1,0 +1,33 @@
+/// The words agents use for our choices. They stay the same even when the window's words change.
+namespace gush.toolbox
+
+pub const AGENTS: [gush.core.Agent; 6] = [.Claude, .Codex, .OpenCode, .OhMyPi, .Pi, .Antigravity]
+pub const PERMISSIONS: [gush.core.Permission; 4] = [.PlanOnly, .AskFirst, .EditFreely, .FullAccess]
+pub const STATUSES: [gush.core.Status; 5] = [.Idle, .Working, .NeedsYou, .Finished, .Failed]
+
+pub fn agent_word(a: gush.core.Agent) -> str {
+    match a { .Claude => "claude", .Codex => "codex", .OpenCode => "opencode", .OhMyPi => "omp", .Pi => "pi", .Antigravity => "agy" }
+}
+
+pub fn permission_word(p: gush.core.Permission) -> str {
+    match p { .PlanOnly => "plan-only", .AskFirst => "ask-first", .EditFreely => "edit-freely", .FullAccess => "full-access" }
+}
+
+pub fn status_word(s: gush.core.Status) -> str {
+    match s { .Idle => "idle", .Working => "working", .NeedsYou => "needs-a-person", .Finished => "finished", .Failed => "failed" }
+}
+
+pub fn agent_named(word: str) -> Option<gush.core.Agent> {
+    for a in AGENTS { if agent_word(a) == word { return .Some(a) } }
+    .None
+}
+
+pub fn permission_named(word: str) -> Option<gush.core.Permission> {
+    for p in PERMISSIONS { if permission_word(p) == word { return .Some(p) } }
+    .None
+}
+
+pub fn status_named(word: str) -> Option<gush.core.Status> {
+    for s in STATUSES { if status_word(s) == word { return .Some(s) } }
+    .None
+}

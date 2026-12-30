@@ -1,0 +1,45 @@
+namespace gush
+
+test "tables, with what's in them read as cells" {
+    let parts = prose_parts("Before\n| A | B |\n|:--|--:|\n| one | 2 |\n| a\\|b | |\nAfter")
+    assert parts.len() == 8 && parts[1].kind == .Cell && parts[1].text == "A" && parts[1].face == TEXT_BOLD
+    assert !parts[1].right && parts[2].right && parts[3].text == "one" && parts[4].text == "2" && parts[5].text == "a|b" && parts[6].text == ""
+    assert parts[3].row != parts[1].row && parts[7].kind == .Plain && parts[7].text == "After"
+    // Copied into a spreadsheet, each cell goes in its own.
+    assert parts[4].gap == "\t"
+    // While it's still being written, or when the counts differ, it's text.
+    for half in ["| A | B |", "| A | B |\n| on", "| A | B |\n|--|", "a | b\n--|--"] { for p in prose_parts(half) { assert p.kind == .Plain } }
+    // A row with too few or too many cells.
+    let odd = prose_parts("|A|B|\n|-|-|\n|1|\n|1|2|3|")
+    assert odd.len() == 6 && odd[3].text == "" && odd[5].text == "2"
+    // In code it stays code.
+    for p in prose_parts("```\n| A | B |\n|--|--|\n```") { assert p.kind == .Code }
+}
+
+test "lists go in and count" {
+    let parts = prose_parts("1. one\n   - in it\n10) ten\n* star\n> said\n1.5 is a number\n2026. ")
+    assert parts[0].kind == .Point && parts[0].sign == "1." && parts[0].text == "one"
+    assert parts[1].kind == .Point && parts[1].sign == "" && parts[1].deep > 0.0 && parts[1].text == "in it"
+    assert parts[2].sign == "10)" && parts[3].text == "star" && parts[4].kind == .Quote && parts[4].text == "said" && parts[5].kind == .Plain
+}
+
+test "links, and only to pages" {
+    for (text, said, url) in [
+        ("[guide](https://example.com/a)", "guide", "https://example.com/a"),
+        ("https://example.com/a.", "https://example.com/a", "https://example.com/a"),
+        ("https://example.com/a_(b)", "https://example.com/a_(b)", "https://example.com/a_(b)"),
+        ("<https://example.com/a>", "https://example.com/a", "https://example.com/a"),
+        ("[bank.com](https://example.com/a)", "https://example.com/a", "https://example.com/a"),
+    ] {
+        let got = link_at(text, 0)
+        assert got is .Some(l) && l.said == said && l.url == url
+    }
+    for bad in ["[a](file:///c:/x)", "[a](javascript:alert)", "[a](notes.md)", "[a] (https://example.com/a)", "[a](https://example.com/a", "https://"] { assert link_at(bad, 0) is .None }
+    assert read_text("See [the guide](https://example.com/a), then go") == "See the guide, then go"
+}
+
+test "columns share what there is" {
+    assert column_widths([50.0, 60.0], 200.0) == [50.0, 60.0]
+    assert column_widths([50.0, 400.0], 200.0) == [50.0, 150.0]
+    assert column_widths([300.0, 40.0, 400.0], 240.0) == [100.0, 40.0, 100.0]
+}

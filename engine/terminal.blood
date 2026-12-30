@@ -1,0 +1,385 @@
+/// Real terminals. Each has a task of its own that runs the program, reads what it draws, and hands on only the
+/// rows that changed, a few dozen times a second at most. So a spinner can't flood a slow link, and the terminal
+/// goes on when every window is closed.
+namespace gush.engine
+
+/// What a new terminal's task is given.
+linear struct TermStart {
+    orders: std.sync.Channel<ToTerm>
+    launch: gush.harness.Launch
+    folder: str
+    env: Vec<str>
+    data: str
+    thread: u64
+    kind: gush.core.TermKind
+    run: u64
+    size: gush.core.TermAsk
+    agent: gush.core.Agent
+    /// `""` for a shell, which has nothing to do with accounts.
+    account: str
+}
+
+enum ToTerm {
+    Ask { ask: gush.core.TermAsk }
+    /// A window missed something, so everything has to be said again.
+    Again
+}
+
+struct FromTerm { thread: u64, kind: gush.core.TermKind, run: u64, says: gush.core.TermSays }
+
+/// A terminal that's running, as the main loop knows it.
+linear struct Term {
+    thread: u64
+    kind: gush.core.TermKind
+    run: u64
+    orders: std.sync.Sink<ToTerm>
+    closing: bool
+    /// Windows that had too much waiting to be given the latest.
+    missed: Vec<u64>
+}
+
+/// Between two pictures, when it keeps drawing.
+const DRAW_NS: u64 = 25_000_000
+/// While it's lively, how long to listen for what it draws before looking for what was pressed.
+const TERM_BUSY_MS: i64 = 6
+const TERM_IDLE_NS: u64 = 50_000_000
+const TERM_QUIET_NS: u64 = 1_000_000_000
+const MOST_ROWS: u64 = 400
+const MOST_COLS: u64 = 600
+/// Pictures waiting for the main loop. When it's behind, the next picture simply shows more at once.
+const PICTURES: u64 = 64
+
+fn drop_term_start(move s: TermStart) {
+    let TermStart { orders, .. } = move s
+    std.sync.Channel.release(move orders)
+}
+
+fn term_task(starts: std.sync.Channel<TermStart>, up: std.sync.Channel<FromTerm>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } {
+    match starts.try_recv() {
+        .Ok(got) => {
+            let TermStart { orders, launch, folder, env, data, thread, kind, run, size, agent, account } = move got
+            defer std.sync.Channel.release(move orders)
+            let why = run_term(orders, launch, folder, env, agent, account, data, thread, kind, run, size, up, waker) catch { Trouble { why } => "It couldn't be opened: $why." }
+            let _ = up.send(FromTerm { thread, kind, run, says: .Ended { why } })
+            waker.wake()
+        },
+        .Err(_) => {},
+    }
+}
+
+priv fn fair(n: u64, most: u64) -> u64 { std.num.max(2, std.num.min(n, most)) }
+
+priv fn run_term(orders: std.sync.Channel<ToTerm>, launch: gush.harness.Launch, folder: str, env: Vec<str>, agent: gush.core.Agent, account: str, data: str, thread: u64, kind: gush.core.TermKind, run: u64, size: gush.core.TermAsk, up: std.sync.Channel<FromTerm>, waker: std.sys.Waker) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } fails { Trouble } {
+    let .Open { rows, cols, ink, paper } = size else { return "" }
+    if !((try std.sys.Fs.stat(std.sys.Fs.resolve(folder) ?? "")) is .Ok(info) && info.kind is .Dir) { fail Trouble { why: "the folder $folder isn't there" } }
+    let own = account_env(data, env, agent, account)?
+    let ready = with_helper(launch, data)?
+    let found = if std.path.is_abs(ready.program) { Found { program: ready.program.clone(), args: ready.args.clone() } } else { find_program(ready, env)? }
+    let screen = vt.Terminal.new(fair(rows, MOST_ROWS), fair(cols, MOST_COLS))
+    wear(mut screen, ink, paper)
+    let options = pty.SpawnOptions.new(pty.WinSize.new(screen.rows().to_u16(), screen.cols().to_u16()))
+    options.cwd = folder.clone()
+    options.raw_win_args = found.raw.clone()
+    options.env = pty.EnvPolicy.Clear(term_env(with_path_of(found.program, own), launch))
+    let child = pty.Pty.spawn(found.program, found.args, options) catch { std.sys.IoError { .. } => fail Trouble { why: "${launch.program} didn't start" } }
+    let seen = Seen {}
+    let chunk = std.bytes.Bytes.new()
+    let events: Vec<vt.Event> = []
+    let active_at = std.sys.Clock.now()
+    let drawn_at: u64 = 0
+    let dirty = true
+    loop {
+        let now = std.sys.Clock.now()
+        let busy = now - active_at < TERM_QUIET_NS
+        match orders.recv_timeout(if busy || dirty { 0 } else { TERM_IDLE_NS }) {
+            .Ok(.Again) => { seen.whole = true; dirty = true; continue },
+            .Ok(.Ask { ask }) => {
+                if ask is .Close { break }
+                active_at = now
+                // A key by itself changes nothing. What it shows comes from the program, and shouldn't have to wait.
+                if !(ask is .Press { .. } | .Type { .. } | .Paste { .. }) || screen.viewport_offset() > 0 { dirty = true }
+                if ask is .Open { .. } { seen.whole = true }
+                obey(mut child, mut screen, ask)
+                continue
+            },
+            .Err(.Closed) => break,
+            .Err(.Timeout) => {},
+        }
+        chunk.clear()
+        let over = false
+        match try child.read_within(mut chunk, std.time.millis(if busy { TERM_BUSY_MS } else { 0 })) {
+            .Ok(0) => over = true,
+            .Ok(_) => {
+                screen.feed(chunk.view_of())
+                active_at = std.sys.Clock.now()
+                dirty = true
+            },
+            .Err(e) => if !(e.kind is .TimedOut) { over = true },
+        }
+        events.clear()
+        screen.drain_events(mut events)
+        // Programs ask the terminal things, such as its colours, and wait for the answer.
+        for e in events { if e is .Reply(bytes) { child.write_all(bytes.view_of()) ?? () } }
+        let late = std.sys.Clock.now()
+        // Halfway through drawing one picture it says so, and then that's worth waiting for.
+        let halfway = screen.modes().sync_output && late - drawn_at < 200_000_000
+        if dirty && (over || (late - drawn_at >= DRAW_NS && !halfway)) {
+            if up.len() < PICTURES {
+                let says = picture(screen, mut seen)
+                let _ = up.send(FromTerm { thread, kind, run, says })
+                waker.wake()
+                dirty = false
+                drawn_at = late
+            }
+        }
+        if over { break }
+    }
+    let _ = child.kill_and_close()
+    ""
+}
+
+/// What an ordinary terminal says about itself, and what the agent needs from us.
+priv fn term_env(env: Vec<str>, launch: gush.harness.Launch) -> Vec<(str, str)> {
+    let all = env.filter { e => !sets(e, "TERM") && !sets(e, "COLORTERM") && !sets(e, "TERM_PROGRAM") && !sets(e, "NO_COLOR") }
+    all.push("TERM=xterm-256color")
+    all.push("COLORTERM=truecolor")
+    all.push("TERM_PROGRAM=Gush")
+    for own in launch.env { all.retain({ e => !sets(e, own.name) }); all.push("${own.name}=${own.value}") }
+    let out: Vec<(str, str)> = []
+    for e in all {
+        // Windows keeps a few with a name that begins with `=`.
+        let at = e[1..].find("=") ?? continue
+        out.push((e[0..at + 1].clone(), e[at + 2..].clone()))
+    }
+    out
+}
+
+priv fn rgb(c: u32) -> vt.Rgb { vt.Rgb { r: ((c >> 16) & 255).to_u8(), g: ((c >> 8) & 255).to_u8(), b: (c & 255).to_u8() } }
+
+/// So a program that asks hears what the window really looks like.
+priv fn wear(mut screen: vt.Terminal, ink: u32, paper: u32) {
+    let p = vt.Palette.default_dark()
+    p.base_fg = rgb(ink)
+    p.base_bg = rgb(paper)
+    p.base_cursor = rgb(ink)
+    screen.set_palette(move p)
+    let light = (paper & 255) + ((paper >> 8) & 255) + ((paper >> 16) & 255) > 382
+    screen.set_color_scheme(if light { .Light } else { .Dark })
+}
+
+priv fn obey(mut child: pty.Pty, mut screen: vt.Terminal, ask: gush.core.TermAsk) needs { pty.PtySys, std.os.Libc } {
+    match ask {
+        .Open { rows, cols, ink, paper } => { wear(mut screen, ink, paper); fit(mut child, mut screen, rows, cols) },
+        .Size { rows, cols } => fit(mut child, mut screen, rows, cols),
+        .Press { key, shift, ctrl, alt } => {
+            let k = key_called(key) ?? return
+            screen.scroll(.Bottom)
+            let bytes = screen.encode_key(vt.KeyEvent { key: k, mods: vt.KeyMods { shift, ctrl, alt } }, .Both)
+            child.write_all(bytes.view_of()) ?? ()
+        },
+        .Type { text } => { screen.scroll(.Bottom); child.write_all(std.bytes.of_str(text)) ?? () },
+        .Paste { text } => { screen.scroll(.Bottom); let bytes = screen.encode_paste(text); child.write_all(bytes.view_of()) ?? () },
+        .Wheel { by, row, col } => {
+            let m = screen.modes()
+            let up = by > 0
+            let times = if up { by } else { -by }
+            if !(m.mouse_tracking is .None) {
+                for _ in 0..std.num.min(times, 10) {
+                    let bytes = screen.encode_mouse(vt.MouseEvent { button: if up { .WheelUp } else { .WheelDown }, col, row })
+                    child.write_all(bytes.view_of()) ?? ()
+                }
+            } else if screen.is_alt_screen() {
+                for _ in 0..std.num.min(times, 10) {
+                    let bytes = screen.encode_key(vt.KeyEvent { key: if up { .Up } else { .Down } }, .None)
+                    child.write_all(bytes.view_of()) ?? ()
+                }
+            } else { screen.scroll(.Delta(by)) }
+        },
+        .Down => screen.scroll(.Bottom),
+        .Close => {},
+    }
+}
+
+priv fn fit(mut child: pty.Pty, mut screen: vt.Terminal, rows: u64, cols: u64) needs { pty.PtySys } {
+    let r = fair(rows, MOST_ROWS)
+    let c = fair(cols, MOST_COLS)
+    if r == screen.rows() && c == screen.cols() { return }
+    screen.resize(r, c)
+    child.resize(pty.WinSize.new(r.to_u16(), c.to_u16())) ?? ()
+}
+
+fn key_called(name: str) -> Option<vt.Key> {
+    let known: Option<vt.Key> = match name {
+        "Enter" => .Some(.Enter), "Tab" => .Some(.Tab), "Backspace" => .Some(.Backspace), "Escape" => .Some(.Escape), "Insert" => .Some(.Insert)
+        "Delete" => .Some(.Delete), "Left" => .Some(.Left), "Right" => .Some(.Right), "Up" => .Some(.Up), "Down" => .Some(.Down)
+        "Home" => .Some(.Home), "End" => .Some(.End), "PageUp" => .Some(.PageUp), "PageDown" => .Some(.PageDown)
+        _ => .None
+    }
+    if known is .Some(_) { return known }
+    if name.starts_with("F") && name.len() > 1 {
+        let n: Option<u64> = try std.num.parse_u64(name[1..])
+        return if n is .Some(f) && f >= 1 && f <= 24 { .Some(.F(f.to_u8())) } else { .None }
+    }
+    for c in name.chars() { return .Some(.Char(c)) }
+    .None
+}
+
+/// What the windows were last told.
+struct Seen { whole: bool = true, rows: u64 = 0, cols: u64 = 0, lines: Vec<gush.core.TermRow> = [] }
+
+/// The rows that are different from what was last told.
+fn picture(screen: vt.Terminal, mut seen: Seen) -> gush.core.TermSays {
+    let snap = screen.snapshot()
+    let whole = seen.whole || seen.rows != snap.size.rows || seen.cols != snap.size.cols
+    let now = [gush.core.TermRow { at, runs: runs_of(snap.rows[at], snap.size.cols) } for at in 0..snap.rows.len()]
+    let lines: Vec<gush.core.TermRow> = []
+    for r in now {
+        if whole { if !r.runs.is_empty() { lines.push(r.clone()) } } else if r.at >= seen.lines.len() || seen.lines[r.at] != r { lines.push(r.clone()) }
+    }
+    seen.whole = false
+    seen.rows = snap.size.rows
+    seen.cols = snap.size.cols
+    seen.lines = now
+    let cursor: gush.core.TermCursor = match snap.cursor {
+        .Visible { row, col, shape, .. } => match shape { .Block => .Block { row, col }, .Bar => .Bar { row, col }, .Underline => .Line { row, col } },
+        .Hidden | .ScrolledAway => .Hidden,
+    }
+    .Drew { rows: seen.rows, cols: seen.cols, whole, lines, cursor, title: screen.title().clone(), back: snap.scroll.viewport_offset, above: snap.scroll.scrollback_len }
+}
+
+/// A row as a window needs it: colours the right way round, and nothing for what's simply empty.
+priv fn runs_of(row: vt.RowSnapshot, cols: u64) -> Vec<gush.core.TermRun> {
+    let out: Vec<gush.core.TermRun> = []
+    // Colour without letters comes first, so letters are drawn over it.
+    for b in row.bg_spans {
+        let paper: u32 = match b.color { .Default => 0, .Indexed(i) => (1u32 << 24) | i.to_u32(), .Rgb { r, g, b: blue } => (2u32 << 24) | (r.to_u32() << 16) | (g.to_u32() << 8) | blue.to_u32() }
+        if paper != 0 { out.push(gush.core.TermRun { at: b.start_col, to: std.num.min(b.end_col, cols), text: "", paper }) }
+    }
+    for r in row.runs {
+        let a = r.style.attrs
+        let around = a & vt.ATTR_REVERSE != 0
+        let look: u32 = 0
+        if a & vt.ATTR_BOLD != 0 { look = look | gush.core.TERM_BOLD }
+        if a & vt.ATTR_DIM != 0 { look = look | gush.core.TERM_DIM }
+        if a & vt.ATTR_ITALIC != 0 { look = look | gush.core.TERM_ITALIC }
+        if a & vt.ATTR_STRIKE != 0 { look = look | gush.core.TERM_STRUCK }
+        if !(r.style.underline is .None) { look = look | gush.core.TERM_UNDER }
+        let hidden = a & vt.ATTR_HIDDEN != 0
+        let empty = r.text.trim().is_empty() && look & (gush.core.TERM_UNDER | gush.core.TERM_STRUCK) == 0
+        if (empty || hidden) && !around { continue }
+        let ink = colour_of(r.style.fg)
+        let paper: u32 = 0
+        if around {
+            paper = if ink == 0 { gush.core.TERM_AS_INK } else { ink }
+            ink = colour_of(r.style.bg)
+            if ink == 0 { ink = gush.core.TERM_AS_PAPER }
+        }
+        out.push(gush.core.TermRun { at: r.start_col, to: std.num.min(r.end_col, cols), text: if hidden { "" } else { r.text.clone() }, ink, paper, look })
+    }
+    out
+}
+
+priv fn colour_of(c: ui.tokens.PackedColor) -> u32 {
+    if c.is_default() { return 0 }
+    // Blood marks an exact colour with 3 and one of the 256 with 2. For windows that's 2 and 1.
+    let raw = c.raw()
+    match raw >> 24 { 3 => (2u32 << 24) | (raw & 0xffffff), 2 => (1u32 << 24) | (raw & 0xff), _ => raw }
+}
+
+/// The shell this person uses.
+fn shell_of(env: Vec<str>) -> gush.harness.Launch needs { std.sys.Fs } {
+    if on_windows() {
+        let newer = gush.harness.Launch { program: "pwsh", args: ["-NoLogo"] }
+        return if (try find_program(newer, env)) is .Ok(_) { newer } else { gush.harness.Launch { program: "powershell", args: ["-NoLogo"] } }
+    }
+    let own = env_value(env, "SHELL")
+    gush.harness.Launch { program: if own.is_empty() { "/bin/sh" } else { own }, args: ["-l"] }
+}
+
+// The main loop's side
+
+priv fn Hub.term_at(h: Hub, thread: u64, kind: gush.core.TermKind) -> Option<u64> {
+    for i in 0..h.terms.len_linear() { if h.terms[i].thread == thread && h.terms[i].kind == kind { return .Some(i) } }
+    .None
+}
+
+/// Whether the agent's own screen has the conversation just now.
+fn Hub.in_terminal(h: Hub, thread: u64) -> bool { h.term_at(thread, .Agent) is .Some(_) || h.wanted.any({ w => w.thread == thread && w.kind == .Agent }) }
+
+fn Hub.ask_term<T: Speaks>(mut h: Hub, conn: u64, at: u64, kind: gush.core.TermKind, ask: gush.core.TermAsk) needs { std.sys.Fs, std.sys.Clock } {
+    if h.term_at(at, kind) is .Some(i) {
+        if ask is .Close { h.terms[i].closing = true }
+        let _ = h.terms[i].orders.try_send(.Ask { ask: ask.clone() })
+        return
+    }
+    if ask is .Close { h.wanted.retain({ w => !(w.thread == at && w.kind == kind) }); return }
+    if !(ask is .Open { .. }) {
+        // Typed before it's there: it gets that first.
+        for w in mut h.wanted { if w.thread == at && w.kind == kind { w.early.push(ask.clone()) } }
+        return
+    }
+    let id = h.threads[at].setup.thread.clone()
+    let launch = shell_of(h.env)
+    if kind == .Agent {
+        let setup = h.threads[at].setup.clone()
+        if !h.threads[at].turn.session.is_empty() { setup.session = h.threads[at].turn.session.clone() }
+        let why = if h.threads[at].turn.working { "It's still working. Its terminal can open once it's done." } else if setup.session.is_empty() { "Send a message first. Then this conversation can go on in its terminal." } else { "" }
+        let own = Speaks.terminal<T>(setup)
+        if why.is_empty() && own is .None { why = "${setup.agent.title()} has no terminal for this." }
+        if !why.is_empty() { h.say(conn, .Term { thread: id, kind, says: .Ended { why } }); return }
+        if own is .Some(l) { launch = l.clone() }
+    }
+    h.wanted.retain({ w => !(w.thread == at && w.kind == kind) })
+    h.wanted.push(Wanted { thread: at, kind, launch, size: ask.clone(), early: [] })
+    // Two programs mustn't write in the same conversation, so the chat's ends first.
+    if kind == .Agent { h.close_agent(at) }
+}
+
+/// Terminals to start, once nothing is in the way.
+fn Hub.next_term(mut h: Hub) -> Option<TermStart> {
+    if h.stopping { return .None }
+    let i = h.wanted.find_index({ w => w.kind == .Shell || h.threads[w.thread].agent is .None }) ?? return .None
+    let w = h.wanted.remove(i) ?? return .None
+    h.runs += 1
+    let orders = std.sync.Channel.new<ToTerm>(0)
+    for ask in w.early { let _ = orders.send(.Ask { ask: ask.clone() }) }
+    h.terms.push_linear(Term { thread: w.thread, kind: w.kind, run: h.runs, orders: orders.sink(), closing: false, missed: [] })
+    .Some(TermStart { orders: move orders, launch: w.launch.clone(), folder: h.threads[w.thread].setup.folder.clone(), env: h.env.clone(), data: h.data.clone(), thread: w.thread, kind: w.kind, run: h.runs, size: w.size.clone(), agent: h.threads[w.thread].setup.agent, account: if w.kind == .Agent { h.account_of(h.threads[w.thread].setup.agent) } else { "" } })
+}
+
+struct Wanted { thread: u64, kind: gush.core.TermKind, launch: gush.harness.Launch, size: gush.core.TermAsk, early: Vec<gush.core.TermAsk> }
+
+fn drop_term(move t: Term) {
+    let Term { orders, .. } = move t
+    std.sync.Sink.close(orders)
+    std.sync.Sink.release(move orders)
+}
+
+fn Hub.take_picture(mut h: Hub, r: FromTerm) needs { std.sys.Fs, std.sys.Clock } {
+    let i = h.term_at(r.thread, r.kind) ?? return
+    if h.terms[i].run != r.run { return }
+    let id = h.threads[r.thread].setup.thread.clone()
+    let ended = r.says is .Ended { .. }
+    if r.says is .Drew { whole: true, .. } { h.terms[i].missed = [] }
+    for c in 0..h.conns.len_linear() {
+        if !h.conns[c].is_open() || !h.conns[c].follows_thread(r.thread) || h.terms[i].missed.contains(c) { continue }
+        // A window that reads slowly gets the newest picture when it has room, not every one in between.
+        if h.conns[c].out.waiting() > ROOM && !ended { h.terms[i].missed.push(c); continue }
+        h.say(c, .Term { thread: id.clone(), kind: r.kind, says: r.says.clone() })
+    }
+    if !ended { return }
+    if (try h.terms.swap_remove(i)) is .Ok(gone) { drop_term(move gone) }
+    if r.kind == .Agent && !h.stopping {
+        let _ = h.write_down(r.thread, .Notice { text: "This conversation was open in its terminal. What was said there isn't shown here, but the agent remembers it." })
+    }
+}
+
+/// Windows that missed a picture and have room again.
+fn Hub.catch_up(mut h: Hub) {
+    for i in 0..h.terms.len_linear() {
+        if h.terms[i].missed.is_empty() { continue }
+        let ready = h.terms[i].missed.all({ c => !h.conns[c].is_open() || h.conns[c].out.waiting() < ROOM / 2 })
+        if ready { h.terms[i].missed = []; let _ = h.terms[i].orders.try_send(.Again) }
+    }
+}

@@ -1,0 +1,13 @@
+namespace gush.core
+
+test "which Linux it is" {
+    assert linux_called("NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian\n") == "ubuntu"
+    assert linux_called("ID=pop\nID_LIKE=\"ubuntu debian\"") == "ubuntu"
+    assert linux_called("ID=\"opensuse-tumbleweed\"") == "suse" && linux_called("ID=rocky\nID_LIKE='rhel centos fedora'") == "redhat"
+    assert linux_called("ID=raspbian") == "raspberrypi" && linux_called("ID=something") == "linux" && linux_called("") == "linux"
+}
+
+test "every system has a logo" {
+    for (system, icon) in [("windows", "os-windows"), ("mac", "os-apple"), ("ubuntu", "os-ubuntu"), ("linux", "os-linux"), ("beos", "os-linux"), ("", "os-linux")] { assert system_icon(system) == icon }
+    assert is_computer_icon("pc-tower") && !is_computer_icon("search") && !is_computer_icon("")
+}

@@ -1,0 +1,166 @@
+/// The way back into earlier chats of a project: threads that were closed, and chats an agent had outside Gush.
+namespace gush
+
+/// One of them. `outside` says where in `State.pasts` it is, and otherwise it's the thread at `thread`.
+pub struct PastRow { pub title: str, pub agent: gush.core.Agent, pub model: str, pub at_ms: u64, pub thread: u64 = 0, pub outside: Option<(u64, u64)> = .None }
+
+/// How many show before "Show all", and how many after. Search finds the rest.
+pub const FEW_PAST: u64 = 5
+const MOST_PAST: u64 = 100
+/// Coming back to the page looks again, but not every time.
+const PAST_AGAIN_MS: u64 = 60_000
+
+/// The project's earlier chats, newest first.
+pub fn State.past_rows(s: State) -> Vec<PastRow> {
+    let out: Vec<PastRow> = []
+    let p = s.fresh.project
+    if p >= s.projects.len() { return out }
+    let q = (s.past_find ?? "").trim().clone()
+    for i in 0..s.threads.len() {
+        let t = s.threads[i]
+        if t.project == p && !s.is_open(i) && past_fits(t.title, t.agent, q) { out.push(PastRow { title: t.title.clone(), agent: t.agent, model: s.past_model_said(t.agent, t.model), at_ms: t.at_ms, thread: i }) }
+    }
+    for l in 0..s.pasts.len() {
+        if !gush.core.same_folder(s.pasts[l].folder, s.past_key(p, s.fresh.computer)) { continue }
+        for c in 0..s.pasts[l].chats.len() {
+            let chat = s.pasts[l].chats[c].clone()
+            if s.threads.any({ t => t.session == chat.session }) || !past_fits(chat.title, chat.agent, q) { continue }
+            out.push(PastRow { title: chat.title.clone(), agent: chat.agent, model: s.past_model_said(chat.agent, chat.model), at_ms: chat.at_ms, outside: .Some((l, c)) })
+        }
+    }
+    out.sort_by_key({ r => 0 - r.at_ms.to_i64() })
+    out
+}
+
+/// What a project's list is kept under. The same folder can be on two computers.
+fn State.past_key(s: State, project: u64, computer: u64) -> str { let f = s.folder_on(project, computer); if computer == 0 { f } else { "${s.computers[computer].name}:$f" } }
+
+/// Every word that's typed has to be in the title or the agent's name. Titles are sentences, so loose letters would fit nearly all of them.
+priv fn past_fits(title: str, a: gush.core.Agent, q: str) -> bool {
+    let all = std.text.ascii_lower_str("$title ${a.title()}").clone()
+    for word in std.text.ascii_lower_str(q).split(" ") { if !all.contains(word) { return false } }
+    true
+}
+
+/// Only names people know. An id nobody has a name for says nothing here.
+priv fn State.past_model_said(s: State, a: gush.core.Agent, word: str) -> str { if s.model_of(a, word) is .Some(m) { m.name } else { "" } }
+
+/// Asks for the chats of the project on the new-thread page.
+fn State.look_for_past(mut s: State) {
+    if !s.live || s.old_on(s.fresh.computer) || s.page != .New || s.fresh.project >= s.projects.len() { return }
+    let on = s.fresh.computer
+    let folder = s.folder_on(s.fresh.project, on)
+    if folder.is_empty() || (on > 0 && !s.far[on - 1].ready) { return }
+    let key = s.past_key(s.fresh.project, on)
+    for a in s.past_asked { if a.0 == key && s.now_ms < a.1 + PAST_AGAIN_MS { return } }
+    s.past_asked = [(a.0.clone(), a.1) for a in s.past_asked if a.0 != key]
+    s.past_asked.push((key, s.now_ms))
+    s.ask_on(on, .Past { folder })
+}
+
+pub fn State.take_past(mut s: State, list: gush.core.PastList) {
+    for l in mut s.pasts { if l.agent == list.agent && l.folder == list.folder { l.chats = list.chats.clone(); return } }
+    s.pasts.push(list.clone())
+}
+
+/// Makes a thread of a chat from outside Gush. The engine fetches what was said, and the agent starts with your next message.
+pub fn State.bring_back(mut s: State, row: PastRow) {
+    let .Some((l, c)) = row.outside else { update(mut s, .Open(row.thread)); return }
+    let chat = s.pasts[l].chats[c].clone()
+    let t = s.fresh.clone()
+    let (word, effort) = s.start_model(chat.agent)
+    t.id = "t${s.now_ms}-${s.threads.len()}"
+    t.title = chat.title.clone()
+    t.agent = chat.agent
+    t.session = chat.session.clone()
+    t.model = if s.model_of(chat.agent, chat.model) is .Some(_) { chat.model.clone() } else { word }
+    t.effort = effort
+    t.permission = s.settings.may(chat.agent)
+    t.at_ms = chat.at_ms
+    t.draft = ""
+    t.files = []
+    t.followed = false
+    t.closed = false
+    s.threads.push(move t)
+    let at = s.threads.len() - 1
+    s.page = .Threads
+    s.panes = [at]
+    s.focus = 0
+    s.projects[s.threads[at].project].awake = true
+    if s.live { s.orders.push(.BringBack(s.setup_of(at))) }
+}
+
+/// "3h" for a while, and a date once that says more.
+pub fn past_when(now_ms: u64, at_ms: u64) -> str {
+    let ago = now_ms - std.num.min(now_ms, at_ms)
+    if ago < 7 * 86_400_000 { return gush.core.ago(ago) }
+    let d = std.time.utc(std.time.Timestamp { ns: at_ms.to_i64() * 1_000_000 }).date
+    let year = std.time.utc(std.time.Timestamp { ns: now_ms.to_i64() * 1_000_000 }).date.year
+    let day: u8 = d.day
+    if d.year == year { "$day ${std.time.month_short(d.month)}" } else { "${std.time.month_short(d.month)} ${d.year}" }
+}
+
+const PAST_ROW: f32 = 34.0
+const PAST_HEAD: f32 = 34.0
+
+/// The list under the message box. `room` is how high it may be.
+pub fn past_list(s: State, mut v: ui.View<Msg>, width: f32, room: f32) {
+    let l = s.look
+    let rows = s.past_rows()
+    if (rows.is_empty() && s.past_find is .None) || room < PAST_HEAD + PAST_ROW * 2.0 { return }
+    let searching = s.past_find is .Some(_)
+    let all = s.past_all || searching
+    let shown = std.num.min(rows.len(), if all { MOST_PAST } else { FEW_PAST })
+    let more = !all && rows.len() > shown
+    let faint = v.style(ink(12.5, TEXT, l.faint))
+    v.col("past", ui.Box { w: .Fixed { pt: width }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: PAST_HEAD }, align: .Center, gap: 8.0, pad: ui.Insets { left: 17.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            if s.past_find is .Some(q) {
+                icon(s, mut v, "i", "search", .Faint)
+                v.field("q", "Find an earlier chat", q, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if q.is_empty() { l.faint } else { l.ink }), bg: .Some(l.sheet), pad: ui.Insets.xy(1.0, 0.0) }) }) { move text => .FindPast(.Some(move text)) }
+                v.on_key(.Escape, ui.Mods {}, .FindPast(.None))
+                tool(s, mut v, "x", "x", "Stop searching", false, l.sheet, .FindPast(.None))
+            } else {
+                v.text_box("t", "Earlier in ${s.projects[s.fresh.project].name}", .Hug, .Hug, faint)
+                v.space()
+                tool(s, mut v, "find", "search", "Find an earlier chat", false, l.sheet, .FindPast(.Some("")))
+            }
+        }
+        if rows.is_empty() { v.text("none", "No earlier chat fits that", v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(l.quiet), pad: ui.Insets.xy(17.0, 7.0) })) }
+        let tall = std.num.min(shown.to_f32() * PAST_ROW, std.num.max(PAST_ROW, room - PAST_HEAD - (if more { PAST_ROW } else { 0.0 })))
+        v.scroll("all", ui.Box { h: .Fixed { pt: tall } }) { mut v => for i in 0..shown { past_row(s, mut v, i, rows[i], width) } }
+        if more {
+            v.row("more", ui.Box { w: .Hug, h: .Fixed { pt: PAST_ROW }, align: .Center, pad: ui.Insets.xy(17.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+                v.on_click(.AllPast)
+                v.describe_label("Show all ${rows.len()} earlier chats")
+                v.text_box("t", "Show all ${rows.len()}", .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+            }
+        }
+    }
+}
+
+priv fn past_row(s: State, mut v: ui.View<Msg>, at: u64, r: PastRow, width: f32) {
+    let l = s.look
+    let font = ui.Font.sized(13.0, TEXT)
+    let small = ui.Font.sized(12.5, TEXT)
+    let faint = v.style(ui.Style { font: small, color: .Some(l.faint) })
+    let from = if r.outside is .Some(_) { "from ${r.agent.title()}" } else { "" }
+    let when = past_when(s.now_ms, r.at_ms)
+    // The time ends every row at the same place.
+    let when_w: f32 = 66.0
+    // In a narrow window only the title and the time are left.
+    let wide = width > 560.0
+    let model = if wide { r.model.clone() } else { "" }
+    let notes = if wide && !from.is_empty() { from } else { "" }
+    let taken = 34.0 + ICON_PT + 10.0 + when_w + (if model.is_empty() { 0.0 } else { v.measure_text(model, small) + 12.0 }) + (if notes.is_empty() { 0.0 } else { v.measure_text(notes, small) + 12.0 })
+    let title = fit(mut v, r.title, font, width - taken - 12.0)
+    v.row_ix(at, ui.Box { h: .Fixed { pt: PAST_ROW }, align: .Center, gap: 10.0, pad: ui.Insets.xy(17.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+        v.on_click(.BringBack(at))
+        v.describe_label("${r.title}, ${r.agent.title()}, $when")
+        icon(s, mut v, "a", agent_icon(r.agent), .Quiet)
+        v.text_box("t", title, .Fill, .Hug, v.style(ui.Style { font, color: .Some(l.ink) }))
+        if !notes.is_empty() { v.text_box("from", notes, .Hug, .Hug, faint) }
+        if !model.is_empty() { v.text_box("m", model, .Hug, .Hug, faint) }
+        v.row("when", ui.Box { w: .Fixed { pt: when_w - 10.0 }, justify: .End }) { mut v => v.text_box("t", when, .Hug, .Hug, faint) }
+    }
+}

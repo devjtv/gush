@@ -1,0 +1,102 @@
+/// The themes: plain colours first, then the ones with a scene. Each has a dark and a light version.
+namespace gush
+
+pub struct Theme { name: str, dark: Look, light: Look, scene: Option<Scene> = .None }
+
+pub fn Theme.look(t: Theme, dark: bool) -> Look { if dark { t.dark } else { t.light } }
+
+pub const THEMES: u64 = 14
+/// How many of them are plain colours. The rest have a scene.
+pub const PLAIN: u64 = 6
+
+/// The theme with this name, or the first one when there's none.
+pub fn theme_named(name: str) -> u64 {
+    for i in 0..THEMES { if theme(i).name == name { return i } }
+    0
+}
+
+/// Each look lists its surfaces from back to front (sidebar, conversation, raised), a line, and three
+/// strengths of ink; then the four status colours: needs you, working, finished, failed.
+pub fn theme(at: u64) -> Theme {
+    match at {
+        1 => Theme {
+            name: "Contrast"
+            dark: looks(true, [0x000000, 0x0A0A0A, 0x171717, 0x3A3A3A, 0xFFFFFF, 0xC9C9C9, 0xA8A8A8], [0xFFC02E, 0x5AA9FF, 0x3DDC84, 0xFF6B62])
+            light: looks(false, [0xEEEEEE, 0xFFFFFF, 0xFFFFFF, 0xBEBEBE, 0x000000, 0x3D3D3D, 0x595959], [0xA65F00, 0x0B57D0, 0x0B7A3B, 0xC5221F])
+        }
+        2 => Theme {
+            name: "Navy"
+            dark: looks(true, [0x14234A, 0x0C1730, 0x182A55, 0x2C4278, 0xE8EEFC, 0xB4C3E6, 0x9FB0D8], [0xFFB84D, 0x57C7FF, 0x5FD39A, 0xFF7F7A])
+            light: looks(false, [0xD6E1F5, 0xF3F7FE, 0xFFFFFF, 0xB6C7E6, 0x0E1F45, 0x354A78, 0x405279], [0xA35A00, 0x1558D6, 0x0F7A4A, 0xC22F3C])
+        }
+        3 => Theme {
+            name: "Moss"
+            dark: looks(true, [0x1C2A20, 0x141D17, 0x23342A, 0x3A4F40, 0xF1F0DF, 0xBCC8B0, 0xA5B39B], [0xF2B441, 0x78B7F5, 0x8FD66A, 0xF58570])
+            light: looks(false, [0xD9E3D0, 0xF8F8EF, 0xFFFFFB, 0xBFCDB3, 0x1B2A1D, 0x43563F, 0x475943], [0xA36200, 0x1F5FC4, 0x2F7D1E, 0xBA2233])
+        }
+        4 => Theme {
+            name: "Coffee"
+            dark: looks(true, [0x2B2019, 0x1E1611, 0x35281F, 0x523F32, 0xF7EBDC, 0xCDB9A4, 0xBAA48E], [0xFFC24D, 0x82B4F0, 0x86CB86, 0xFA7E68])
+            light: looks(false, [0xE8DAC5, 0xFBF5EA, 0xFFFCF5, 0xD0BC9F, 0x2C1D11, 0x5E4833, 0x634D37], [0x9E5F00, 0x2159B8, 0x2B7440, 0xB82434])
+        }
+        5 => Theme {
+            name: "Plum"
+            dark: looks(true, [0x2D1B36, 0x1D1224, 0x392344, 0x583A67, 0xF8E9F7, 0xD2B6D6, 0xBE9FC4], [0xFFBE55, 0x8DB2FF, 0x6FD3A2, 0xFF7A85])
+            light: looks(false, [0xEBDCEE, 0xFDF7FC, 0xFFFFFF, 0xD3BBD8, 0x2D1536, 0x5F4169, 0x674871], [0xA05600, 0x3357D1, 0x187547, 0xC02A48])
+        }
+        6 => Theme {
+            name: "Mountains", scene: .Some(.Mountains)
+            dark: looks(true, [0x111C2B, 0x17212F, 0x203043, 0x33465E, 0xEEF4FB, 0xC6D3E0, 0xB5C4D3], [0xF5B94F, 0x6FB4FF, 0x62CF95, 0xFF7F75])
+            light: looks(false, [0xE1EAF4, 0xF6F9FD, 0xFFFFFF, 0xC5D4E4, 0x132234, 0x35475C, 0x42546A], [0x864C00, 0x1A5BC8, 0x17744A, 0xBE2E33])
+        }
+        7 => Theme {
+            name: "Sea", scene: .Some(.Sea)
+            dark: looks(true, [0x0C1530, 0x111B38, 0x1B284C, 0x2F3F6A, 0xEDF2FE, 0xC3CDE8, 0xB1BDDC], [0xF5B94F, 0x6FB4FF, 0x62CF95, 0xFF7F75])
+            light: looks(false, [0xE8E6F4, 0xF9F8FD, 0xFFFFFF, 0xCFCBE4, 0x1C1D3C, 0x434465, 0x4F5073], [0x864C00, 0x1A5BC8, 0x17744A, 0xBE2E33])
+        }
+        8 => Theme {
+            name: "Forest", scene: .Some(.Forest)
+            dark: looks(true, [0x101B17, 0x16221D, 0x1F2F29, 0x344840, 0xEFF6F1, 0xC2D2CA, 0xB1C3BA], [0xF5B94F, 0x6FB4FF, 0x62CF95, 0xFF7F75])
+            light: looks(false, [0xE0EBE5, 0xF6FAF8, 0xFFFFFF, 0xC2D5CB, 0x14251D, 0x35493F, 0x43574C], [0x864C00, 0x1A5BC8, 0x17744A, 0xBE2E33])
+        }
+        9 => Theme {
+            name: "Northern lights", scene: .Some(.NorthernLights)
+            dark: looks(true, [0x0B1D28, 0x101F2B, 0x1A2E3C, 0x2C4858, 0xEDF6FA, 0xC0D3DC, 0xAFC4CE], [0xF5B94F, 0x6FB4FF, 0x62CF95, 0xFF7F75])
+            light: looks(false, [0xEAE9F6, 0xF9F9FD, 0xFFFFFF, 0xD0CEE8, 0x1D1C39, 0x434263, 0x504F73], [0x864C00, 0x1A5BC8, 0x17744A, 0xBE2E33])
+        }
+        10 => Theme {
+            name: "Dunes", scene: .Some(.Dunes)
+            dark: looks(true, [0x1D1724, 0x231C2B, 0x31273B, 0x4A3D55, 0xF8F0F5, 0xD4C7D4, 0xC5B6C6], [0xF5B94F, 0x6FB4FF, 0x62CF95, 0xFF7F75])
+            light: looks(false, [0xF5E8DB, 0xFDF8F2, 0xFFFFFF, 0xE2CDB8, 0x32201A, 0x583F35, 0x664C41], [0x864C00, 0x1A5BC8, 0x17744A, 0xBE2E33])
+        }
+        11 => Theme {
+            name: "Sky", scene: .Some(.Sky)
+            dark: looks(true, [0x120F26, 0x18152E, 0x241F42, 0x3A335F, 0xF2F0FD, 0xCBC6E6, 0xBAB4DA], [0xF5B94F, 0x6FB4FF, 0x62CF95, 0xFF7F75])
+            light: looks(false, [0xE3E6F7, 0xFBF6FA, 0xFFFFFF, 0xCBCEEA, 0x1D1B40, 0x44426C, 0x504E79], [0x864C00, 0x1A5BC8, 0x17744A, 0xBE2E33])
+        }
+        12 => Theme {
+            name: "Black hole", scene: .Some(.BlackHole)
+            dark: looks(true, [0x0C0A15, 0x110F1B, 0x1D1A2B, 0x35304A, 0xF5F1FB, 0xCBC4D9, 0xBAB2CA], [0xF5B94F, 0x6FB4FF, 0x62CF95, 0xFF7F75])
+            light: looks(false, [0xEFE8F3, 0xFBF8FC, 0xFFFFFF, 0xD8CCE2, 0x211A36, 0x483F61, 0x544A6E], [0x7A4500, 0x1A5BC8, 0x17744A, 0xBE2E33])
+        }
+        // After the language Gush is written in: the black, the red and the printed moons of its site.
+        13 => Theme {
+            name: "Blood", scene: .Some(.Blood)
+            dark: looks(true, [0x0A0A0A, 0x0F0E0E, 0x1A1818, 0x312C2C, 0xF2F0EF, 0xC6BFBE, 0xB3ABAA], [0xF5B94F, 0x6FB4FF, 0x62CF95, 0xFF7F75])
+            light: looks(false, [0xF4ECE8, 0xFCF9F7, 0xFFFFFF, 0xE2D3CE, 0x2A1214, 0x573A3C, 0x634547], [0x7A4500, 0x1A5BC8, 0x17744A, 0xBE2E33])
+        }
+        _ => Theme {
+            name: "Grey"
+            dark: looks(true, [0x1A1B1D, 0x212225, 0x2A2C2F, 0x393B3F, 0xECEDEE, 0xAFB2B7, 0x9A9EA4], [0xF0B24A, 0x6FA8FF, 0x62C48D, 0xF1746D])
+            light: looks(false, [0xECEDEF, 0xF8F8F9, 0xFFFFFF, 0xD7D9DD, 0x1C1E21, 0x4B5056, 0x565B62], [0xB56A00, 0x1F66D6, 0x1D8A4E, 0xC9362F])
+        }
+    }
+}
+
+priv fn looks(dark: bool, c: [u32; 7], st: [u32; 4]) -> Look {
+    Look {
+        dark
+        ground: hex(c[0]), sheet: hex(c[1]), raised: hex(c[2]), line: hex(c[3]), ink: hex(c[4]), quiet: hex(c[5]), faint: hex(c[6])
+        needs: hex(st[0]), working: hex(st[1]), finished: hex(st[2]), failed: hex(st[3])
+    }
+}

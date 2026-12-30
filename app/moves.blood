@@ -1,0 +1,130 @@
+/// How everything in Gush moves. One set of rules, so the whole window feels like one thing:
+///
+/// - What opens or closes in place grows and shrinks (`unfold`), and what's below moves with it.
+/// - What takes another's place fades in (`arrives`), without the old one lingering.
+/// - What floats above the window grows out of the button that opened it, and fades back.
+/// - What marks a choice travels to the new one.
+/// - Pointing at something answers at once. It isn't a change, so it doesn't move.
+///
+/// Blood does none of this when the system asks for less motion.
+namespace gush
+
+/// Opening, closing and sliding.
+pub const MOVE: motion.Token = motion.SETTLE
+/// Menus, switches and marks: small things that answer a click.
+pub const TOUCH: motion.Token = motion.SWIFT
+
+/// Something that opens in place. `tall` is how high its contents are, all of them. They're drawn for as
+/// long as any of it still shows.
+pub fn unfold(mut v: ui.View<Msg>, key: str, open: bool, tall: f32, body: |mut ui.View<Msg>| -> ()) {
+    match begin_unfold(mut v, key, open, tall) {
+        .Some { value } => { body(mut v); v.end(move value) }
+        .None => {}
+    }
+}
+
+/// The same for something that nests in itself, which can't use a block. When any of it
+/// shows, draw the contents and then end the group it gives you.
+pub fn begin_unfold(mut v: ui.View<Msg>, key: str, open: bool, tall: f32) -> Option<ui.Group> {
+    let now = v.spring("$key-tall", if open { tall } else { 0.0 }, MOVE)
+    let seen = v.spring("$key-seen", if open { 1.0 } else { 0.0 }, MOVE)
+    if !open && now < 0.5 { return .None }
+    let st = v.style(ui.Style { clip_children: true, opacity: std.f32.clamp(seen, 0.0, 1.0) })
+    .Some(v.open_col(key, ui.Box { h: .Fixed { pt: std.num.max(0.0, now) }, style: st }))
+}
+
+/// The arrow beside something that opens. It turns, so it's drawn as lines: pictures can't be turned.
+pub fn arrow(s: State, mut v: ui.View<Msg>, key: str, open: bool) {
+    let turned = std.f32.clamp(v.spring("$key-turn", if open { 1.0 } else { 0.0 }, MOVE), 0.0, 1.0) * 1.5707964
+    let ink = s.look.faint
+    v.canvas(key, ui.Size { w: ICON_PT, h: ICON_PT }) { mut p, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.35, ink, caps: ui.CAP_ROUND }
+        let tip = turn(2.0, 0.0, turned)
+        p.line(turn(-2.0, -4.0, turned), tip, st)
+        p.line(turn(-2.0, 4.0, turned), tip, st)
+    }
+    v.decorative()
+}
+
+/// A point around the middle of an icon, turned clockwise.
+priv fn turn(x: f32, y: f32, by: f32) -> ui.canvas.Pt {
+    let c = std.f32.cos(by)
+    let k = std.f32.sin(by)
+    spot(ICON_PT / 2.0 + x * c - y * k, ICON_PT / 2.0 + x * k + y * c)
+}
+
+/// For something that takes another's place: it fades in. No curve is set here, because in Blood that also
+/// makes a thing slide whenever its place changes, across whatever is there.
+pub fn arrives(st: ui.Style) -> ui.Style { ui.Style { fade_enter: true, ..st } }
+
+/// How much of two things in one place is seen while the second takes over from the first. There's a moment with neither.
+pub fn swap(way: f32) -> (f32, f32) { (std.f32.clamp(1.0 - way * 2.2, 0.0, 1.0), std.f32.clamp(way * 2.2 - 1.2, 0.0, 1.0)) }
+
+/// For a row in a list that others can join or leave: it slides to its new place, and fades in and out.
+pub fn listed(st: ui.Style) -> ui.Style { ui.Style { animate: true, fade_enter: true, fade_exit: true, transition: .Curve(MOVE.enter), ..st } }
+
+/// Choices that share a row of `room`, with a mark that travels to the picked one. For menus, so it can float.
+pub fn segments(l: Look, mut v: ui.View<Msg>, key: str, names: Vec<str>, at: Option<u64>, room: f32, under: ui.Color, over: bool, pick: |u64| -> Msg) {
+    let font = ui.Font.sized(12.5, TEXT_MEDIUM)
+    let words: f32 = 0.0
+    for n in names { words += v.measure_text(n, font) }
+    let air = std.f32.clamp((room - 4.0 - words) / (names.len().to_f32() * 2.0), 2.0, 400.0)
+    let x: f32 = 2.0
+    let wide: f32 = 0.0
+    for i in 0..names.len() { wide = v.measure_text(names[i], font) + air * 2.0; if at == .Some(i) { break }; x += wide }
+    let mark_x = v.spring("$key-x", x, TOUCH)
+    let mark_w = v.spring("$key-w", wide, TOUCH)
+    let track = v.style(ui.Style { bg: .Some(l.tint(under, 0.05)), radius: 9.0, overlay: over })
+    let mark = v.style(ui.Style { bg: .Some(l.tint(under, 0.15)), radius: 7.0, overlay: over })
+    v.stack(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 30.0 }, style: track }) { mut v =>
+        if at is .Some(_) {
+            v.row("under", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: mark_x, top: 2.0, right: 0.0, bottom: 2.0 } }) { mut v => v.rect("mark", ui.Box { w: .Fixed { pt: mark_w }, h: .Fill, style: mark }) }
+        }
+        v.row("names", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(2.0) }) { mut v =>
+            for i in 0..names.len() {
+                let on = at == .Some(i)
+                let hot = v.style(ui.Style { radius: 7.0, hover_bg: if on { .None } else { .Some(l.tint(under, 0.05)) }, overlay: over })
+                let text = v.style(ui.Style { font, color: .Some(if on { l.ink } else { l.quiet }), overlay: over })
+                v.row_ix(i, ui.Box { w: .Fixed { pt: v.measure_text(names[i], font) + air * 2.0 }, h: .Fill, align: .Center, justify: .Center, style: hot }) { mut v =>
+                    v.on_click(pick(i))
+                    v.describe_label(names[i])
+                    v.text_box("t", names[i], .Hug, .Hug, text)
+                }
+            }
+        }
+    }
+}
+
+/// A row of choices with one picked, and a mark that travels to it. `key` must not be shared nearby.
+pub fn choices(l: Look, mut v: ui.View<Msg>, key: str, names: [str], at: u64, pick: |u64| -> Msg) {
+    let font = ui.Font.sized(13.0, TEXT_MEDIUM)
+    let x: f32 = 3.0
+    let wide: f32 = 0.0
+    let all: f32 = 6.0 - 2.0
+    for i in 0..names.len() {
+        let w = v.measure_text(names[i], font) + 25.0
+        if i < at { x += w + 2.0 }
+        if i == at { wide = w }
+        all += w + 2.0
+    }
+    let mark_x = v.spring("$key-x", x, TOUCH)
+    let mark_w = v.spring("$key-w", wide, TOUCH)
+    let track = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 9.0 })
+    let mark = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.13)), radius: 7.0 })
+    v.stack(key, ui.Box { w: .Fixed { pt: all }, h: .Fixed { pt: 34.0 }, style: track }) { mut v =>
+        v.row("under", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: mark_x, top: 3.0, right: 0.0, bottom: 3.0 } }) { mut v =>
+            v.rect("mark", ui.Box { w: .Fixed { pt: mark_w }, h: .Fill, style: mark })
+        }
+        v.row("names", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(3.0) }) { mut v =>
+            for i in 0..names.len() {
+                let hot = v.style(ui.Style { radius: 7.0, hover_bg: if i == at { .None } else { .Some(l.tint(l.sheet, 0.04)) } })
+                let text = v.style(ui.Style { font, color: .Some(if i == at { l.ink } else { l.quiet }), animate: true, transition: .Curve(TOUCH.enter) })
+                v.row_ix(i, ui.Box { w: .Fixed { pt: v.measure_text(names[i], font) + 25.0 }, h: .Fill, align: .Center, justify: .Center, style: hot }) { mut v =>
+                    v.on_click(pick(i))
+                    v.describe_label(names[i])
+                    v.text_box("t", names[i], .Hug, .Hug, text)
+                }
+            }
+        }
+    }
+}

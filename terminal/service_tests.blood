@@ -1,0 +1,13 @@
+namespace gush.terminal
+
+test "what starts with the computer has odd folders quoted" {
+    let s = Starts { own: "/home/a b/100%/gu$$h", data: "" }
+    assert unit_text(s).contains("ExecStart=\"/home/a b/100%%/gu$$$$h\" engine start\n") && !unit_text(s).contains("Environment")
+    s.data = "/d 1"
+    assert unit_text(s).contains("Environment=\"GUSH_DATA=/d 1\"\n")
+    let m = plist_text(Starts { own: "/A&B/gush", data: "" })
+    assert m.contains("<string>/A&amp;B/gush</string><string>engine</string>") && !m.contains("Environment")
+    assert windows_line(Starts { own: "C:\\a b\\gush.exe", data: "" }) == "conhost.exe --headless \"C:\\a b\\gush.exe\" engine start"
+}
+
+test "the skill starts the way agents expect" { assert skill_text().starts_with("---\nname: gush\ndescription: ") && skill_text().contains("gush new --bg") }

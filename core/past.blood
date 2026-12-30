@@ -1,0 +1,35 @@
+/// Chats an agent had in a project before, also outside Gush.
+namespace gush.core
+
+@derive(Eq, std.Show, std.Json)
+pub struct PastChat {
+    pub agent: Agent
+    /// The agent's own name for it, for carrying on.
+    pub session: str
+    pub title: str
+    pub model: str = ""
+    pub at_ms: u64 = 0
+}
+
+/// Something that was said in one of them. `mine` when a person said it.
+@derive(Eq, std.Show, std.Json)
+pub struct PastWords { pub mine: bool, pub text: str, pub at_ms: u64 = 0 }
+
+/// The past chats of one project's folder with one agent.
+@derive(Eq, std.Show, std.Json)
+pub struct PastList { pub folder: str, pub agent: Agent, pub chats: Vec<PastChat> = [] }
+
+/// Whether two paths name the same folder. Capital letters and slashes make no difference on Windows, and capitals
+/// none on a Mac.
+pub fn same_folder(a: str, b: str) -> bool {
+    if a == b { return true }
+    if std.os.target() is .Linux { return false }
+    plain_path(a) == plain_path(b)
+}
+
+priv fn plain_path(p: str) -> str {
+    let s = std.text.ascii_lower_str(p).clone()
+    if std.os.target() is .Windows { s = s.replace("\\", "/") }
+    while s.len() > 1 && s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    s
+}

@@ -1,0 +1,405 @@
+/// Starting threads, writing to them, waiting for them and reading them.
+namespace gush.terminal
+
+/// How long to wait when no person is there. Agents mostly cut a command off after two minutes.
+const PATIENCE: u64 = 100
+
+/// A thread as JSON.
+@derive(std.Json)
+struct ThreadOut {
+    thread: str
+    title: str
+    agent: str
+    model: str
+    effort: str
+    permission: str
+    project: str
+    folder: str
+    /// working, needs you, failed, done, idle, closed or waits for its limit
+    state: str
+    changed_ms: u64
+    /// What it said last. Only when the command waited or read.
+    answer: str = ""
+    /// What it asks, with the exact command.
+    asks: str = ""
+}
+
+fn Line.out(l: Line, t: gush.core.ListedThread) -> ThreadOut {
+    ThreadOut {
+        thread: number(t), title: t.title.clone(), agent: agent_word(t.agent), model: t.model.clone(), effort: std.text.ascii_lower_str(t.effort).clone(), permission: permission_word(gush.core.permission_id(t.permission))
+        project: l.project_name(t.folder), folder: t.folder.clone(), state: doing_word(t), changed_ms: t.at_ms
+    }
+}
+
+/// "Claude Code, opus, high, ask"
+fn Line.set_up(l: Line, t: gush.core.ListedThread) -> str {
+    let parts: Vec<str> = [t.agent.title()]
+    if !t.model.is_empty() { parts.push(t.model.clone()) }
+    if !t.effort.is_empty() { parts.push(std.text.ascii_lower_str(t.effort).clone()) }
+    parts.push("permission ${permission_word(gush.core.permission_id(t.permission))}")
+    parts.push("in ${l.project_name(t.folder)}")
+    std.text.join(parts, ", ")
+}
+
+fn gather(words: Vec<str>, files: Vec<str>, what: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Wrong } {
+    let text = std.text.join(words, " ")
+    if text == "-" || (text.is_empty() && !std.sys.Stdio.is_tty(0)) {
+        let bytes = std.sys.Stdio.read_all_bytes(4_194_304) catch { std.sys.IoError { .. } => fail Wrong { why: "Standard input couldn't be read." } }
+        text = std.text.from_utf8_lossy(bytes.view_of())
+    }
+    if text.trim().is_empty() { fail Wrong { why: what.clone() } }
+    let all: Vec<str> = []
+    for f in files {
+        let real = std.sys.Fs.resolve(at_home(f)) ?? ""
+        if real.is_empty() || !(std.sys.Fs.exists(real) ?? false) { fail Wrong { why: "There's no file $f. Nothing was sent." } }
+        all.push(real)
+    }
+    gush.core.with_files(text.trim().clone(), all)
+}
+
+fn new_thread(n: New) -> u8 needs { Everything } fails { Wrong } {
+    let text = gather(n.task, n.file, "What should it do? For example: gush new \"fix the failing tests\"")?
+    let l = reach()?
+    defer l.close()
+    let folder = l.home_for(n.project)?
+    let agent = if n.agent is .Some(a) { agent_called(a)? } else { l.settings.agent }
+    let choice = l.settings.choice(agent)
+    let list = l.models_of(agent)
+    if list.models.is_empty() { fail Wrong { why: "${agent.title()} can't be used here. ${plain(list.problem)}\nNothing was started. Which ones can: gush agents" } }
+    // Everything that's wrong is said at once, before anything starts.
+    let wrong: Vec<str> = []
+    let (usual, effort) = choice.start_model(list)
+    let model: Option<gush.core.Model> = if n.model is .Some(m) {
+        match try model_called(list, m) { .Ok(found) => .Some(found), .Err(Wrong { why }) => { wrong.push(why); .None } }
+    } else if list.find(usual) is .Some(i) { .Some(list.models[i].clone()) } else { .None }
+    if model is .None && n.model is .None { wrong.push("${agent_word(agent)} has no default model yet, so say which: --model. All of them: gush agents ${agent_word(agent)}") }
+    if model is .Some(m) {
+        if n.effort is .Some(e) { match try effort_called(m, e) { .Ok(word) => effort = word, .Err(Wrong { why }) => wrong.push(why) } } else { effort = m.effort_for(std.text.ascii_lower_str(effort)) }
+    } else if n.effort is .Some(e) && !gush.core.is_effort(e) { wrong.push("There's no effort \"${short(e, 40)}\".") }
+    let permission = gush.core.permission_id(l.settings.may(agent))
+    if n.permission is .Some(p) { match try permission_called(p) { .Ok(k) => permission = k, .Err(Wrong { why }) => wrong.push(why) } }
+    if !wrong.is_empty() { fail Wrong { why: "${std.text.join(wrong, "\n")}\nNothing was started." } }
+    let id = "t${wall_ms()}-${fresh_word()}"
+    let setup = gush.core.Setup { thread: id.clone(), agent, folder, model: if model is .Some(m) { m.id.clone() } else { "" }, effort, permission }
+    l.client.order(.Open(setup))
+    l.client.order(.Follow { thread: id.clone(), after: 0 })
+    let t = l.hand_in(id, text)?
+    if n.title is .Some(title) { t.title = short(title, 120); l.change(.Thread { thread: t.clone() }) }
+    if n.bg {
+        if n.json { say(std.json.encode(l.out(t))); return DONE }
+        say("${number(t)}  ${l.set_up(t)}")
+        hint("It's working. Next: gush wait ${number(t)}, then: gush read ${number(t)}")
+        return DONE
+    }
+    if !n.json { hint("${number(t)}  ${l.set_up(t)}") }
+    let code = l.stay(t, n.timeout, n.json, 0)?
+    if code == DONE && has_person() && !n.json { return l.talk(t)? }
+    code
+}
+
+/// Sends a message and waits until the engine has it. Gives back the thread as it's listed then.
+fn Line.hand_in(mut l: Line, id: str, text: str) -> gush.core.ListedThread needs { Everything } fails { Wrong } { l.hand_over(id, text, .Wait)? }
+
+/// The same, and with `Interrupt` it goes before what the agent is doing.
+fn Line.hand_over(mut l: Line, id: str, text: str, busy: gush.core.WhenBusy) -> gush.core.ListedThread needs { Everything } fails { Wrong } {
+    let message = if l.asker.is_empty() { "c${fresh_word()}${wall_ms()}" } else { gush.core.message_id(l.asker, "${fresh_word()}${wall_ms()}") }
+    l.client.order(.Send { thread: id.clone(), id: message.clone(), text: text.clone() })
+    if busy == .Interrupt { l.client.order(.SendNow { thread: id.clone(), id: message.clone() }) }
+    let until = std.sys.Clock.now() + 15 * SECOND
+    loop {
+        l.no_problem()?
+        let there = l.entries.any({ e => e.what is .Sent { id: theirs, .. } | .Waits { id: theirs, .. } && theirs == message })
+        if there && l.list.thread_at(id) is .Some(i) && !l.list.threads[i].title.is_empty() { return l.list.threads[i].clone() }
+        if std.sys.Clock.now() > until { fail Wrong { why: "The engine didn't take the message. Try: gush engine status" } }
+        l.look(SECOND / 20)
+    }
+}
+
+/// Stays with a thread until its turn is over, showing what happens to a person. Prints the answer.
+fn Line.stay(mut l: Line, t: gush.core.ListedThread, timeout: Option<u64>, json: bool, from: u64) -> u8 needs { Everything } fails { Wrong } {
+    let live = has_person() && !json
+    let until: Option<u64> = if timeout is .Some(s) { .Some(std.sys.Clock.now() + s * SECOND) } else if has_person() { .None } else { .Some(std.sys.Clock.now() + PATIENCE * SECOND) }
+    let shown = Shown {}
+    let at: u64 = 0
+    let over = false
+    loop {
+        l.no_problem()?
+        while at < l.entries.len() {
+            let e = l.entries[at].clone()
+            at += 1
+            if e.thread != t.id || e.number <= from { continue }
+            if live { say_part(shown.piece(e.what)) }
+            over = e.what is .Ended { .. } | .Asked { .. } || (over && !(e.what is .Sent { .. }))
+        }
+        let now = l.now(t)
+        if over && !(now.doing is .Working) { return l.result(now, if json { .Json } else if live { .End } else { .Answer }) }
+        if until is .Some(end) && std.sys.Clock.now() > end {
+            if json { say(std.json.encode(l.out(now))) } else { hint("${number(t)} is still working. Go on waiting: gush wait ${number(t)}") }
+            return STILL_WORKING
+        }
+        l.look(SECOND / 10)
+    }
+}
+
+/// How much to print at the end: as JSON, the answer and how it ended, or only the second because someone saw the first coming in.
+@derive(Copy, Eq)
+enum Show { Json, Answer, End }
+
+/// Says how it ended, with the answer.
+fn Line.result(mut l: Line, t: gush.core.ListedThread, show: Show) -> u8 needs { Everything } {
+    let c = l.conversation(t)
+    let code = match t.doing { .NeedsYou => NEEDS_YOU, .Failed => FAILED, .Working => STILL_WORKING, .Nothing => DONE }
+    if show == .Json {
+        let out = l.out(t)
+        out.answer = plain(last_words(c))
+        out.asks = asked(c)
+        say(std.json.encode(out))
+        return code
+    }
+    let whole = show == .Answer
+    if whole {
+        let words = plain(last_words(c))
+        if !words.is_empty() { say(cut(words, 12_000, "gush read ${number(t)} --max 0")) }
+        if t.doing is .Failed && last_note(c) is .Some(why) { say("${number(t)} stopped: ${plain(why)}") }
+    }
+    if t.doing is .NeedsYou { if whole { say("${number(t)} asks: ${asked(c)}") }; hint("Answer it: gush answer ${number(t)} yes, or: no, always") }
+    if t.doing is .Nothing && l.was_stopped(t.id) { hint("${number(t)} was stopped before it was done. To go on: gush send ${number(t)} \"go on\"") }
+    if t.doing is .Nothing && t.paused_ms > 0 { hint("${number(t)} goes on by itself in ${gush.core.left_said(wall_ms(), t.paused_ms)}, when its plan's limit starts again.") }
+    code
+}
+
+/// Whether someone stopped its last turn.
+priv fn Line.was_stopped(l: Line, id: str) -> bool {
+    let out = false
+    for e in l.entries { if e.thread == id && e.what is .Ended { stopped, .. } { out = stopped } }
+    out
+}
+
+/// The thread as it's listed now.
+fn Line.now(l: Line, t: gush.core.ListedThread) -> gush.core.ListedThread { if l.list.thread_at(t.id) is .Some(i) { l.list.threads[i].clone() } else { t.clone() } }
+
+/// Everything said so far.
+fn Line.conversation(mut l: Line, t: gush.core.ListedThread) -> gush.core.Thread needs { Everything } {
+    let c = gush.core.Thread { id: t.id.clone(), title: t.title.clone(), project: 0, agent: t.agent, model: "", effort: "", permission: "", computer: 0, status: .Idle, when: "" }
+    let had = l.entries.any({ e => e.thread == t.id && e.number == 1 })
+    if !had { l.client.order(.Follow { thread: t.id.clone(), after: 0 }) }
+    let until = std.sys.Clock.now() + 15 * SECOND
+    loop {
+        let last: u64 = 0
+        for e in l.entries { if e.thread == t.id { last = e.number } }
+        let want = if l.list.thread_at(t.id) is .Some(i) { l.list.threads[i].last } else { t.last }
+        if last >= want || std.sys.Clock.now() > until { break }
+        l.look(SECOND / 20)
+    }
+    for e in l.entries { if e.thread == t.id { c.hear(e) } }
+    move c
+}
+
+/// What it said since the last message to it.
+fn last_words(c: gush.core.Thread) -> str {
+    let said: Vec<str> = []
+    for i in c.items { match i { .You { .. } => said = [], .Says { text } => said.push(text.trim().clone()), _ => {} } }
+    // What it says on the way is only good when nothing comes after it.
+    if said.is_empty() { "" } else { said[said.len() - 1].clone() }
+}
+
+priv fn last_note(c: gush.core.Thread) -> Option<str> { let out: Option<str> = .None; for i in c.items { if i is .Note { text, bad } && bad { out = .Some(text.clone()) } }; out }
+
+fn asked(c: gush.core.Thread) -> str {
+    for i in c.items { if i is .Ask { title, command, why, .. } { return plain("$title${if command.is_empty() { "" } else { "\n  ${command.replace("\n", "\n  ")}" }}${if why.is_empty() { "" } else { "\n$why" }}") } }
+    ""
+}
+
+fn send(x: Send) -> u8 needs { Everything } fails { Wrong } {
+    let text = gather(x.text, x.file, "What do you want to say? For example: gush send ${x.thread} \"also update the readme\"")?
+    let l = reach()?
+    defer l.close()
+    let t = thread_called(l.list, x.thread)?
+    if t.doing is .NeedsYou { let c = l.conversation(t); fail Wrong { why: "${number(t)} waits for an answer first: ${asked(c)}\nAnswer it: gush answer ${number(t)} yes, or: no, always. Nothing was sent." } }
+    let busy = t.doing is .Working
+    l.client.order(.Follow { thread: t.id.clone(), after: t.last })
+    let now = l.hand_over(t.id, text, if x.now { .Interrupt } else { .Wait })?
+    if x.wait { return l.stay(now, x.timeout, x.json, t.last)? }
+    if x.json { say(std.json.encode(l.out(now))) } else {
+        say(if busy && x.now { "Sent. ${number(t)} stops what it was doing and reads it." } else if busy { "Sent. ${number(t)} is busy and reads it after this." } else if now.paused_ms > 0 { "Sent. ${number(t)} reads it when its plan's limit starts again." } else { "Sent. ${number(t)} is working on it." })
+        hint("Next: gush wait ${number(t)}, then: gush read ${number(t)}")
+    }
+    DONE
+}
+
+fn wait(x: Wait) -> u8 needs { Everything } fails { Wrong } {
+    if x.thread.is_empty() { fail Wrong { why: "Wait for which thread? For example: gush wait t3. See them: gush ls" } }
+    let l = reach()?
+    defer l.close()
+    let ids: Vec<str> = []
+    for w in x.thread { { let t = thread_called(l.list, w)?; ids.push(t.id.clone()) } }
+    let seconds = x.timeout ?? if has_person() { 100_000_000 } else { PATIENCE }
+    let until = std.sys.Clock.now() + seconds * SECOND
+    loop {
+        let all = [l.list.threads[l.list.thread_at(id) ?? 0].clone() for id in ids]
+        let over = [t.clone() for t in all if !(t.doing is .Working)]
+        let late = std.sys.Clock.now() > until
+        if over.len() == all.len() || (x.any && !over.is_empty()) || late {
+            if all.len() == 1 && !late { return l.result(all[0], if x.json { .Json } else { .Answer }) }
+            if x.json { say(std.json.encode([l.out(t) for t in all])) } else {
+                say_part(table([[number(t), doing_word(t), short(t.title, 60)] for t in all]))
+                if late { hint("Not done yet. Go on waiting: gush wait ${std.text.join([number(t) for t in all if t.doing is .Working], " ")}") } else { hint("Next: gush read ${number(over[0])}") }
+            }
+            return if over.any({ t => t.doing is .NeedsYou }) { NEEDS_YOU } else if late { STILL_WORKING } else if over.any({ t => t.doing is .Failed }) { FAILED } else { DONE }
+        }
+        l.look(SECOND / 10)
+    }
+}
+
+fn read(x: Read) -> u8 needs { Everything } fails { Wrong } {
+    let l = reach()?
+    defer l.close()
+    let t = thread_called(l.list, x.thread)?
+    let c = l.conversation(t)
+    if x.json {
+        let out = l.out(t)
+        out.answer = plain(if x.all { transcript(c) } else { last_words(c) })
+        out.asks = asked(c)
+        say(std.json.encode(out))
+    } else {
+        let text = plain(if x.all { transcript(c) } else { last_words(c) })
+        let again = "gush read ${number(t)}${if x.all { " --all" } else { "" }} --max 0"
+        if text.is_empty() { hint("${number(t)} hasn't said anything yet. It's ${doing_word(t)}.") } else { say(cut(text, x.max, again)) }
+        match t.doing {
+            .Working => hint("It's still working. Until it's done: gush wait ${number(t)}")
+            .NeedsYou => hint("It asks: ${asked(c)}\nAnswer it: gush answer ${number(t)} yes, or: no, always")
+            .Failed => hint("It stopped: ${plain(last_note(c) ?? "something went wrong")}")
+            .Nothing => if !x.all { hint("What it did to get there: gush read ${number(t)} --all") }
+        }
+    }
+    // Someone has looked at it now, so windows don't show it as new.
+    if t.seen < t.last { let seen = t.clone(); seen.seen = t.last; l.change(.Thread { thread: seen }) }
+    DONE
+}
+
+/// The whole conversation as plain text.
+fn transcript(c: gush.core.Thread) -> str {
+    let out = ""
+    let shown = Shown {}
+    for i in c.items {
+        if !out.is_empty() { out.push("\n") }
+        match i {
+            .You { text } => out.push("> ${text.trim().replace("\n", "\n> ")}\n")
+            .Says { text } => out.push("${text.trim()}\n")
+            .Steps { steps, .. } => for s in steps { out.push("  ${shown.step(s)}\n") }
+            .Helper(card) => out.push(helper_said(card))
+            .FromAgent { from, text } => out.push("${if from == "gush" { "Gush" } else { "Another agent" }}> ${text.trim()}\n")
+            .Ask { title, command, .. } => out.push("? $title${if command.is_empty() { "" } else { ": $command" }}\n")
+            .Note { text, .. } => out.push("! $text\n")
+        }
+    }
+    out
+}
+
+priv fn helper_said(c: gush.core.HelperCard) -> str {
+    let how = match c.status { .Working | .NeedsYou => "working", .Failed => "failed: ${c.problem}", .Idle => "stopped", .Finished => "done" }
+    "+ ${c.helper.agent.title()} helper \"${c.helper.name}\", $how\n${if c.answer.is_empty() { "" } else { "${c.answer.trim()}\n" }}"
+}
+
+fn answer(x: Answer) -> u8 needs { Everything } fails { Wrong } {
+    let reply: gush.core.Reply = match std.text.ascii_lower_str(x.reply) {
+        "yes" | "y" | "allow" => .Once
+        "always" => .Always
+        "no" | "n" | "deny" => .No
+        _ => fail Wrong { why: "The answer is yes, no or always." }
+    }
+    let l = reach()?
+    defer l.close()
+    let t = thread_called(l.list, x.thread)?
+    let c = l.conversation(t)
+    for i in c.items {
+        let .Ask { id, title, command, can_always, .. } = i else { continue }
+        if reply == .Always && !can_always { fail Wrong { why: "${number(t)} can't take \"always\" for this one. Say yes or no." } }
+        l.client.order(.Answer { thread: t.id.clone(), ask: id.clone(), reply })
+        let until = std.sys.Clock.now() + 10 * SECOND
+        while !l.entries.any({ e => e.what is .Answered { id: theirs, .. } && theirs == id }) && std.sys.Clock.now() < until { l.no_problem()?; l.look(SECOND / 20) }
+        say("${if reply is .No { "Refused" } else { "Allowed" }}: ${plain(if command.is_empty() { title.clone() } else { command.clone() })}")
+        hint("Next: gush wait ${number(t)}")
+        return DONE
+    }
+    fail Wrong { why: "${number(t)} isn't asking anything. It's ${doing_word(t)}." }
+}
+
+fn stop_thread(x: Named) -> u8 needs { Everything } fails { Wrong } {
+    let l = reach()?
+    defer l.close()
+    let t = thread_called(l.list, x.thread)?
+    if !(t.doing is .Working | .NeedsYou) { say("${number(t)} isn't doing anything. It's ${doing_word(t)}."); return DONE }
+    l.client.order(.Stop { thread: t.id.clone() })
+    let until = std.sys.Clock.now() + 20 * SECOND
+    while l.list.thread_at(t.id) is .Some(i) && l.list.threads[i].doing is .Working | .NeedsYou {
+        if std.sys.Clock.now() > until { fail Wrong { why: "${number(t)} hasn't stopped yet. To end its agent: gush close ${number(t)}" } }
+        l.no_problem()?
+        l.look(SECOND / 20)
+    }
+    say("${number(t)} stopped. To go on: gush send ${number(t)} \"go on\"")
+    DONE
+}
+
+fn close_thread(x: Named) -> u8 needs { Everything } fails { Wrong } {
+    let l = reach()?
+    defer l.close()
+    let t = thread_called(l.list, x.thread)?
+    l.client.order(.Close { thread: t.id.clone() })
+    t.closed = true
+    l.change(.Thread { thread: t.clone() })
+    say("${number(t)} is closed. What was said is kept, and a new message opens it again.")
+    DONE
+}
+
+fn ls(x: Ls) -> u8 needs { Everything } fails { Wrong } {
+    let l = reach()?
+    defer l.close()
+    let folder: Option<str> = if x.project is .Some(p) {
+        if project_called(l.list, p) is .Some(found) { .Some(found.folder) } else { fail Wrong { why: "There's no project called \"${short(p, 80)}\". See them all: gush project ls" } }
+    } else { .None }
+    let find = std.text.ascii_lower_str(x.search ?? "").clone()
+    let threads = [t.clone() for t in l.list.threads if (x.all || !t.closed) && (folder is .None || (folder is .Some(f) && gush.core.same_folder(f, t.folder))) && std.text.ascii_lower_str(t.title).contains(find)]
+    threads.sort_by_key({ t => 0 - t.at_ms.to_i64() })
+    let most: u64 = if x.all { threads.len() } else { std.num.min(threads.len(), 30) }
+    if x.json { say(std.json.encode([l.out(threads[i]) for i in 0..most])); return DONE }
+    if threads.is_empty() { say(if l.list.threads.is_empty() { "No threads yet. Start one: gush new \"what to do\"" } else { "No threads like that. All of them: gush ls --all" }); return DONE }
+    let now = wall_ms()
+    say_part(table([[number(threads[i]), doing_word(threads[i]), agent_word(threads[i].agent), l.project_name(threads[i].folder), gush.core.ago(now - std.num.min(now, threads[i].at_ms)), short(threads[i].title, 70)] for i in 0..most]))
+    if most < threads.len() { hint("${threads.len() - most} more: gush ls --all") }
+    DONE
+}
+
+/// Shows what happens as it happens.
+struct Shown { mid_line: bool = false, said: str = "" }
+
+/// Something that has a line to itself.
+priv fn Shown.line(mut s: Shown, text: str) -> str {
+    let out = if s.mid_line { "\n$text\n" } else { "$text\n" }
+    s.mid_line = false
+    out
+}
+
+fn Shown.piece(mut s: Shown, what: gush.core.Happening) -> str {
+    match what {
+        .Said { id, more } => {
+            let text = plain(more)
+            // Another piece of text starts on a line of its own.
+            let out = if s.said != id && s.mid_line { "\n\n$text" } else if s.said != id { "\n$text" } else { text }
+            s.said = id.clone()
+            if !out.is_empty() { s.mid_line = !out.ends_with("\n") }
+            out
+        }
+        .StepEnded { step, .. } => { let text = "  ${s.step(step)}"; s.line(text) }
+        .Asked { title, command, why, .. } => s.line("\n? ${plain(title)}${if command.is_empty() { "" } else { "\n  ${plain(command).replace("\n", "\n  ")}" }}${if why.is_empty() { "" } else { "\n  ${plain(why)}" }}")
+        .Ended { stopped, problem, .. } => if !problem.is_empty() { s.line("! ${plain(problem)}") } else if stopped { s.line("! Stopped") } else if s.mid_line { s.mid_line = false; "\n" } else { "" }
+        .Notice { text } => s.line("! ${plain(text)}")
+        _ => ""
+    }
+}
+
+fn Shown.step(_s: Shown, s: gush.core.Step) -> str {
+    let word = match s.kind { .Read => "read", .Search => "searched", .Edit => "changed", .Run => "ran", .Web => "looked up", .Tool => "used", .Answer => "answered" }
+    let counts = if s.added + s.removed > 0 { " +${s.added} -${s.removed}" } else { "" }
+    "$word ${short(s.what, 100)}$counts${if s.failed { "  (failed${if s.note.is_empty() { "" } else { ": ${short(s.note, 60)}" }})" } else { "" }}"
+}

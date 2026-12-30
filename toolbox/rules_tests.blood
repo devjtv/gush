@@ -1,0 +1,278 @@
+namespace gush.toolbox
+
+priv fn caller(p: gush.core.Permission) -> Caller { Caller { thread: "t1", project: "shop", computer: "desk", permission: p } }
+priv fn target(p: gush.core.Permission) -> Target { Target { thread: "t2", project: "shop", computer: "desk", permission: p } }
+priv fn staging() -> gush.core.Environment { gush.core.Environment { name: "staging", host: "staging.example.com", user: "web", live: false } }
+priv fn production() -> gush.core.Environment { gush.core.Environment { name: "production", host: "example.com", user: "web" } }
+priv fn site() -> gush.core.Site { gush.core.Site { environments: [staging(), production()] } }
+
+priv fn go(d: Decision) -> bool { d == .Go }
+priv fn asks(d: Decision) -> bool { d is .Ask { .. } }
+priv fn asks_every_time(d: Decision) -> bool { match d { .Ask { remember, .. } => remember.is_empty(), .Go => false, .Refuse { .. } => false } }
+priv fn refused(d: Decision) -> bool { d is .Refuse { .. } }
+
+test "an agent can't give more permission than it has" {
+    let all: Vec<gush.core.Permission> = [p for p in PERMISSIONS]
+    for mine in PERMISSIONS {
+        for wanted in PERMISSIONS {
+            let got = permission_for(mine, .Some(wanted), all)
+            if reach(wanted) > reach(mine) { assert got.is_err() } else { assert got == .Ok(wanted) }
+        }
+        assert permission_for(mine, .None, all) == .Ok(mine)
+    }
+}
+
+test "an agent that can't be held to a permission is only started by one that already has as much" {
+    assert permission_for(.EditFreely, .None, [.FullAccess]).is_err()
+    assert permission_for(.FullAccess, .None, [.FullAccess]) == .Ok(.FullAccess)
+    assert permission_for(.EditFreely, .Some(.AskFirst), [.EditFreely, .FullAccess]).is_err()
+    assert permission_for(.EditFreely, .None, [.PlanOnly, .AskFirst, .FullAccess]) == .Ok(.AskFirst)
+    assert permission_for(.FullAccess, .None, []).is_err()
+}
+
+test "a lowered permission reaches the threads below" {
+    assert at_most(.AskFirst, .FullAccess) == .AskFirst
+    assert at_most(.FullAccess, .PlanOnly) == .PlanOnly
+}
+
+test "a helper of a helper starts nobody" {
+    let c = caller(.FullAccess)
+    for depth in 0..5 {
+        c.depth = depth
+        assert refused(may_start(c, "shop", "desk")) == (depth >= gush.core.Subagents {}.deepest)
+    }
+}
+
+test "only so many agents work at once, and start before a person writes again" {
+    let c = caller(.FullAccess)
+    c.working = gush.core.Subagents {}.at_once - 1
+    assert go(may_start(c, "shop", "desk"))
+    c.working = gush.core.Subagents {}.at_once
+    assert refused(may_start(c, "shop", "desk"))
+    // Waking an idle thread is the same as starting one. A busy one is already counted.
+    assert refused(may_send(c, target(.AskFirst)))
+    assert go(may_send(c, Target { working: true, ..target(.AskFirst) }))
+    c.working = 0
+    c.started = gush.core.Subagents {}.started
+    assert refused(may_start(c, "shop", "desk"))
+}
+
+test "a limit is never lifted by an earlier always" {
+    let c = caller(.AskFirst)
+    c.allowed = ["start", "project:shop", "computer:desk"]
+    c.depth = gush.core.Subagents {}.deepest
+    assert refused(may_start(c, "shop", "desk"))
+}
+
+test "careful agents ask before they start others, and always is kept" {
+    let c = caller(.AskFirst)
+    assert may_start(c, "shop", "desk") is .Ask { .. }
+    c.allowed.push("start")
+    assert go(may_start(c, "shop", "desk"))
+    assert go(may_start(caller(.EditFreely), "shop", "desk"))
+}
+
+test "another project or computer needs a yes" {
+    assert asks(may_start(caller(.EditFreely), "blog", "desk"))
+    assert go(may_start(caller(.FullAccess), "blog", "desk"))
+    assert asks(may_start(caller(.FullAccess), "shop", "server"))
+    assert asks(may_look(caller(.EditFreely), "blog"))
+    assert go(may_look(caller(.PlanOnly), "shop"))
+    let c = caller(.EditFreely)
+    c.allowed = ["project:blog"]
+    assert go(may_look(c, "blog"))
+    assert asks(may_look(c, "bakery"))
+}
+
+test "a message can't reach an agent that may do more" {
+    assert refused(may_send(caller(.AskFirst), target(.FullAccess)))
+    assert go(may_send(caller(.FullAccess), target(.AskFirst)))
+    assert go(may_send(caller(.EditFreely), target(.AskFirst)))
+    assert refused(may_send(caller(.FullAccess), Target { thread: "t1", ..target(.AskFirst) }))
+}
+
+test "careful agents ask before waking an agent they didn't start" {
+    let c = caller(.AskFirst)
+    assert go(may_send(c, Target { above: ["t1"], ..target(.AskFirst) }))
+    assert asks(may_send(c, target(.AskFirst)))
+    c.allowed = ["message:t2"]
+    assert go(may_send(c, target(.AskFirst)))
+    assert asks(may_send(c, Target { thread: "t3", ..target(.AskFirst) }))
+}
+
+test "two agents can't answer each other for ever" {
+    let c = caller(.FullAccess)
+    c.messages = gush.core.Subagents {}.messages
+    assert refused(may_send(c, target(.AskFirst)))
+}
+
+test "an agent stops only what it started, at any depth" {
+    let c = caller(.FullAccess)
+    assert refused(may_stop(c, target(.AskFirst)))
+    assert go(may_stop(c, Target { above: ["t1"], ..target(.AskFirst) }))
+    assert go(may_stop(c, Target { above: ["t9", "t1"], ..target(.AskFirst) }))
+    assert refused(may_stop(c, Target { thread: "t1", ..target(.AskFirst) }))
+}
+
+test "settings can't raise permission above the agent's own" {
+    let up = gush.core.ProjectChange { permission: .Some(.FullAccess) }
+    let model = gush.core.ProjectChange { model: .Some("small") }
+    assert refused(may_change_project(caller(.EditFreely), "shop", up))
+    assert go(may_change_project(caller(.FullAccess), "shop", up))
+    assert go(may_change_project(caller(.EditFreely), "shop", model))
+    assert asks(may_change_project(caller(.AskFirst), "shop", model))
+    assert refused(may_change_project(caller(.PlanOnly), "shop", model))
+}
+
+test "a live site asks every time, whatever was allowed before" {
+    for p in PERMISSIONS {
+        if p == .PlanOnly { continue }
+        let c = caller(p)
+        c.allowed = ["start", "project:shop", "computer:desk", "settings:shop", "connect:web@example.com:22 in public_html"]
+        assert asks_every_time(may_run(c, "shop", site(), production(), .Deploy))
+        assert asks_every_time(may_run(c, "shop", site(), production(), .Import))
+    }
+}
+
+test "nothing about a live run is remembered, even beside something that could be" {
+    let d = may_run(caller(.EditFreely), "blog", site(), production(), .Deploy)
+    let .Ask { why, remember } = d else { assert false; return }
+    assert why.len() == 2
+    assert remember.is_empty()
+}
+
+test "a site that isn't live still asks unless the agent has full access" {
+    assert go(may_run(caller(.FullAccess), "shop", site(), staging(), .Deploy))
+    assert asks_every_time(may_run(caller(.EditFreely), "shop", site(), staging(), .Deploy))
+    assert asks_every_time(may_run(caller(.AskFirst), "shop", site(), staging(), .Import))
+    assert refused(may_run(caller(.PlanOnly), "shop", site(), staging(), .Deploy))
+}
+
+test "one import or deploy at a time" {
+    let s = site()
+    s.run = .Some(gush.core.Run { way: .Deploy, environment: "staging" })
+    assert refused(may_run(caller(.FullAccess), "shop", s, staging(), .Deploy))
+}
+
+test "looking at a server asks careful agents once" {
+    let c = caller(.PlanOnly)
+    let .Ask { remember, .. } = may_connect(c, "shop", production()) else { assert false; return }
+    c.allowed = remember.clone()
+    assert go(may_connect(c, "shop", production()))
+    // The yes was for that server only.
+    let other = production()
+    other.host = "elsewhere.example.com"
+    assert asks(may_connect(c, "shop", other))
+    assert refused(may_connect(caller(.FullAccess), "shop", gush.core.Environment { name: "new" }))
+}
+
+test "a yes is only for exactly what was shown" {
+    let s = site()
+    let shown = show("shop", s, production(), .Deploy, "abc123")
+    assert shown.steps == s.steps(production(), .Deploy)
+    assert shown.still(s, "abc123")
+    assert !shown.still(s, "def456")
+
+    let step = s.clone()
+    step.own_steps.push(gush.core.OwnStep { name: "Clean up", way: .Deploy, side: .Server, command: "rm -rf old" })
+    assert !shown.still(step, "abc123")
+
+    let place = s.clone()
+    place.environments[1].host = "elsewhere.example.com"
+    assert !shown.still(place, "abc123")
+
+    let gone = s.clone()
+    gone.environments.pop()?
+    assert !shown.still(gone, "abc123")
+
+    // When it was last deployed isn't part of what will happen.
+    let later = s.clone()
+    later.environments[1].deployed = "today"
+    assert shown.still(later, "abc123")
+}
+
+test "a new or moved server is live, and stays live" {
+    let fresh = set_up(.None, "staging", gush.core.EnvironmentChange { host: .Some("example.com") })
+    assert fresh.live
+    let same = set_up(.Some(staging()), "staging", gush.core.EnvironmentChange { build: .Some(false) })
+    assert !same.live
+    assert !same.build
+    for change in [
+        gush.core.EnvironmentChange { host: .Some("example.com") },
+        gush.core.EnvironmentChange { port: .Some("2222") },
+        gush.core.EnvironmentChange { user: .Some("root") },
+        gush.core.EnvironmentChange { root: .Some("live_html") },
+        gush.core.EnvironmentChange { url: .Some("https://example.com") },
+    ] { assert set_up(.Some(staging()), "staging", change).live }
+    assert set_up(.Some(production()), "production", gush.core.EnvironmentChange { build: .Some(false) }).live
+}
+
+test "a kept password is never sent to a different server" {
+    let e = production()
+    assert forgets_sign_in(.None, e)
+    assert !forgets_sign_in(.Some(e.clone()), e)
+    let host = e.clone()
+    host.host = "elsewhere.example.com"
+    let user = e.clone()
+    user.user = "root"
+    let way = e.clone()
+    way.sign_in = .Password
+    for after in [host, user, way] { assert forgets_sign_in(.Some(e.clone()), after) }
+}
+
+test "pointing a live site somewhere else asks every time" {
+    let after = set_up(.Some(production()), "production", gush.core.EnvironmentChange { host: .Some("elsewhere.example.com") })
+    assert asks_every_time(may_set_up(caller(.FullAccess), "shop", .Some(production()), after))
+    let small = set_up(.Some(production()), "production", gush.core.EnvironmentChange { build: .Some(false) })
+    assert go(may_set_up(caller(.EditFreely), "shop", .Some(production()), small))
+    assert asks(may_set_up(caller(.AskFirst), "shop", .Some(production()), small))
+    assert refused(may_set_up(caller(.PlanOnly), "shop", .Some(production()), small))
+}
+
+test "settings can't smuggle in an option or a second command" {
+    assert problem_with(production()).is_none()
+    for host in ["-oProxyCommand=calc", "example.com;ls", "a b", "$$(id)"] {
+        let e = production()
+        e.host = host.clone()
+        assert problem_with(e).is_some()
+        assert refused(may_set_up(caller(.FullAccess), "shop", .None, e))
+        assert refused(may_run(caller(.FullAccess), "shop", site(), e, .Deploy))
+    }
+    let e = production()
+    e.root = "public_html; rm -rf /"
+    assert problem_with(e).is_some()
+    e = production()
+    e.branch = "--upload-pack=x"
+    assert problem_with(e).is_some()
+    e = production()
+    e.port = "70000"
+    assert problem_with(e).is_some()
+    e = production()
+    e.url = "https://web:hunter22@example.com"
+    assert problem_with(e).is_some()
+    assert !plain_choice("--dangerously-skip")
+    assert plain_choice("claude-opus-5-6[1m]")
+    assert plain_choice("openrouter/some-lab/model:free")
+}
+
+test "a wait ends when nobody is working, or for any, when one stopped" {
+    assert !wait_is_over([.Working, .Finished], true)
+    assert wait_is_over([.Working, .Finished], false)
+    assert wait_is_over([.NeedsYou, .Failed], true)
+    assert !wait_is_over([.Working], false)
+}
+
+test "the person's own limits are the ones that count" {
+    let c = caller(.FullAccess)
+    c.limits = gush.core.Subagents { at_once: 2, deepest: 1 }
+    c.working = 1
+    assert go(may_start(c, "shop", "desk"))
+    c.working = 2
+    assert refused(may_start(c, "shop", "desk"))
+    c.working = 0
+    c.depth = 1
+    assert refused(may_start(c, "shop", "desk"))
+    c.limits = gush.core.Subagents { on: false }
+    c.depth = 0
+    assert refused(may_start(c, "shop", "desk"))
+}

@@ -1,0 +1,7 @@
+/// The messages between a window and the engine, and how the two find and trust each other.
+Package {
+    name: "gush.link"
+    caps: [.Net]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Scheduler]
+    deps: [Dep { name: "gush.core" }]
+}

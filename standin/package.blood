@@ -1,0 +1,15 @@
+/// A pretend agent and the checks that run the real engine with it. Nothing here is part of Gush itself.
+Package {
+    name: "gush.standin"
+    entry: "gush.standin.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "pty", source: .Blood, allow_ffi: true },
+        Dep { name: "gush.core" },
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
+        Dep { name: "gush.terminal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true },
+        Dep { name: "gush.harness" },
+        Dep { name: "gush.link", caps: [.Net] },
+        Dep { name: "gush.engine", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true },
+    ]
+}

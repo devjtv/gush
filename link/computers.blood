@@ -1,0 +1,127 @@
+/// The other computers someone added, and the way to each: `ssh` with their own settings and keys. Nothing here keeps a password.
+namespace gush.link
+
+@derive(Eq, std.Show, std.Json)
+pub struct FarComputer {
+    /// Short and without spaces, as in `my-server/t3`.
+    pub name: str
+    /// What `ssh` is given: a name from its settings, or user@address.
+    pub host: str
+    /// linux, mac or windows.
+    pub system: str = "linux"
+}
+
+@derive(std.Json)
+struct FarList { computers: Vec<FarComputer> = [] }
+
+pub fn computers_path(data: str) -> str { join(data, "computers.json") }
+
+/// Everyone's list on this computer. A file that can't be read counts as empty here and is never written over by reading it.
+pub fn read_computers(data: str) -> Vec<FarComputer> needs { std.sys.Fs } {
+    let .Ok(text) = (try std.sys.Fs.read_regular_bounded(computers_path(data), 1_048_576)) else { return [] }
+    let .Some(l) = read_line<FarList>(std.text.from_utf8_lossy(text.view_of())) else { return [] }
+    [c.clone() for c in l.computers if is_computer_name(c.name) && is_host(c.host)]
+}
+
+pub fn keep_computers(data: str, all: Vec<FarComputer>) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.make_dir_all(data)).is_err() { return false }
+    (try std.sys.Fs.write_atomic(computers_path(data), std.bytes.of_str(write_line(FarList { computers: all.clone() })))).is_ok()
+}
+
+pub fn is_computer_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 60 || name.starts_with("-") || name.starts_with(".") { return false }
+    for i in 0..name.len() { let b = name.byte(i); if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.') { return false } }
+    true
+}
+
+/// Nothing `ssh` could take for one of its options, and no spaces or control characters.
+pub fn is_host(host: str) -> bool {
+    if host.is_empty() || host.len() > 250 || host.starts_with("-") { return false }
+    for i in 0..host.len() { if host.byte(i) <= 32 || host.byte(i) == 127 { return false } }
+    true
+}
+
+/// What to call a computer when nobody said: the host without the user.
+pub fn name_from(host: str) -> str {
+    let out = ""
+    for part in host.split("@") { out = part.clone() }
+    let name = ""
+    for c in out.chars() { if is_computer_name("a${one(c)}") { name.push(one(c)) } else { name.push("-") } }
+    name
+}
+
+priv fn one(c: u32) -> str { let s = ""; std.text.push_scalar(mut s, c); s }
+
+/// How to talk to a computer. Only a person can answer what ssh asks, such as for a password.
+@derive(Copy, Eq)
+pub enum Talks { Person, Program }
+
+/// ssh's words for running `command` there.
+pub fn ssh_words(c: FarComputer, command: str, talks: Talks) -> Vec<str> {
+    let out: Vec<str> = []
+    if talks == .Person { out.push("-t") } else { out.push("-T"); out.push("-o"); out.push("BatchMode=yes") }
+    // A link that died is noticed within 15 seconds. The rest keeps someone's own settings from getting in the way.
+    for o in ["ConnectTimeout=10", "ServerAliveInterval=5", "ServerAliveCountMax=3", "ClearAllForwardings=yes", "RemoteCommand=none"] { out.push("-o"); out.push(o.clone()) }
+    out.push("--")
+    out.push(c.host.clone())
+    out.push(command.clone())
+    out
+}
+
+/// The command that runs `gush` with these words on that computer. `place` is what this computer calls it, so its answers
+/// can name threads the way they're called here.
+pub fn far_command(c: FarComputer, place: str, words: Vec<str>) -> str {
+    if c.system == "windows" {
+        let all = std.text.join([windows_word(w) for w in words], " ")
+        return "cmd /d /s /c \"set \"GUSH_PLACE=$place\"&\"%LOCALAPPDATA%\\Programs\\Gush\\gush.exe\" $all\""
+    }
+    // `env` instead of the shell's own way, because that differs between shells.
+    "env PATH=\"$$HOME/.local/bin:$$PATH\" GUSH_PLACE=${posix_word(place)} gush ${std.text.join([posix_word(w) for w in words], " ")}"
+}
+
+/// One word for any Unix shell, whatever is in it.
+pub fn posix_word(w: str) -> str { "'${w.replace("'", "'\\''")}'" }
+
+/// One word for Windows. Its shell would fill in %names% even inside quotes, so the percent sign is split off.
+pub fn windows_word(w: str) -> str {
+    let out = "\""
+    let slashes: u64 = 0
+    for c in w.chars() {
+        if c == 92 { slashes += 1; continue }
+        // Backslashes count only before a quote.
+        for _ in 0..(if c == 34 { slashes * 2 + 1 } else { slashes }) { out.push("\\") }
+        slashes = 0
+        if c == 37 { out.push("\"^%\"") } else if c == 10 || c == 13 { out.push(" ") } else { std.text.push_scalar(mut out, c) }
+    }
+    for _ in 0..slashes * 2 { out.push("\\") }
+    out.push("\"")
+    out
+}
+
+/// The program and words for a `Client` that reaches that computer's engine.
+pub fn way_to(ssh: str, c: FarComputer) -> Vec<str> {
+    let out: Vec<str> = [ssh.clone(), "-C"]
+    for w in ssh_words(c, far_command(c, "", ["connect"]), .Program) { out.push(w.clone()) }
+    out
+}
+
+/// `ssh`, or another program in its place.
+pub fn ssh_program() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("GUSH_SSH") ?? "ssh" }
+
+/// The computers someone's ssh settings have a name for. Patterns aren't names, and the places code is kept aren't computers
+/// to work on.
+pub fn hosts_in(settings: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in settings.split("\n") {
+        let words = [w.clone() for w in l.replace("\t", " ").replace("=", " ").trim().split(" ") if !w.is_empty()]
+        if words.len() < 2 || std.text.ascii_lower_str(words[0]) != "host" { continue }
+        for i in 1..words.len() {
+            let w = words[i].replace("\"", "")
+            let code = false
+            for c in ["github.com", "gitlab.com", "bitbucket.org", "ssh.dev.azure.com", "codeberg.org"] { if w.ends_with(c) { code = true } }
+            if code || w.contains("*") || w.contains("?") || w.starts_with("!") || !is_host(w) || out.contains(w) { continue }
+            out.push(w)
+        }
+    }
+    out
+}

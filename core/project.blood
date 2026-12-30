@@ -1,0 +1,172 @@
+/// What there is to know about a project besides its threads: its branch, its pull requests and its logo.
+/// Only reading and choosing happens here, so it can be tested. `engine/project.blood` looks at the disk.
+namespace gush.core
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Checks { None, Running, Passed, Failed }
+
+/// An open pull request.
+@derive(Eq, std.Show, std.Json)
+pub struct Pull {
+    pub number: u64
+    pub title: str
+    pub branch: str
+    pub url: str
+    pub checks: Checks = .None
+    pub draft: bool = false
+    pub changes_asked: bool = false
+    /// From someone's copy of the repository, whose branch only happens to have this name.
+    pub outside: bool = false
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct ProjectLook {
+    pub folder: str
+    pub git: bool = false
+    pub branch: str = ""
+    /// Only counted while someone has the project's page open.
+    pub counted: bool = false
+    pub changed: u64 = 0
+    pub unpushed: u64 = 0
+    pub pulls: Vec<Pull> = []
+    /// Why there are no pull requests to show. Empty when that's simply how it is.
+    pub pulls_why: str = ""
+    pub asked_pulls: bool = false
+}
+
+/// A logo's file, as text. `problem` says why there's none.
+@derive(Eq, std.Show, std.Json)
+pub struct Logo { pub folder: str, pub from: str = "", pub data: str = "", pub problem: str = "" }
+
+/// The pull request that belongs to the branch the folder is on.
+pub fn ProjectLook.pull(p: ProjectLook) -> Option<Pull> {
+    if p.branch.is_empty() { return .None }
+    for x in p.pulls { if x.branch == p.branch && !x.outside { return .Some(x.clone()) } }
+    .None
+}
+
+/// The branch in git's `HEAD` file. Between branches it's the start of the commit's name.
+pub fn read_head(text: str) -> str {
+    let t = text.trim()
+    let start = "ref: refs/heads/"
+    if t.starts_with(start) { return t[start.len()..t.len()].clone() }
+    if t.len() >= 40 && !t.contains(" ") { t[0..7].clone() } else { "" }
+}
+
+/// The number of changed files and unpushed commits in `git status --porcelain=v2 --branch`.
+pub fn read_counts(text: str) -> (u64, u64) {
+    let changed: u64 = 0
+    let ahead: u64 = 0
+    for line in text.lines() {
+        if line.starts_with("# branch.ab +") { let rest = line[13..line.len()].clone(); ahead = std.num.parse_u64(rest.split(" ")[0]) ?? 0 }
+        else if !line.is_empty() && !line.starts_with("#") { changed += 1 }
+    }
+    (changed, ahead)
+}
+
+priv fn word_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+priv fn yes_at(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+/// What to ask `gh` for, and how to read it.
+pub const PULL_FIELDS: str = "number,title,headRefName,url,isDraft,isCrossRepository,reviewDecision,statusCheckRollup"
+
+pub fn read_pulls(text: str) -> Option<Vec<Pull>> {
+    let all = std.json.decode_value_bytes(text, 32) ?? return .None
+    if !all.is_array() { return .None }
+    let out: Vec<Pull> = []
+    for i in 0..all.len() {
+        let .Some(v) = all.at_view(i) else { continue }
+        let number = if v.get_view("number") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+        if number == 0 { continue }
+        out.push(Pull {
+            number, title: word_at(v, "title"), branch: word_at(v, "headRefName"), url: word_at(v, "url"), checks: read_checks(v)
+            draft: yes_at(v, "isDraft"), changes_asked: word_at(v, "reviewDecision") == "CHANGES_REQUESTED", outside: yes_at(v, "isCrossRepository")
+        })
+    }
+    .Some(out)
+}
+
+/// One failure is a failure, and one that still runs means it isn't over.
+priv fn read_checks(v: std.json.Value) -> Checks {
+    let .Some(rollup) = v.get_view("statusCheckRollup") else { return .None }
+    if !rollup.is_array() { return .None }
+    let out: Checks = .None
+    for i in 0..rollup.len() {
+        let .Some(c) = rollup.at_view(i) else { continue }
+        let state = word_at(c, "state")
+        let one: Checks = if state.is_empty() {
+            if word_at(c, "status") != "COMPLETED" { .Running } else { match word_at(c, "conclusion") { "SUCCESS" | "NEUTRAL" | "SKIPPED" => .Passed, _ => .Failed } }
+        } else { match state { "SUCCESS" => .Passed, "PENDING" | "EXPECTED" => .Running, _ => .Failed } }
+        if one == .Failed { return .Failed }
+        if out != .Running { out = one }
+    }
+    out
+}
+
+/// Folders a logo is never looked for in: what's built or fetched, and what's only for tests.
+pub fn holds_no_logo(folder: str) -> bool {
+    let n = folder.lower()
+    if n.starts_with(".") { return n != ".idea" && n != ".github" }
+    match n {
+        "node_modules" | "vendor" | "dist" | "out" | "target" | "coverage" | "cache" | "tmp" | "temp" | "venv" | "env" | "uploads" | "upgrade" | "test" | "tests" | "__tests__" | "fixtures" | "examples" | "example" | "templates" | "wp-admin" | "wp-includes" | "plugins" | "bower_components" | "obj" | "debug" | "release" | "site-packages" => true
+        _ => false
+    }
+}
+
+/// Whether a folder's pictures are a whole set of icons, such as one for each kind of file. None of those is the project's logo.
+pub fn is_icon_set(files: [str]) -> bool {
+    let pictures: u64 = 0
+    for f in files { let n = f.lower(); if n.ends_with(".svg") || n.ends_with(".png") || n.ends_with(".webp") || n.ends_with(".ico") { pictures += 1 } }
+    pictures > 40
+}
+
+/// The files that could be a project's logo, best first. Paths are from the project's folder, with `/`.
+pub fn best_logos(paths: [str]) -> Vec<str> {
+    let ranked: Vec<(u64, str)> = []
+    for p in paths { if logo_rank(p) is .Some(n) { ranked.push((n, p.clone())) } }
+    ranked.sort()
+    [r.1.clone() for r in ranked]
+}
+
+pub fn logo_rank(path: str) -> Option<u64> {
+    let parts = path.lower().split("/")
+    let file = parts[parts.len() - 1].clone()
+    let dot = file.rfind(".") ?? return .None
+    let name = file[0..dot].clone()
+    let kind: u64 = match file[dot + 1..file.len()] { "svg" => 0, "png" => 1, "webp" => 2, "ico" => 3, "jpg" | "jpeg" => 5, _ => return .None }
+    // "icon-512x512" and "logo_2" are still an icon and a logo, but "logo-dark-footer" is probably for something else.
+    let base = name
+    while !base.is_empty() && "0123456789x-_@.".contains(base[base.len() - 1..base.len()]) && base != "x" { base = base[0..base.len() - 1].clone() }
+    let what: u64 = match base { "icon" | "app-icon" | "appicon" | "app_icon" | "site-icon" => 0, "apple-touch-icon" => 1, "logo" | "logomark" | "logo-mark" | "logo-icon" => 2, "favicon" => 3, "android-chrome" => 4, _ => return .None }
+    .Some((parts.len() - 1) * 12 + what + kind)
+}
+
+/// Two letters for a project without a logo: the first of its first two words, or its first two.
+pub fn letters(name: str) -> str {
+    let words: Vec<str> = []
+    let now = ""
+    let small = false
+    for c in name.chars() {
+        let plain = std.text.from_scalar(c)
+        let upper = plain != plain.lower()
+        if " -_./\\@()[]".contains(plain) || (upper && small) {
+            if !now.is_empty() { words.push(std.mem.take(mut now)) }
+            if !upper { small = false; continue }
+        }
+        small = !upper
+        now.push(plain)
+    }
+    if !now.is_empty() { words.push(now) }
+    if words.is_empty() { return "?" }
+    let out = ""
+    if words.len() > 1 { for w in words[0..2] { out.push(first_of(w, 1)) } } else { out = first_of(words[0], 2) }
+    out.upper()
+}
+
+priv fn first_of(word: str, n: u64) -> str {
+    let out = ""
+    let left = n
+    for c in word.chars() { if left == 0 { break }; std.text.push_scalar(mut out, c); left -= 1 }
+    out
+}

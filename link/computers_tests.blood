@@ -1,0 +1,38 @@
+namespace gush.link
+
+test "what a computer may be called, and what ssh may be given" {
+    for good in ["my-server", "h1", "10.0.0.5", "a_b"] { assert is_computer_name(good) }
+    for bad in ["", "-t", ".x", "a b", "a/b", "a;b", "é"] { assert !is_computer_name(bad) }
+    assert is_host("someone@host.example") && is_host("ssh://host:22")
+    // Anything that starts with a dash would be one of ssh's options.
+    for bad in ["", "-oProxyCommand=x", "a b", "a\nb"] { assert !is_host(bad) }
+    assert name_from("someone@ferry.example") == "ferry.example" && name_from("ssh://ferry:22") == "ssh---ferry-22"
+}
+
+test "words arrive on a Unix computer as they were" {
+    assert posix_word("it's $$HOME `x`\n\"y\"") == "'it'\\''s $$HOME `x`\n\"y\"'"
+    let c = FarComputer { name: "hub", host: "hub" }
+    let text = far_command(c, "hub", ["send", "t3", "don't"])
+    assert text == "env PATH=\"$$HOME/.local/bin:$$PATH\" GUSH_PLACE='hub' gush 'send' 't3' 'don'\\''t'"
+    assert text.byte(10) == 36 && text.byte(11) == 'H'
+}
+
+test "words arrive on a Windows computer as they were" {
+    assert windows_word("plain") == "\"plain\""
+    assert windows_word("say \"hi\"") == "\"say \\\"hi\\\"\""
+    assert windows_word("C:\\a\\") == "\"C:\\a\\\\\""
+    assert !windows_word("%PATH%").contains("%P")
+}
+
+test "ssh gets its options before the computer, and a program never has to answer it" {
+    let c = FarComputer { name: "hub", host: "me@hub" }
+    let words = ssh_words(c, "x", .Program)
+    assert words.contains("BatchMode=yes") && words[words.len() - 3] == "--" && words[words.len() - 2] == "me@hub"
+    assert !ssh_words(c, "x", .Person).contains("BatchMode=yes")
+    assert way_to("ssh", c)[0] == "ssh"
+}
+
+test "names come from the ssh settings, without patterns and places for code" {
+    let text = "# Host no\nHost *\n  User me\nHost hub  studio\n\tHostName 1.2.3.4\nhost=mac\r\nHost github.com ssh.github.com\nHost hub !x a?b\nMatch host y\n"
+    assert hosts_in(text) == ["hub", "studio", "mac"]
+}

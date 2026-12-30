@@ -1,0 +1,13 @@
+namespace gush.core
+
+test "a few letters find a name, and wrong ones don't" {
+    assert fits("bookshelf-app", "bsa") is .Some(_) && fits("HighliteDesktop", "hd") is .Some(_)
+    assert fits("bookshelf-app", "app book") is .None && fits("rush", "z") is .None
+    assert fits("anything", "") == .Some(0) && fits("", "a") is .None
+}
+
+test "the name you mean comes first" {
+    assert (fits("gush", "gush") ?? 0) > (fits("gush-engine", "gush") ?? 0)
+    assert (fits("rush", "rs") ?? 0) > (fits("trading-agent-bot-results", "rs") ?? 0)
+    assert (fits("engine-agent", "ea") ?? 0) > (fits("trade-tracker", "ea") ?? 0)
+}

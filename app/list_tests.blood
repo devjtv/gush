@@ -1,0 +1,153 @@
+namespace gush
+
+priv fn window() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry", awake: true }], threads: [gush.core.KeptThread { id: "a", title: "Fix it", folder: "/work/ferry", agent: .Claude, seen: 4 }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.obey()
+    s
+}
+
+/// Windows and one engine: everything asked goes in, and what changed comes out to all of them.
+priv struct Room { list: gush.core.List, heard: Vec<u64> }
+
+priv fn Room.pass(mut r: Room, mut all: Vec<State>) {
+    for _ in 0..6 {
+        for i in 0..all.len() {
+            all[i].send_list()
+            for a in std.mem.take(mut all[i].asks) {
+                let .List { ask, change } = a else { continue }
+                if ask is .Watch { let l = r.list; all[i].take_list(gush.core.ListNews { whole: true, projects: l.projects.clone(), threads: l.threads.clone(), gone: l.gone.clone() }); r.heard[i] = 0; continue }
+                r.heard[i] = change
+                let _ = r.list.change(ask)
+                let l = r.list
+                for k in 0..all.len() { all[k].take_list(gush.core.ListNews { heard: r.heard[k], projects: l.projects.clone(), threads: l.threads.clone(), gone: l.gone.clone() }) }
+            }
+        }
+    }
+}
+
+test "the first window gives the engine what it had, and a second one gets it" {
+    let r = Room { list: gush.core.List {}, heard: [0, 0] }
+    let all: Vec<State> = [window(), begin(Look.graphite(), gush.core.Desk {}, gush.core.Computer { name: "This PC", system: .Windows, here: true })]
+    all[0].ask_list()
+    r.pass(mut all)
+    assert r.list.threads.len() == 1 && r.list.threads[0].number == 1 && r.list.projects[0].awake
+    all[1].ask_list()
+    r.pass(mut all)
+    assert all[1].threads.len() == 1 && all[1].threads[0].title == "Fix it" && all[1].projects[0].name == "ferry"
+    // Once they agree nobody says anything.
+    all[0].send_list()
+    all[1].send_list()
+    assert all[0].asks.is_empty() && all[1].asks.is_empty()
+}
+
+test "two windows that change the same thing end up the same" {
+    let r = Room { list: gush.core.List {}, heard: [0, 0] }
+    let all: Vec<State> = [window(), window()]
+    for i in 0..2 { all[i].ask_list() }
+    r.pass(mut all)
+    all[0].threads[0].title = "One"
+    all[1].threads[0].title = "Two"
+    all[1].projects[0].folded = true
+    r.pass(mut all)
+    assert all[0].threads[0].title == all[1].threads[0].title && r.list.threads[0].title == all[0].threads[0].title
+    assert all[0].projects[0].folded
+}
+
+test "what changed while the engine was away isn't lost" {
+    let r = Room { list: gush.core.List {}, heard: [0] }
+    let all: Vec<State> = [window()]
+    all[0].ask_list()
+    r.pass(mut all)
+    // Sent into a line that was already gone.
+    all[0].threads[0].title = "Later"
+    all[0].send_list()
+    all[0].asks = []
+    all[0].ask_list()
+    r.pass(mut all)
+    assert r.list.threads[0].title == "Later" && all[0].threads[0].title == "Later"
+}
+
+test "a thread from the command line turns up, and says what it does" {
+    let s = window()
+    s.take_list(gush.core.ListNews { whole: true })
+    let t = gush.core.ListedThread { id: "new", number: 7, title: "Look around", folder: "/work/rush", agent: .Codex, permission: "Ask first", last: 3, doing: .Working }
+    s.take_list(gush.core.ListNews { threads: [t] })
+    assert s.threads.len() == 2 && s.projects[s.threads[1].project].name == "rush"
+    assert s.orders.any({ o => o is .Follow { thread, .. } && thread == "new" })
+    // One that isn't followed is finished once there's something nobody has seen.
+    let u = gush.core.ListedThread { id: "old", title: "Look", folder: "/work/rush", agent: .Codex, last: 3 }
+    s.take_list(gush.core.ListNews { threads: [u.clone()] })
+    assert s.threads[2].status == .Finished
+    u.seen = 3
+    s.take_list(gush.core.ListNews { threads: [u] })
+    assert s.threads[2].status == .Idle
+}
+
+test "words that are still coming aren't passed on as seen" {
+    let s = window()
+    s.take_list(gush.core.ListNews { whole: true, projects: [gush.core.ListedProject { folder: "/work/ferry", name: "ferry", awake: true }], threads: [s.listed_thread(0)] })
+    s.threads[0].status = .Working
+    s.threads[0].seen = 9
+    s.send_list()
+    assert s.asks.is_empty()
+    s.threads[0].status = .Idle
+    s.send_list()
+    assert s.asks.len() == 1
+}
+
+test "a project's own menu: name, picture, and taking it out" {
+    let r = Room { list: gush.core.List {}, heard: [0, 0] }
+    let all: Vec<State> = [window(), window()]
+    for i in 0..2 { all[i].ask_list() }
+    r.pass(mut all)
+    update(mut all[0], .ShowProject(0))
+    assert all[0].over == .Project
+    update(mut all[0], .ProjectDo(.Rename))
+    assert all[0].over == .Project && all[0].menu.name == .Some("ferry")
+    update(mut all[0], .ProjectCalled("  Night ferry "))
+    update(mut all[0], .ProjectDo(.Save))
+    assert all[0].over == .None && all[0].projects[0].name == "Night ferry"
+    update(mut all[0], .ShowProject(0))
+    update(mut all[0], .ProjectDo(.Letters))
+    r.pass(mut all)
+    // The other window has it too.
+    assert all[1].projects[0].name == "Night ferry" && all[1].projects[0].picture == gush.core.ITS_LETTERS
+    update(mut all[1], .ShowProject(0))
+    update(mut all[1], .ProjectDo(.Found))
+    r.pass(mut all)
+    assert all[0].projects[0].picture.is_empty()
+    // It has a thread, so it stays.
+    update(mut all[0], .ShowProject(0))
+    update(mut all[0], .ProjectDo(.TakeOut))
+    update(mut all[0], .ProjectDo(.TakeOut))
+    assert all[0].projects.len() == 1
+}
+
+test "taking a project out asks first" {
+    let s = window()
+    s.threads = []
+    s.panes = []
+    update(mut s, .ShowProject(0))
+    update(mut s, .ProjectDo(.TakeOut))
+    assert s.projects.len() == 1 && s.menu.sure
+    update(mut s, .ProjectDo(.TakeOut))
+    assert s.projects.is_empty() && s.over == .None
+}
+
+test "a picture that was chosen gets small, and what isn't one is refused" {
+    let px: Vec<u8> = std.Vec.filled(600 * 400 * 4, 255)
+    let big = image.png_encode(image.Image { w: 600, h: 400, pixels: move px }) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => [] }
+    let small = small_picture(big.view_of()) ?? []
+    assert read_logo(small.view_of()) is .Some(p) && p.w == 256 && p.h == 170
+    assert small_picture(std.bytes.of_str("this is only a text file, whatever it is called").view_of()) is .None
+}
+
+test "the time and the close button are never seen on top of each other" {
+    for i in 0..101 {
+        let (first, second) = swap(i.to_f32() / 100.0)
+        assert first == 0.0 || second == 0.0
+    }
+    assert swap(0.0) == (1.0, 0.0) && swap(1.0).0 == 0.0 && swap(1.0).1 > 0.999
+}

@@ -1,0 +1,127 @@
+/// Helpers an agent starts by itself, with its own tools. Each agent tells about them in its own way; here they become the
+/// same few happenings, so a person sees who's at work for whom.
+namespace gush.harness
+
+priv struct OpenHelper {
+    id: str
+    helper: gush.core.Helper
+    over: bool = false
+    /// What it said last, and what was last told of it.
+    answer: str = ""
+    doing: str = ""
+}
+
+/// Gush's own tools, given to every agent it starts. Without a `key` there are none.
+@derive(Eq, std.Show)
+pub struct Tools {
+    /// The program that carries what's said, with the word `tools` behind it.
+    pub program: str = ""
+    pub data: str = ""
+    /// Says which thread is asking.
+    pub key: str = ""
+}
+
+/// What Gush calls its tools. An agent asks before it uses one, and Gush says yes for it: what needs a person's yes, Gush asks
+/// itself.
+pub fn our_tools() -> Vec<str> { ["list_agents", "list_projects", "list_threads", "start_thread", "send_message", "wait_for_threads", "read_thread", "stop_thread", "change_project_look"] }
+
+/// Said to every agent when it starts. One line, so it survives any way of starting a program.
+priv const INSIDE: str = "You are running inside Gush, an app in which one person runs several coding agents side by side: Claude Code, Codex, OpenCode, Oh My Pi, Pi and Antigravity. Gush gives you the tools of the MCP server named gush. With start_thread you can start any of those agents, on any model it has, as a helper with a thread of its own that the person can see and open. Use it whenever the person asks for another agent by name, or for a model that you or your own helpers don't have. Never swap in one of your own helpers for that, and never say it can't be done before you have looked with list_agents. Leave model and effort out unless the person named one: then the person's own default is used. Helpers work in the same folder as you, so give each its own files. After starting helpers, wait for them with wait_for_threads and read their answers with read_thread."
+
+fn Tools.any(t: Tools) -> bool { !t.key.is_empty() && !t.program.is_empty() }
+
+/// The entry most agents take: a program, its words, and what it finds in its surroundings.
+priv fn mcp_entry(program: str, data: str, key: str) -> str { "\"command\":${quoted(program)},\"args\":[\"tools\"],\"env\":{\"${gush.core.THREAD_ENV}\":${quoted(key)},\"${gush.core.DATA_ENV}\":${quoted(data)}}" }
+
+priv fn begin_helper(mut t: Talk, mut h: Heard, id: str, helper: gush.core.Helper) {
+    for o in mut t.helpers {
+        if o.id != id { continue }
+        // What it was asked isn't said again.
+        let now = helper.clone()
+        if now.task.is_empty() { now.task = o.helper.task.clone() }
+        if now.model.is_empty() { now.model = o.helper.model.clone(); now.effort = o.helper.effort.clone() }
+        if o.over || o.helper == now { return }
+        o.helper = now.clone()
+        h.happenings.push(.HelperBegan { id: id.clone(), helper: now })
+        return
+    }
+    t.helpers.push(OpenHelper { id: id.clone(), helper: helper.clone() })
+    h.happenings.push(.HelperBegan { id: id.clone(), helper: helper.clone() })
+}
+
+priv fn helper_of(t: Talk, id: str) -> Option<gush.core.Helper> {
+    for o in t.helpers { if o.id == id { return .Some(o.helper.clone()) } }
+    .None
+}
+
+/// It was finished, and has something new to do.
+priv fn wake_helper(mut t: Talk, mut h: Heard, id: str) {
+    for o in mut t.helpers {
+        if o.id != id || !o.over { continue }
+        o.over = false
+        h.happenings.push(.HelperBegan { id: id.clone(), helper: o.helper.clone() })
+    }
+}
+
+priv fn helper_does(mut t: Talk, mut h: Heard, id: str, doing: str) {
+    if doing.is_empty() { return }
+    for o in mut t.helpers {
+        if o.id != id || o.over || o.doing == doing { continue }
+        o.doing = doing.clone()
+        h.happenings.push(.HelperDoes { id: id.clone(), doing: start_of(doing, 160) })
+    }
+}
+
+/// What it says now may be the last thing it says.
+priv fn helper_said(mut t: Talk, id: str, answer: str) { for o in mut t.helpers { if o.id == id && !answer.trim().is_empty() { o.answer = answer.trim().clone() } } }
+
+/// Without an `answer` the last thing it said counts.
+priv fn end_helper(mut t: Talk, mut h: Heard, id: str, answer: str, problem: str, stopped: bool) {
+    for o in mut t.helpers {
+        if o.id != id { continue }
+        let said = if answer.trim().is_empty() { o.answer.clone() } else { answer.trim().clone() }
+        if o.over && (said.is_empty() || said == o.answer) { return }
+        o.over = true
+        o.answer = said.clone()
+        h.happenings.push(.HelperEnded { id: id.clone(), answer: start_of(said, gush.core.LONGEST_ANSWER), problem: first_line(problem), stopped })
+    }
+}
+
+/// The turn is over. Some agents let helpers go on after it and hear from them later; the others are done with them.
+priv fn end_helpers(mut t: Talk, mut h: Heard, stopped: bool) {
+    let go_on = t.setup.agent == .Claude || t.setup.agent == .Codex || t.setup.agent == .OhMyPi
+    if !stopped && go_on { return }
+    for id in [o.id.clone() for o in t.helpers if !o.over] { end_helper(mut t, mut h, id, "", "", stopped) }
+}
+
+/// "CleverSturgeon" and "read_times" as someone would write them.
+priv fn plain_name(name: str) -> str {
+    let out = ""
+    let small = false
+    for c in name.chars() {
+        if c == '_' || c == '-' || c == ' ' {
+            if !out.ends_with(" ") { out.push(" ") }
+            small = false
+            continue
+        }
+        let big = c >= 'A' && c <= 'Z'
+        if big && small { out.push(" ") }
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        out.push(if big && small { std.text.ascii_lower_str(one) } else { one })
+        small = !big
+    }
+    let said = out.trim().clone()
+    if said.is_empty() { return "Helper" }
+    // Only a plain letter has a big one that's known to be as long.
+    let first = said.floor_char_boundary(1)
+    "${std.text.ascii_upper_str(said[0..first].clone())}${said[first..said.len()]}"
+}
+
+/// The part of `text` between two marks, or "" when it isn't there.
+priv fn between(text: str, from: str, to: str) -> str {
+    let start = text.find(from) ?? return ""
+    let rest = text[start + from.len()..text.len()].clone()
+    let end = rest.find(to) ?? rest.len()
+    rest[0..end].trim().clone()
+}

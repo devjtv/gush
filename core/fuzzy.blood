@@ -1,0 +1,43 @@
+/// Finding a name from a few of its letters: "bsa" finds "bookshelf-app".
+namespace gush.core
+
+/// How well `q` fits `name`, or none when its letters aren't all there in order. Higher is better: letters
+/// that begin a word or follow each other count most, and a shorter name wins from a longer one.
+pub fn fits(name: str, q: str) -> Option<i64> {
+    let text = std.text.ascii_lower_str(name).clone()
+    let want = std.text.ascii_lower_str(q.trim()).clone()
+    if want.is_empty() { return .Some(0) }
+    // Spaces in what's typed only separate words.
+    let best: Option<i64> = .None
+    for start in 0..text.len() {
+        if text.byte(start) != want.byte(0) { continue }
+        let score = from(text, name, want, start)
+        if score is .Some(n) && (best is .None || n > (best ?? 0)) { best = score }
+    }
+    best
+}
+
+priv fn from(text: str, name: str, want: str, start: u64) -> Option<i64> {
+    let score: i64 = 0 - (text.len() / 4).to_i64()
+    let at = start
+    let last: Option<u64> = .None
+    for i in 0..want.len() {
+        if want.byte(i) == ' ' { continue }
+        while at < text.len() && text.byte(at) != want.byte(i) { at += 1 }
+        if at >= text.len() { return .None }
+        score += 1
+        if at == 0 { score += 10 } else if begins_word(name, at) { score += 8 }
+        if last is .Some(l) { if at == l + 1 { score += 6 } else { score -= std.num.min(at - l, 5).to_i64() } }
+        last = .Some(at)
+        at += 1
+    }
+    .Some(score)
+}
+
+priv fn begins_word(name: str, at: u64) -> bool {
+    let before = name.byte(at - 1)
+    let here = name.byte(at)
+    let apart = before == '-' || before == '_' || before == ' ' || before == '.' || before == '/' || before == '\\'
+    let hump = here >= 'A' && here <= 'Z' && before >= 'a' && before <= 'z'
+    apart || hump
+}

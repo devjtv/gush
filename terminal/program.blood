@@ -1,0 +1,102 @@
+/// From the words on the command line to the work.
+namespace gush.terminal
+
+/// The whole program, for agents that `T` can talk with. `first` is the first word after its name.
+pub fn program<T: gush.engine.Speaks + std.Storable>(first: str) -> u8
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, pty.PtySys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+    let there = run_there() catch { Wrong { why } => { hint(why); return FAILED } }
+    if there is .Some(code) { return code }
+    if first.is_empty() { return just_gush() catch { Wrong { why } => { hint(why); return FAILED } } }
+    if first == "--version" || first == "-V" { say("gush ${gush.core.VERSION}"); return DONE }
+    let command = cli.try_parse_env_as<Command>("gush", "") catch { u => {
+        let help = u.code == 0
+        let _ = cli.report(move u)
+        if help { say_part(examples_for(first)) }
+        // 2 means something else here.
+        return if help { DONE } else { FAILED }
+    } }
+    // The engine has every permission this program has. The rest gets by with less.
+    if command is .Serve {
+        let data = data_folder() catch { Wrong { why } => { hint("gush: $why"); return FAILED } }
+        gush.engine.serve<T>(data) catch { gush.engine.Trouble { why } => { hint("gush: $why"); return FAILED } }
+        return DONE
+    }
+    if command is .Connect { return connect() catch { Wrong { why } => { hint("gush: $why"); return FAILED } } }
+    if command is .Tools { return tools() catch { Wrong { why } => { hint("gush: $why"); return FAILED } } }
+    if command is .Install(x) { return install<T>(x) catch { Wrong { why } => { hint(why); return FAILED } } }
+    if command is .Account(x) { return account<T>(x) catch { Wrong { why } => { hint(why); return FAILED } } }
+    let place = std.sys.Env.var_non_empty("GUSH_PLACE") ?? ""
+    let about = "This ran on $place. Its commands need --on $place, such as: gush ls --on $place"
+    // What they say to do next is meant for that computer.
+    let names_nothing = command is .Agents(_) || command is .Project(_)
+    let code = run(command) catch { Wrong { why } => { hint(why); names_nothing = true; FAILED } }
+    if !place.is_empty() && names_nothing { hint(about) }
+    code
+}
+
+/// `gush` by itself: the window where there is one, and otherwise what's going on here.
+priv fn just_gush() -> u8 needs { Everything } fails { Wrong } {
+    let own = std.sys.Process.self_path() ?? ""
+    let window = gush.link.join(gush.link.parent(own), if std.os.target() is .Windows { "gush-window.exe" } else { "gush-window" })
+    let screen = !(std.os.target() is .Linux) || std.sys.Env.var_non_empty("DISPLAY") is .Some(_) || std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_)
+    let remote = std.sys.Env.var_non_empty("SSH_CONNECTION") is .Some(_)
+    if screen && !remote && (std.sys.Fs.exists(window) ?? false) {
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+        let child = std.sys.spawn_io(std.sys.command(window), options) catch { std.sys.IoError { .. } => fail Wrong { why: "The window couldn't be opened from $window." } }
+        match move std.sys.IoChild.detach(move child) {
+            .Ok(_) => {}
+            .Err(e) => { let std.sys.IoDetachError { child: stuck, .. } = move e; std.sys.IoChild.abort(move stuck); fail Wrong { why: "The window couldn't be opened from $window." } }
+        }
+        hint("Opened Gush's window. Without a window: gush ls, and for everything else: gush guide")
+        return DONE
+    }
+    if !has_person() { say_part(guide_page("")?); return DONE }
+    let code = ls(Ls { all: false, project: .None, search: .None, json: false })?
+    hint("\nCarry one on: gush open t3. Start one: gush new \"what to do\". Everything else: gush --help")
+    code
+}
+
+priv fn run(command: Command) -> u8 needs { Everything, Screens } fails { Wrong } {
+    match command {
+        .New(x) => new_thread(x)?
+        .Ls(x) => ls(x)?
+        .Open(x) => open(x)?
+        .Terminal(x) => terminal_of(x)?
+        .Send(x) => send(x)?
+        .Wait(x) => wait(x)?
+        .Read(x) => read(x)?
+        .Answer(x) => answer(x)?
+        .Stop(x) => stop_thread(x)?
+        .Close(x) => close_thread(x)?
+        .Agents(x) => agents(x)?
+        .Project(x) => project(x)?
+        .Computer(x) => computer(x)?
+        .Guide(x) => if x.install is .Some(a) { install_guide(a)? } else { say_part(guide_page(x.topic ?? "")?); DONE }
+        .Engine(x) => engine(x)?
+        .Service(x) => service(x)?
+        .Start => engine(.Start)?
+        .Install(_) | .Account(_) | .Serve | .Connect | .Tools => DONE
+    }
+}
+
+priv fn engine(c: EngineCommand) -> u8 needs { Everything } fails { Wrong } {
+    let data = data_folder()?
+    let own = std.sys.Process.self_path() catch { _ => fail Wrong { why: "Gush can't find its own program." } }
+    try {
+        match c {
+            .Start => { say(if gush.engine.start_engine(own, data)? { "started" } else { "already running" }); DONE }
+            .Status => gush.engine.print_status(data)?
+            .Stop => gush.engine.stop(data)?
+            .Restart(x) => {
+                let busy = if x.when_idle { gush.engine.working(data)? } else { 0 }
+                if busy > 0 { fail gush.engine.Trouble { why: "${gush.core.counted(busy, "agent")} still working, so the engine there goes on as it is. When they're done, `gush engine restart` starts the new one" } }
+                let _ = gush.engine.stop(data)?; let _ = gush.engine.start_engine(own, data)?
+                say("started")
+                DONE
+            }
+        }
+    } catch {
+        gush.engine.Trouble { why } => fail Wrong { why: "$why." }
+        std.sys.IoError { kind, .. } => fail Wrong { why: "${std.sys.IoKind.message(kind)}." }
+    }
+}

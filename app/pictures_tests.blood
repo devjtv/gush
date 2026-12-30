@@ -1,0 +1,51 @@
+namespace gush
+
+priv fn one_shot(k: str) -> Shot { Shot { key: k.clone(), label: "", from: .File(k.clone()), size: .None } }
+
+test "pictures an agent looked at are asked for, drawn once, and kept while they're on screen" {
+    let s = sample(Look.graphite())
+    let shots = std.sync.Channel.new<ShotAsk>(0)
+    s.panes = [4]
+    let name = gush.core.picture_name(7, 900, 500)
+    s.threads[4].items.push(.Steps { steps: [gush.core.Step { kind: .Read, what: "a.png", picture: name.clone() }], took: "", open: false })
+    let id = s.threads[4].id.clone()
+    let on = s.threads[4].computer
+    if on > 0 { s.threads[4].computer = 0 }
+    assert s.ask_shots(shots)
+    assert s.asks.any({ a => a is .Picture { thread, name: n } && thread == id && n == name })
+    let asked = s.asks.len()
+    // It's asked for once, however often the window looks.
+    assert s.ask_shots(shots) && s.asks.len() == asked
+    s.hear([.Picture { thread: id.clone(), name: name.clone(), data: "" }])
+    assert !s.ask_shots(shots)
+    // It's gone, so there's no empty frame in the chat.
+    assert s.shots_in(4, [gush.core.Step { kind: .Read, what: "a.png", picture: name.clone() }]).is_empty()
+    std.sync.Channel.close(shots)
+    std.sync.Channel.release(move shots)
+}
+
+test "going through open pictures goes round, and only while they're open" {
+    let s = sample(Look.graphite())
+    update(mut s, .View { all: [one_shot("a"), one_shot("b"), one_shot("c")], at: 2 })
+    update(mut s, .ViewNext(true))
+    assert s.over == .Picture && s.viewing.at == 0
+    update(mut s, .ViewNext(false))
+    assert s.viewing.at == 2
+    update(mut s, .CloseOver)
+    update(mut s, .ViewNext(true))
+    assert s.over == .None && s.viewing.at == 2
+}
+
+test "dropped files go to the chat they're dropped on, each once" {
+    let s = sample(Look.graphite())
+    s.panes = [0, 4]
+    s.drop_files(1, "C:\\a b.png\nC:\\ü.txt\nC:\\a b.png\n")
+    assert s.threads[4].files == ["C:\\a b.png", "C:\\ü.txt"] && s.threads[0].files.is_empty() && s.focus == 1
+    update(mut s, .ShowPage(.New))
+    s.drop_files(0, "/tmp/plan.md\n")
+    assert s.fresh.files == ["/tmp/plan.md"]
+    // An agent on another computer couldn't open them.
+    s.live = true
+    s.fresh.computer = 1
+    assert !s.takes_files(0)
+}

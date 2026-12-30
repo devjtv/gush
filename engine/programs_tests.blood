@@ -1,0 +1,35 @@
+namespace gush.engine
+
+const NODE_SCRIPT: str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"
+
+test "npm's scripts are seen through, and anything unusual isn't" {
+    assert script_target(NODE_SCRIPT) == .Some("node_modules\\@openai\\codex\\bin\\codex.js")
+    assert script_target("SET dp0=%~dp0\r\n\"%dp0%\\node_modules\\x\\bin\\claude.exe\"   %*\r\n") == .Some("node_modules\\x\\bin\\claude.exe")
+    assert script_target(NODE_SCRIPT.replace("\"%_prog%\"  ", "\"%_prog%\" --flag ")) is .None
+    assert script_target("\"%dp0%\\a.exe\" one %*") is .None
+    assert script_target("echo dp0 %*") is .None
+    assert script_target("") is .None
+}
+
+test "arguments for cmd are quoted or refused" {
+    assert cmd_line("C:\\a b\\x.cmd", ["two words", "a&b|c", "end\\"])? == "\"C:\\a b\\x.cmd\" \"two words\" \"a&b|c\" \"end\\\\\""
+    for bad in ["say \"hi\"", "%PATH%", "two\nlines"] { assert (try cmd_line("x.cmd", [bad.clone()])).is_err() }
+}
+
+test "traces of a Claude Code session are taken out, the user's own settings aren't" {
+    let own: Vec<str> = ["PATH=/bin", "CLAUDE_CODE_USE_BEDROCK=1"]
+    assert without_session(own) == own
+    let inside: Vec<str> = ["PATH=/bin", "CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=x", "CLAUDE_PID=3", "CLAUDE_CONFIG_DIR=/c"]
+    assert without_session(inside) == ["PATH=/bin", "CLAUDE_CONFIG_DIR=/c"]
+}
+
+test "only plain ids name folders" {
+    assert is_plain_id("a-1") && is_plain_id("con")
+    for bad in ["", "..", "a/b", "A", "a b", "a.b", "a".repeat(65)] { assert !is_plain_id(bad) }
+}
+
+test "where programs are: the shell's list first, whatever its settings print around it" {
+    assert joined_path("Welcome back!\n<gush-path>/opt/homebrew/bin:/usr/bin<gush-path>bye", "/usr/bin:/me/bin") == "/opt/homebrew/bin:/usr/bin:/me/bin"
+    assert joined_path("no such option", "/usr/bin:/bin") == "/usr/bin:/bin"
+    assert joined_path("<gush-path><gush-path>", "/bin") == "/bin"
+}

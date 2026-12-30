@@ -1,0 +1,7 @@
+/// Makes the key that signs releases, and signs them with it. It's only for whoever makes Gush, and never part of it.
+Package {
+    name: "gush.signer"
+    entry: "gush.signer.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "gush.core" }]
+}

@@ -1,0 +1,16 @@
+namespace gush.core
+
+test "pictures are known by their names" {
+    for yes in ["/tmp/a.PNG", "C:\\Shots\\the ferry.jpeg", "b.webp"] { assert is_picture(yes) }
+    for no in ["a.svg", ".png", "png", "notes.png.txt", ""] { assert !is_picture(no) }
+}
+
+test "a kept picture's name says its size and can't lead anywhere else" {
+    assert picture_size(picture_name(1_767_052_800_000, 1600, 900)) == .Some((1600, 900))
+    for bad in ["", "../1-2x3", "1-2x3/../../a", "a-1x2", "1-0x5", "1-2x3x4", "1-2x3.png", "1-99999x1", "99999999999999999999-1x1"] { assert picture_size(bad) is .None }
+}
+
+test "a picture is made smaller to fit, never larger" {
+    assert fitted(1600.0, 900.0, 320.0, 320.0) == (320.0, 180.0)
+    assert fitted(20.0, 10.0, 320.0, 320.0) == (20.0, 10.0)
+}

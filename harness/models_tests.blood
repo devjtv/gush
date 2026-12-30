@@ -1,0 +1,52 @@
+namespace gush.harness
+
+test "Claude Code's models: the usual one is known, and older ones are marked" {
+    let l = read_models(.Claude, "{\"type\":\"system\"}\n{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"response\":{\"models\":[{\"value\":\"default\",\"resolvedModel\":\"claude-opus-5-6\",\"displayName\":\"Default (recommended)\"},{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-6\",\"displayName\":\"Opus 5.6\",\"supportedEffortLevels\":[\"low\",\"max\"]},{\"value\":\"claude-haiku-4-5\",\"resolvedModel\":\"claude-haiku-4-5\",\"displayName\":\"Haiku 4.5\",\"overflow\":true}]}}}\n")
+    assert l.usual == "claude-opus-5-6" && [m.name.clone() for m in l.models] == ["Opus 5.6", "Haiku 4.5"]
+    assert l.models[0].efforts == ["low", "max"] && l.models[1].efforts.is_empty() && l.models[1].older && !l.models[0].older
+}
+
+test "Codex's models, without the hidden ones" {
+    let l = read_models(.Codex, "{\"models\":[{\"slug\":\"gpt-6.1\",\"display_name\":\"GPT-6.1\",\"visibility\":\"list\",\"default_reasoning_level\":\"medium\",\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"medium\"}]},{\"slug\":\"x\",\"visibility\":\"hide\"}]}")
+    assert l.models.len() == 1 && l.usual == "gpt-6.1" && l.effort == "medium" && l.models[0].efforts == ["low", "medium"]
+}
+
+priv fn one(id: str, name: str, tools: bool) -> str { "$id\n{\n  \"providerID\": \"openrouter\",\n  \"name\": \"$name\",\n  \"capabilities\": {\n    \"toolcall\": $tools\n  },\n  \"variants\": {\n    \"low\": {\n      \"a\": 1\n    },\n    \"high\": {}\n  }\n}\n" }
+
+test "OpenCode's models, without those that can't use tools" {
+    let text = "${one("openrouter/g/gemma:free", "Gemma 4  (free)", true)}${one("openrouter/g/talker", "Talker", false)}${one("openrouter/z/glm", "GLM 5", true)}"
+    let l = read_models(.OpenCode, text)
+    assert l.models == [gush.core.Model { id: "openrouter/g/gemma:free", name: "Gemma 4", maker: "OpenRouter", efforts: ["low", "high"], free: true }, gush.core.Model { id: "openrouter/z/glm", name: "GLM 5", maker: "OpenRouter", efforts: ["low", "high"] }]
+}
+
+test "Oh My Pi's models" {
+    let l = read_models(.OhMyPi, "{\"models\":[{\"provider\":\"cerebras\",\"kind\":\"chat\",\"selector\":\"cerebras/g\",\"name\":\"G\",\"thinking\":null},{\"provider\":\"x\",\"kind\":\"image\",\"selector\":\"x/i\",\"name\":\"I\"}]}")
+    assert l.models == [gush.core.Model { id: "cerebras/g", name: "G", maker: "Cerebras" }]
+}
+
+test "Pi's models, with only the efforts each one has" {
+    let l = read_models(.Pi, "{\"id\":\"1\",\"type\":\"response\",\"command\":\"get_available_models\",\"success\":true,\"data\":{\"models\":[{\"id\":\"a/b:free\",\"name\":\"A: B (free)\",\"provider\":\"openrouter\",\"reasoning\":true,\"type\":\"chat\",\"thinkingLevelMap\":{\"off\":null,\"minimal\":null,\"max\":\"max\",\"xhigh\":null}},{\"id\":\"c\",\"name\":\"C\",\"provider\":\"anthropic\",\"reasoning\":true},{\"id\":\"d\",\"name\":\"D\",\"provider\":\"anthropic\",\"reasoning\":false},{\"id\":\"e\",\"type\":\"image\"}]}}\n{\"id\":\"2\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{\"model\":{\"id\":\"c\",\"provider\":\"anthropic\"},\"thinkingLevel\":\"medium\"}}\n")
+    assert [m.id.clone() for m in l.models] == ["openrouter/a/b:free", "anthropic/c", "anthropic/d"] && l.usual == "anthropic/c" && l.effort == "medium"
+    assert l.models[0].free && l.models[0].efforts == ["low", "medium", "high", "max"]
+    assert l.models[1].efforts == ["off", "minimal", "low", "medium", "high"] && l.models[2].efforts.is_empty()
+}
+
+test "Antigravity's models, one for every line that only differs in effort" {
+    let l = read_models(.Antigravity, "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n")
+    assert l.models == [gush.core.Model { id: "gemini-4-neon", name: "Gemini Neon", maker: "Google", efforts: ["low", "high"] }, gush.core.Model { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", maker: "Google" }, gush.core.Model { id: "claude-opus-5-5", name: "Claude Opus 5.5", maker: "Anthropic", efforts: ["low"] }]
+    assert l.usual == "gemini-4-neon" && l.effort == "high"
+    assert usual_model(.Antigravity, "settings.json", "{\"model\": \"Gemini Helium (Low)\"}") == ("Gemini Helium", "low") && usual_model(.Antigravity, "settings.json", "{}") == ("", "")
+}
+
+test "what isn't a list of models gives none" {
+    for a in [gush.core.Agent.Claude, .Codex, .OpenCode, .OhMyPi, .Pi, .Antigravity] { assert read_models(a, "Error: {not} json\n{\n").models.is_empty() && read_models(a, "").models.is_empty() }
+}
+
+test "the model an agent is set to use" {
+    assert usual_model(.Codex, "config.toml", "model = \"gpt-6.1\" # mine\nmodel_reasoning_effort = 'high'\n[profiles.x]\nmodel = \"other\"\n") == ("gpt-6.1", "high")
+    assert usual_model(.OpenCode, "opencode.jsonc", "{ // \"model\": \"no\"\n /* { */ \"agent\": { \"model\": \"inner\" }, \"note\": \"model\", \"model\": \"a/b\", }") == ("a/b", "")
+    assert usual_model(.OpenCode, "opencode.jsonc", "{ \"theme\": \"x\" }") == ("", "")
+    assert usual_model(.OpenCode, "model.json", "{\"recent\":[{\"providerID\":\"a\",\"modelID\":\"b/c\"}]}") == ("a/b/c", "")
+    assert usual_model(.OhMyPi, "config.yml", "theme:\n  default: dark\nmodelRoles:\n  default: anthropic/opus:high\n") == ("anthropic/opus", "high")
+    assert usual_model(.OhMyPi, "config.yml", "modelRoles:\n  default: openrouter/x:free\n") == ("openrouter/x:free", "")
+}

@@ -1,0 +1,57 @@
+/// Looking at the engine from outside, and ending it.
+namespace gush.engine
+
+priv fn print(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn ask_status(data: str) -> gush.link.Status
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    let c = gush.link.Client.new(data)?
+    defer c.close()
+    c.ask(.Status)
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < until {
+        for m in c.wait(100_000_000) { if m is .Status { status } { return status.clone() } }
+        if c.reach() is .Refused { why } { fail Trouble { why } }
+    }
+    fail Trouble { why: "the engine is running but doesn't answer" }
+}
+
+/// How many agents are in the middle of something. 0 when it isn't running.
+pub fn working(data: str) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    if !is_running(data) { return 0 }
+    [t.last for t in ask_status(data)?.threads if t.working].len()
+}
+
+pub fn print_status(data: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    if !is_running(data) {
+        print("not running")?
+        return 1
+    }
+    let s = ask_status(data)?
+    // This call is one of the windows it counts.
+    print("running, process ${s.process}, ${gush.core.counted(if s.windows > 0 { s.windows - 1 } else { 0 }, "window")}, ${gush.core.counted(s.threads.len(), "thread")}")?
+    for t in s.threads {
+        let doing = if t.working { "working" } else if t.running { "ready" } else { "closed" }
+        print("  ${t.setup.thread}  ${t.setup.agent.title()}  $doing  ${t.last} so far  ${t.setup.folder}")?
+    }
+    0
+}
+
+pub fn stop(data: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    if !is_running(data) {
+        print("not running")?
+        return 0
+    }
+    let c = gush.link.Client.new(data)?
+    defer c.close()
+    c.ask(.Shutdown)
+    let until = std.sys.Clock.now() + 20_000_000_000
+    while std.sys.Clock.now() < until {
+        let _ = c.wait(50_000_000)
+        if !is_running(data) {
+            print("stopped")?
+            return 0
+        }
+    }
+    fail Trouble { why: "the engine is still running" }
+}

@@ -1,0 +1,248 @@
+/// Everything `gush` understands on the command line.
+namespace gush.terminal
+
+/// Runs coding agents that go on when you leave. New here, or an agent yourself? Start with: gush guide
+@derive(cli.Command)
+@cli.Command(name: "gush", after_help: "Most used:\n  gush agents                     which agents, models and efforts there are\n  gush new \"fix the tests\"        start an agent on a task, in this folder's project\n  gush ls                         what every thread is doing\n  gush wait t3                    until it's done or needs you\n  gush read t3                    what it said\n  gush guide                      how it all works, on one page\n\nEvery command explains itself, with examples: gush new --help\n")
+pub enum Command {
+    /// Start an agent on a task
+    New(New)
+    /// List the threads and what each is doing
+    Ls(Ls)
+    /// Carry on a conversation here in the terminal
+    Open(Named)
+    /// Show the agent's own terminal here, in the same conversation
+    Terminal(Named)
+    /// Send a thread a message
+    Send(Send)
+    /// Wait until threads are done or need you
+    Wait(Wait)
+    /// Read what an agent said
+    Read(Read)
+    /// Answer an agent that asks for permission
+    Answer(Answer)
+    /// Stop what a thread is doing. It can go on later
+    Stop(Named)
+    /// Put a thread away. Everything said is kept
+    Close(Named)
+    /// List the agents, with their models and effort levels
+    @cli.Command(alias: "models") Agents(Agents)
+    /// Put an agent on this computer, the way its makers say
+    Install(Install)
+    /// Use more than one account of Claude Code or Codex
+    Account(AccountCommand)
+    /// Add, list and take out projects
+    Project(ProjectCommand)
+    /// Add, list and update other computers. Every command can run there with --on
+    Computer(ComputerCommand)
+    /// How to use gush, for people and for agents
+    Guide(Guide)
+    /// Start, stop or look at the engine that keeps agents running
+    Engine(EngineCommand)
+    /// Start the engine together with this computer, or not
+    Service(ServiceCommand)
+    /// The same as `gush engine start`
+    @cli.Command(hidden: true) Start
+    /// Pass lines between standard input and output and the engine. Other computers use this over ssh
+    @cli.Command(hidden: true) Connect
+    /// Gush's tools, for an agent that Gush started. It speaks MCP
+    @cli.Command(hidden: true) Tools
+    /// Be the engine. `start` uses this
+    @cli.Command(hidden: true) Serve
+}
+
+@derive(cli.Command)
+pub struct New {
+    @cli.Command(positional: true, value_name: "TASK", help: "what to do; - reads it from standard input") task: Vec<str>
+    @cli.Command(short: "a", value_name: "AGENT", help: "who does it; see: gush agents (default: your usual agent)", last_wins: true) agent: Option<str>
+    @cli.Command(short: "m", value_name: "MODEL", help: "see: gush agents <agent> (default: your default for the agent)", last_wins: true) model: Option<str>
+    @cli.Command(short: "e", value_name: "LEVEL", help: "how hard it thinks, for models that have levels", last_wins: true) effort: Option<str>
+    @cli.Command(short: "p", value_name: "KIND", help: "plan, ask, edit or full (default: your default, usually ask)", last_wins: true) permission: Option<str>
+    @cli.Command(short: "C", value_name: "PROJECT", help: "a project's name or folder (default: the one you're in)", last_wins: true) project: Option<str>
+    @cli.Command(short: "f", value_name: "FILE", help: "a file or picture to go with it; can be given more than once") file: Vec<str>
+    @cli.Command(value_name: "TITLE", help: "what to call it (default: the start of the task)", last_wins: true) title: Option<str>
+    @cli.Command(short: "b", help: "start it and come back at once") bg: bool
+    @cli.Command(value_name: "SECONDS", help: "how long to stay before leaving it to work alone", last_wins: true) timeout: Option<u64>
+    @cli.Command(help: "answer as JSON") json: bool
+}
+
+@derive(cli.Command)
+pub struct Ls {
+    @cli.Command(help: "closed threads too, and no limit") all: bool
+    @cli.Command(short: "C", value_name: "PROJECT", help: "only this project's", last_wins: true) project: Option<str>
+    @cli.Command(value_name: "WORDS", help: "only those with these words in the title", last_wins: true) search: Option<str>
+    @cli.Command(help: "answer as JSON") json: bool
+}
+
+@derive(cli.Command)
+pub struct Named {
+    @cli.Command(positional: true, value_name: "THREAD", help: "such as t3; see: gush ls") thread: str
+}
+
+@derive(cli.Command)
+pub struct Send {
+    @cli.Command(positional: true, value_name: "THREAD", help: "such as t3; see: gush ls") thread: str
+    @cli.Command(positional: true, value_name: "TEXT", help: "the message; - reads it from standard input") text: Vec<str>
+    @cli.Command(short: "f", value_name: "FILE", help: "a file or picture to go with it; can be given more than once") file: Vec<str>
+    @cli.Command(short: "w", help: "wait for the answer and print it") wait: bool
+    @cli.Command(help: "stop what it's doing and go first, instead of waiting until it's done") now: bool
+    @cli.Command(value_name: "SECONDS", help: "how long to wait", last_wins: true) timeout: Option<u64>
+    @cli.Command(help: "answer as JSON") json: bool
+}
+
+@derive(cli.Command)
+pub struct Wait {
+    @cli.Command(positional: true, value_name: "THREAD", help: "one or more, such as t3 t4") thread: Vec<str>
+    @cli.Command(help: "come back as soon as one of them is done, not all") any: bool
+    @cli.Command(value_name: "SECONDS", help: "how long to wait (default: 100, or for good in a terminal)", last_wins: true) timeout: Option<u64>
+    @cli.Command(help: "answer as JSON") json: bool
+}
+
+@derive(cli.Command)
+pub struct Read {
+    @cli.Command(positional: true, value_name: "THREAD", help: "such as t3; see: gush ls") thread: str
+    @cli.Command(help: "the whole conversation, with what the agent did") all: bool
+    @cli.Command(value_name: "CHARACTERS", help: "the most to print, 0 for no limit (default: 12000)", default: "12000", last_wins: true) max: u64
+    @cli.Command(help: "answer as JSON") json: bool
+}
+
+@derive(cli.Command)
+pub struct Answer {
+    @cli.Command(positional: true, value_name: "THREAD", help: "such as t3; see: gush ls") thread: str
+    @cli.Command(positional: true, value_name: "REPLY", help: "yes, no, or always for the whole thread") reply: str
+}
+
+@derive(cli.Command)
+pub struct Agents {
+    @cli.Command(positional: true, value_name: "AGENT", help: "claude, codex, opencode, omp, pi or agy, to see its models") agent: Option<str>
+    @cli.Command(value_name: "WORDS", help: "only models that fit, such as \"free\" or \"sonnet\"", last_wins: true) search: Option<str>
+    @cli.Command(help: "older models too") all: bool
+    @cli.Command(help: "answer as JSON, always with every model") json: bool
+}
+
+@derive(cli.Command)
+pub struct Install {
+    @cli.Command(positional: true, value_name: "AGENT", help: "claude, codex, opencode, omp, pi or agy") agent: str
+    @cli.Command(help: "without asking first") yes: bool
+}
+
+@derive(cli.Command)
+pub enum ProjectCommand {
+    /// List the projects
+    Ls(JsonOnly)
+    /// Add a folder as a project
+    Add(ProjectAdd)
+    /// Show one project: its folder and picture, and pictures that could be its logo
+    Show(ProjectShow)
+    /// Change a project's name or picture. Gush's window shows it at once
+    Set(ProjectSet)
+    /// Take a project out of the list. Nothing in its folder changes
+    Rm(ProjectNamed)
+}
+
+@derive(Copy, cli.Command)
+pub struct JsonOnly { @cli.Command(help: "answer as JSON") json: bool }
+
+@derive(cli.Command)
+pub struct ProjectAdd {
+    @cli.Command(positional: true, value_name: "FOLDER", help: "(default: the one you're in)") folder: Option<str>
+    @cli.Command(value_name: "NAME", help: "what to call it (default: the folder's name)", last_wins: true) name: Option<str>
+}
+
+@derive(cli.Command)
+pub struct ProjectShow {
+    @cli.Command(positional: true, value_name: "PROJECT", help: "its name or folder (default: the one you're in)") project: Option<str>
+    @cli.Command(help: "answer as JSON") json: bool
+}
+
+@derive(cli.Command)
+pub struct ProjectSet {
+    @cli.Command(positional: true, value_name: "PROJECT", help: "its name or folder (default: the one you're in)") project: Option<str>
+    @cli.Command(value_name: "FILE", help: "PNG, JPEG, WebP, SVG or ICO; or found, for the logo in its folder; or letters", last_wins: true) picture: Option<str>
+    @cli.Command(value_name: "NAME", help: "what to call it", last_wins: true) name: Option<str>
+}
+
+@derive(cli.Command)
+pub struct ProjectNamed { @cli.Command(positional: true, value_name: "PROJECT", help: "its name or folder") project: str }
+
+@derive(cli.Command)
+pub struct Guide { @cli.Command(positional: true, value_name: "TOPIC", help: "leave it out for the main page, which lists the topics") topic: Option<str>, @cli.Command(value_name: "AGENT", help: "put it where this agent looks for skills: claude or codex", last_wins: true) install: Option<str> }
+
+@derive(Copy, cli.Command)
+pub enum ServiceCommand {
+    /// Start it with this computer, and now
+    On
+    /// Don't any more. What runs now goes on
+    Off
+    /// Say which it is
+    Status
+}
+
+@derive(cli.Command)
+pub enum AccountCommand {
+    /// List the accounts, and how much of each plan is used
+    Ls(JsonOnly)
+    /// Sign in to another one, with the agent's own sign-in
+    Add(AccountAdd)
+    /// Use this one from now on
+    Use(AccountNamed)
+    /// Sign one out and take it out of Gush
+    Rm(AccountRm)
+}
+
+@derive(cli.Command)
+pub struct AccountAdd {
+    @cli.Command(positional: true, value_name: "AGENT", help: "claude or codex") agent: str
+    @cli.Command(value_name: "NAME", help: "what to call it (default: its address)", last_wins: true) name: Option<str>
+    @cli.Command(value_name: "ACCOUNT", help: "sign in again to one that's signed out", last_wins: true) again: Option<str>
+}
+
+@derive(cli.Command)
+pub struct AccountNamed {
+    @cli.Command(positional: true, value_name: "AGENT", help: "claude or codex") agent: str
+    @cli.Command(positional: true, value_name: "ACCOUNT", help: "its name or address, or first; see: gush account ls") account: str
+}
+
+@derive(cli.Command)
+pub struct AccountRm {
+    @cli.Command(positional: true, value_name: "AGENT", help: "claude or codex") agent: str
+    @cli.Command(positional: true, value_name: "ACCOUNT", help: "its name or address; see: gush account ls") account: str
+    @cli.Command(short: "y", help: "don't ask first") yes: bool
+}
+
+@derive(cli.Command)
+pub enum ComputerCommand {
+    /// List the computers
+    Ls(JsonOnly)
+    /// Add one that ssh can reach
+    Add(ComputerAdd)
+    /// Put this Gush there, in place of the one it has
+    Update(ComputerNamed)
+    /// Take one out of the list. Nothing changes there
+    Rm(ComputerNamed)
+}
+
+@derive(cli.Command)
+pub struct ComputerAdd {
+    @cli.Command(positional: true, value_name: "HOST", help: "a name from your ssh settings, or user@address") host: str
+    @cli.Command(value_name: "NAME", help: "what to call it (default: the host)", last_wins: true) name: Option<str>
+    @cli.Command(help: "put Gush there without asking, in your own folder") install: bool
+}
+
+@derive(cli.Command)
+pub struct ComputerNamed { @cli.Command(positional: true, value_name: "COMPUTER", help: "see: gush computer ls") computer: str }
+
+@derive(Copy, cli.Command)
+pub struct EngineRestart { @cli.Command(help: "only when no agent is working") when_idle: bool }
+
+@derive(Copy, cli.Command)
+pub enum EngineCommand {
+    /// Start it, unless it's running already. Every command does this by itself
+    Start
+    /// Say whether it runs, and what it's doing
+    Status
+    /// End every agent, then the engine. Conversations are kept
+    Stop
+    /// Stop it and start it again
+    Restart(EngineRestart)
+}

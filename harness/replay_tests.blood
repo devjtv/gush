@@ -1,0 +1,161 @@
+/// Plays a recorded session back through a `Talk`, as the engine would, and tells what came of it. Whatever was
+/// sent in the real session has to be what `Talk` sends now.
+namespace gush.harness
+
+priv struct Replay {
+    talk: Talk
+    /// What `Talk` wants written, and whether the recording has caught up with it.
+    sent: Vec<str> = []
+    /// Which recorded request each number belongs to.
+    asked: Vec<(str, str)> = []
+    heard: Vec<gush.core.Happening> = []
+}
+
+priv fn a_setup(agent: gush.core.Agent) -> gush.core.Setup {
+    gush.core.Setup { thread: "t1", agent, folder: "C:\\work" }
+}
+
+priv fn read_recording(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("harness/recordings/$name.jsonl")?
+}
+
+priv fn parsed(line: str) -> std.json.Value { std.json.decode_value_bytes(line, 128) ?? std.json.Value.Null }
+
+priv fn replay(recording: str, setup: gush.core.Setup) -> Vec<gush.core.Happening> {
+    let r = Replay { talk: Talk.new(setup) }
+    for line in r.talk.hello() { r.sent.push(line.clone()) }
+    for line in recording.lines() {
+        if line.is_empty() { continue }
+        let v = parsed(line)
+        let msg = part_at(v, ["msg"])
+        if text_at(v, ["way"]) == "to" { r.we_said(msg) } else { r.agent_said(msg) }
+    }
+    r.heard
+}
+
+/// What a request is, apart from its number.
+priv fn request_key(msg: std.json.Value) -> str { "${text_at(msg, ["method"])} ${text_at(msg, ["params", "configId"])}" }
+
+priv fn Replay.agent_said(mut r: Replay, msg: std.json.Value) {
+    let line = msg.encode()
+    if r.talk.setup.agent == .Pi { r.hear(line); return }
+    let id = json_at(msg, ["id"])
+    if text_at(msg, ["method"]).is_empty() && !id.is_empty() {
+        // Our numbers differ from the recording's, so the answer is given to the same request.
+        let key = ""
+        for a in r.asked { if a.0 == id { key = a.1.clone() } }
+        let ours = r.sent.find_index({ s => request_key(parsed(s)) == key }) ?? return
+        let number = json_at(parsed(r.sent[ours]), ["id"])
+        let _ = r.sent.remove(ours) ?? ""
+        line = line.replace("\"id\":$id,\"result\"", "\"id\":$number,\"result\"").replace("\"id\":$id,\"error\"", "\"id\":$number,\"error\"")
+    }
+    r.hear(line)
+}
+
+priv fn Replay.hear(mut r: Replay, line: str) {
+    let h = r.talk.take(line)
+    for x in h.happenings { r.heard.push(x.clone()) }
+    for x in h.replies { r.sent.push(x.clone()) }
+}
+
+/// Pi's requests are numbered as ours are, so everything has to be the same to the letter.
+priv fn Replay.we_said_to_pi(mut r: Replay, msg: std.json.Value) {
+    let lines: Vec<str> = []
+    match text_at(msg, ["type"]) {
+        "prompt" => lines = r.talk.say("m${r.heard.len()}", text_at(msg, ["message"]))
+        "abort" => lines = r.talk.stop()
+        "extension_ui_response" => if !true_at(msg, ["cancelled"]) {
+            let reply = match text_at(msg, ["value"]) { "once" => gush.core.Reply.Once, "always" => gush.core.Reply.Always, _ => gush.core.Reply.No }
+            lines = r.talk.answer(text_at(msg, ["id"]), reply)
+        }
+        _ => {}
+    }
+    for line in lines { r.sent.push(line.clone()) }
+    let line = msg.encode()
+    let at = r.sent.find_index({ s => s == line }) ?? { assert std.text.join(r.sent, "\n") == line; return }
+    let _ = r.sent.remove(at) ?? ""
+}
+
+priv fn Replay.we_said(mut r: Replay, msg: std.json.Value) {
+    if r.talk.setup.agent == .Pi { r.we_said_to_pi(msg); return }
+    let method = text_at(msg, ["method"])
+    let id = json_at(msg, ["id"])
+    if !method.is_empty() && !id.is_empty() { r.asked.push((id.clone(), request_key(msg))) }
+    let said = text_at(msg, ["message", "content"])
+    for p in list_at(msg, ["params", "prompt"]) { said = text_at(p, ["text"]) }
+    for p in list_at(msg, ["params", "input"]) { said = text_at(p, ["text"]) }
+    if !said.is_empty() { for line in r.talk.say("m${r.heard.len()}", said) { r.sent.push(line.clone()) } }
+    if method == "session/cancel" || method == "turn/interrupt" || text_at(msg, ["request", "subtype"]) == "interrupt" {
+        let lines = r.talk.stop()
+        assert !lines.is_empty()
+        for line in lines { r.sent.push(line.clone()) }
+    }
+    let answer = text_at(msg, ["result", "outcome", "optionId"])
+    if answer.is_empty() { answer = text_at(msg, ["result", "decision"]) }
+    if answer.is_empty() { answer = text_at(msg, ["response", "response", "behavior"]) }
+    if !json_at(msg, ["response", "response", "updatedPermissions"]).is_empty() { answer = "always" }
+    if answer.is_empty() { return }
+    let reply = match answer {
+        "allow" | "once" | "allow_once" | "accept" => gush.core.Reply.Once
+        "always" | "allow_always" | "acceptForSession" => gush.core.Reply.Always
+        _ => gush.core.Reply.No
+    }
+    let call = if id.is_empty() { text_at(msg, ["response", "request_id"]) } else { id }
+    let at = r.talk.asks.find_index({ a => a.call == call }) ?? { assert call == "a question Gush noticed"; return }
+    let ask = r.talk.asks[at].id.clone()
+    let lines = r.talk.answer(ask, reply)
+    assert lines.len() == 1
+    // Only the words that go with a no are ours to choose.
+    let ours = lines[0].replace("The person said no to this.", "Not this time.")
+    assert ours == msg.encode()
+}
+
+/// Happenings as short lines, with pieces of the same text put together.
+priv fn told(heard: [gush.core.Happening]) -> str {
+    let out: Vec<str> = []
+    let last = ""
+    for x in heard {
+        let (key, line): (str, str) = match x {
+            .Began { session, model } => ("", "began $session with $model")
+            .Sent { text, .. } => ("", "sent $text")
+            .Said { id, more } => ("says $id", more.clone())
+            .Thought { id, more } => ("thinks $id", more.clone())
+            .StepBegan { step, .. } => ("", "begins ${step_told(step)}")
+            .StepEnded { step, .. } => ("", "ends ${step_told(step)}")
+            .Asked { title, command, why, can_always, .. } => ("", "asks $title [$command] [$why] ${if can_always { "or always" } else { "only once" }}")
+            .Answered { reply, by_person, .. } => ("", "settled ${if reply == .No { "no" } else { "yes" }} ${if by_person { "by a person" } else { "without a person" }}")
+            .Ended { stopped, problem } => ("", if stopped { "stopped" } else if problem.is_empty() { "done" } else { "failed: $problem" })
+            .Used { tokens, limit, .. } => ("", "used $tokens of $limit")
+            .Notice { text } => ("", "notice: $text")
+            .HelperBegan { helper, .. } => ("", "helper ${helper.agent.title()} [${helper.name}] on [${helper.model} ${helper.effort}] asked [${helper.task}]")
+            .HelperDoes { doing, .. } => ("", "helper is $doing")
+            .HelperEnded { answer, problem, stopped, .. } => ("", if stopped { "helper stopped" } else if problem.is_empty() { "helper says [$answer]" } else { "helper failed: $problem" })
+            .Waits { .. } | .TakenBack { .. } | .First { .. } | .Paused { .. } | .Earlier { .. } => ("", "")
+        }
+        if !key.is_empty() && key == last {
+            let at = out.len() - 1
+            let so_far = out[at].clone()
+            so_far.push(line)
+            out[at] = so_far
+        } else {
+            out.push(if key.is_empty() { line } else { "${if key.starts_with("says") { "says" } else { "thinks" }}: $line" })
+        }
+        last = key
+    }
+    for line in mut out {
+        if !line.starts_with("says") || line.len() < 400 { continue }
+        let end = line.len() - 9
+        line = "${line[0..13]} … ${line[end..line.len()]}".replace("\n", " ")
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn step_told(s: gush.core.Step) -> str {
+    let kind = match s.kind { .Read => "read", .Search => "search", .Edit => "edit", .Run => "run", .Web => "web", .Tool | .Answer => "tool" }
+    let counts = if s.added + s.removed > 0 { " +${s.added} -${s.removed}" } else { "" }
+    let end = if s.failed { " FAILED: ${s.note}" } else if s.note.is_empty() { "" } else { " (${s.note})" }
+    "$kind ${s.what}$counts$end"
+}
+
+/// As an agent that can only carry on a conversation by playing it back first.
+priv fn without_resume(recording: str) -> str { recording.replace(",\"resume\":{}", "").replace("\"resume\":{},", "") }

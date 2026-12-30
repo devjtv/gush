@@ -1,0 +1,287 @@
+namespace gush
+
+priv fn seen(folder: str, git: [str], plain: [str]) -> Looked {
+    let inside: Vec<Inside> = [Inside { name: n.clone(), path: "$folder/$n", git: true } for n in git]
+    for n in plain { inside.push(Inside { name: n.clone(), path: "$folder/$n", git: false }) }
+    Looked { folder: folder.clone(), read: true, inside }
+}
+
+/// One project added by hand, "ferry", with nothing in it.
+priv fn at_first() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry" }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.obey()
+    s
+}
+
+priv fn names(s: State) -> str { std.text.join([p.name.clone() for p in s.projects], " ") }
+
+priv fn start_in(mut s: State, name: str) -> u64 {
+    for i in 0..s.projects.len() { if s.projects[i].name == name { s.fresh.project = i } }
+    s.page = .New
+    s.fresh.draft = "Look around"
+    s.now_ms += 1000
+    update(mut s, .Send(0))
+    let at = s.threads.len() - 1
+    s.threads[at].status = .Idle
+    at
+}
+
+test "a source brings its git projects, once each" {
+    let s = at_first()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["rush", "latch"], ["notes"]))
+    s.take_look(seen("/code", ["rush", "latch"], ["notes"]))
+    assert names(s) == "ferry rush latch"
+    // The same folder reached through another source isn't a second project.
+    s.add_source("/other")
+    s.take_look(Looked { folder: "/other", read: true, inside: [Inside { name: "rush", path: "/code/rush", git: true }] })
+    assert names(s) == "ferry rush latch"
+    s.add_source("/code")
+    assert s.settings.sources.len() == 2 && !s.add_said.is_empty()
+}
+
+test "a new project turns up, and one that's gone leaves unless it has threads" {
+    let s = at_first()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["a", "b"], []))
+    let _ = start_in(mut s, "b")
+    s.take_look(seen("/code", ["c"], []))
+    assert names(s) == "ferry b c"
+    assert s.projects[s.threads[0].project].name == "b"
+}
+
+test "a folder that can't be read keeps its projects" {
+    let s = at_first()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["a"], []))
+    s.take_look(Looked { folder: "/code", read: false })
+    assert names(s) == "ferry a"
+}
+
+test "threads keep their project when one before it goes" {
+    let s = at_first()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["a", "b", "c", "d"], []))
+    let c = start_in(mut s, "c")
+    let d = start_in(mut s, "d")
+    s.fresh.project = 4
+    s.site_of = 3
+    s.take_look(seen("/code", ["c", "d"], []))
+    assert names(s) == "ferry c d"
+    assert s.projects[s.threads[c].project].name == "c" && s.projects[s.threads[d].project].name == "d"
+    assert s.projects[s.fresh.project].name == "d" && s.projects[s.site_of].name == "c"
+}
+
+test "switches put folders in and out, and are remembered" {
+    let s = at_first()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["a"], ["notes"]))
+    update(mut s, .FlipInside { source: 0, name: "notes" })
+    update(mut s, .FlipInside { source: 0, name: "a" })
+    assert names(s) == "ferry notes"
+    let again = gush.core.read_settings(s.settings.text())?
+    assert again.sources == s.settings.sources
+    update(mut s, .FlipInside { source: 0, name: "a" })
+    assert names(s) == "ferry notes a"
+}
+
+test "taking a source off leaves what was added by hand and what has threads" {
+    let s = at_first()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["a", "b", "c"], []))
+    let _ = start_in(mut s, "a")
+    s.add_folder("/code/b")
+    s.page = .Settings
+    update(mut s, .DropSource(0))
+    assert names(s) == "ferry a b" && s.settings.sources.is_empty()
+}
+
+test "the page can go back to normal without losing folders" {
+    let s = at_first()
+    s.add_source("/code")
+    update(mut s, .FlipSleeping)
+    s.settings.reset(.Projects)
+    assert s.settings.hide_sleeping && s.settings.sources.len() == 1
+}
+
+test "a project sleeps when its last thread is closed, and wakes when it's opened" {
+    let s = at_first()
+    assert s.is_asleep(0) && s.peek is .None
+    let t = start_in(mut s, "ferry")
+    assert !s.is_asleep(0)
+    s.orders = []
+    update(mut s, .Do(.CloseThread))
+    assert s.is_asleep(0) && s.sleeping() == [0]
+    assert s.orders.len() == 1 && s.orders[0] is .Close { .. }
+    // Nothing else is open, so there's a new thread to write, in the same project.
+    assert s.page == .New && s.fresh.project == 0 && s.panes.is_empty()
+    update(mut s, .Open(t))
+    assert !s.is_asleep(0) && s.panes == [t] && s.page == .Threads
+}
+
+test "opening a project wakes it, and it stays awake until it's closed or put to sleep" {
+    let s = at_first()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["a", "b"], []))
+    assert s.sleeping().len() == 3
+    update(mut s, .NewIn(1))
+    assert !s.is_asleep(1)
+    // Looking elsewhere, or starting again, doesn't put it back to sleep.
+    update(mut s, .ShowPage(.Settings))
+    let next = begin(Look.graphite(), gush.core.read_desk(s.desk().text())?, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    assert !s.is_asleep(1) && !next.is_asleep(1)
+    // Nor does its folder going away for a moment lose it.
+    s.take_look(seen("/code", ["b"], []))
+    assert names(s) == "ferry a b"
+    update(mut s, .Sleep(1))
+    assert s.is_asleep(1)
+    // Of two threads, closing the first one isn't closing the project.
+    let x = start_in(mut s, "b")
+    update(mut s, .NewIn(2))
+    let y = start_in(mut s, "b")
+    update(mut s, .CloseThread(x))
+    assert !s.is_asleep(2)
+    update(mut s, .CloseThread(y))
+    assert s.is_asleep(2)
+}
+
+test "a closed thread is still closed next time, and search finds it" {
+    let s = at_first()
+    let t = start_in(mut s, "ferry")
+    update(mut s, .CloseThread(t))
+    let desk = gush.core.read_desk(s.desk().text())?
+    let next = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    assert next.is_asleep(0) && next.panes.is_empty()
+    next.query = "look"
+    let hits = next.hits()
+    assert hits.len() > 0 && hits[0].msg is .Open(_)
+}
+
+test "a list saved before there were sources still reads" {
+    let d = gush.core.read_desk("{\"projects\":[{\"name\":\"a\",\"folder\":\"/a\"}],\"threads\":[{\"id\":\"t1\",\"title\":\"Fix\",\"folder\":\"/a\",\"agent\":\"Codex\"}]}")?
+    assert !d.threads[0].closed && d.projects[0].source.is_empty()
+    assert gush.core.read_settings("{\"theme\":\"Navy\"}")?.hide_sleeping
+}
+
+test "a thread that works or waits for you can't be closed" {
+    let s = at_first()
+    let t = start_in(mut s, "ferry")
+    s.threads[t].status = .Working
+    update(mut s, .CloseThread(t))
+    assert !s.threads[t].closed
+    // One that was put away and gets going again comes back.
+    s.threads[t].closed = true
+    s.settle()
+    assert !s.threads[t].closed
+}
+
+test "closing one of several goes to the newest in the same project" {
+    let s = at_first()
+    let a = start_in(mut s, "ferry")
+    let b = start_in(mut s, "ferry")
+    update(mut s, .CloseThread(b))
+    assert s.panes == [a] && s.page == .Threads
+    // Closing one that isn't on screen leaves the screen alone.
+    let c = start_in(mut s, "ferry")
+    update(mut s, .CloseThread(a))
+    assert s.panes == [c]
+}
+
+test "the box searches by name, and takes a path as a path" {
+    let s = at_first()
+    s.page = .AddProject
+    s.take_look(seen("/code", ["bookshelf-app", "rush"], ["photos"]))
+    assert s.candidates().len() == 2
+    update(mut s, .Adding("bsa"))
+    assert s.candidates().len() == 1 && s.candidates()[0].name == "bookshelf-app"
+    update(mut s, .Adding("photos"))
+    assert s.candidates().len() == 1
+    update(mut s, .Adding("ferry"))
+    assert s.candidates()[0].known == .Some(0)
+    update(mut s, .Adding("/some/where"))
+    update(mut s, .AddTyped)
+    assert s.checking == "/some/where" && s.projects.len() == 1
+    s.checking = ""
+    update(mut s, .Adding("rus"))
+    update(mut s, .AddTyped)
+    assert names(s) == "ferry rush" && s.page == .New && s.fresh.project == 1
+}
+
+test "awake projects come first when choosing one" {
+    let s = at_first()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["zebra", "apple"], []))
+    let _ = start_in(mut s, "zebra")
+    s.page = .New
+    s.picking = .Project
+    assert [o.0.clone() for o in s.options()] == ["zebra", "apple", "ferry"]
+    update(mut s, .Picked(1))
+    assert s.projects[s.fresh.project].name == "apple"
+}
+
+test "the project menu searches once there are many" {
+    let s = at_first()
+    s.page = .New
+    update(mut s, .Pick(.Project))
+    assert !s.menu_has_search()
+    s.add_source("/code")
+    s.take_look(seen("/code", ["latch", "rush", "market-stalls", "tide-table", "tool-library", "seed-swap", "bike-hire"], []))
+    update(mut s, .MenuQuery("tdt"))
+    assert [o.0.clone() for o in s.options()] == ["tide-table"]
+    update(mut s, .Picked(s.at))
+    assert s.projects[s.fresh.project].name == "tide-table" && s.over == .None
+    // The next time it opens, everything is there again. Nothing fitting changes nothing.
+    update(mut s, .Pick(.Project))
+    assert s.options().len() == 8
+    update(mut s, .MenuQuery("zzz"))
+    update(mut s, .Picked(s.at))
+    assert s.projects[s.fresh.project].name == "tide-table"
+}
+
+test "only web pages are opened" {
+    assert is_page("https://github.com/someone/ferry/pull/12")
+    for bad in ["", "https://", "http://example.com/a", "file:///c:/windows/notepad.exe", "C:\\Windows\\notepad.exe", "https://example.com/a b", "https://example.com/\"x", "javascript:alert(1)"] { assert !is_page(bad) }
+}
+
+test "the engine hears which projects are awake, once" {
+    let s = at_first()
+    s.projects[0].awake = true
+    s.look_after_projects()
+    assert s.asks.len() == 1
+    assert s.asks[0] is .Projects { folders, open } && folders.len() == 1 && open.is_empty()
+    s.look_after_projects()
+    assert s.asks.len() == 1
+}
+
+test "a folder of projects takes one line, and its projects can be found there and in the search" {
+    let s = at_first()
+    s.settings.hide_sleeping = false
+    s.take_look(seen("/sites", ["alpha", "beta", "beach", "c1", "c2", "c3", "c4", "c5", "c6"], ["notes"]))
+    s.add_source("/sites")
+    let lines = s.folded()
+    assert lines.len() == 1 && lines[0].folder == "/sites" && lines[0].rows.len() == 9 && s.peek == .Some("/sites")
+    update(mut s, .PeekFind("be"))
+    assert [s.projects[p].name.clone() for p in s.folded_found(lines[0])] == ["beta", "beach"] || [s.projects[p].name.clone() for p in s.folded_found(lines[0])] == ["beach", "beta"]
+    s.query = "alph"
+    assert s.hits().any({ h => h.label == "alpha" && h.note == "Project in sites" })
+    // Opening one takes it out of there and into the list.
+    update(mut s, .PeekFind("alpha"))
+    update(mut s, .PeekGo)
+    assert s.page == .New && s.projects[s.fresh.project].name == "alpha" && s.folded()[0].rows.len() == 8
+}
+
+test "a folder without any git is taken whole, and one with git only when asked" {
+    let s = at_first()
+    s.take_look(seen("/www", [], ["shop", "blog"]))
+    s.add_source("/www")
+    assert names(s) == "ferry shop blog"
+    s.take_look(seen("/code", ["rush"], ["notes"]))
+    s.add_source("/code")
+    assert names(s) == "ferry shop blog rush"
+    update(mut s, .FlipEvery(1))
+    assert names(s) == "ferry shop blog rush notes"
+    update(mut s, .FlipEvery(1))
+    assert names(s) == "ferry shop blog rush"
+}

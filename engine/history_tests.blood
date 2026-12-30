@@ -1,0 +1,58 @@
+namespace gush.engine
+
+priv fn note(n: u64) -> gush.core.Happening { .Notice { text: "note $n ü" } }
+
+/// Opens the history, adds to it and closes it again.
+priv fn write(what: Vec<gush.core.Happening>, mut turn: Turn) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = History.open("/t", mut turn)?
+    defer h.close()
+    for w in what { h.add("t", 1, w)? }
+}
+
+/// Everything after `after`, read in small steps.
+priv fn numbers_after(h: History, after: u64) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u64> = []
+    let at = h.place_after(after)?
+    let lines = gush.link.LineReader.new(gush.link.MAX_LINE)
+    while at < h.end {
+        let box = gush.link.Outbox.new()
+        at = h.copy_out(at, 50, mut box)?
+        lines.add(box.view_of())
+        while lines.next() is .Some(l) {
+            if l is .Whole(text) && gush.link.read_line<gush.link.FromEngine>(text) is .Some(.Entry { entry }) { out.push(entry.number) }
+        }
+    }
+    out
+}
+
+test "a window can carry on after any number" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/t")?
+        let turn = Turn {}
+        let h = History.open("/t", mut turn)?
+        defer h.close()
+        for n in 1..=200u64 { h.add("t", n, note(n))? }
+        for after in [0u64, 1, 63, 64, 65, 127, 128, 199, 200, 900] {
+            let got = numbers_after(h, after)?
+            assert got.len() == if after >= 200 { 0 } else { 200 - after }
+            if !got.is_empty() { assert got[0] == after + 1 && got[got.len() - 1] == 200 }
+        }
+        assert count_entries("/t")? == 200
+    }
+}
+
+test "what a stop left half written is dropped, and the numbers go on" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/t")?
+        let first = Turn {}
+        write([.Began { session: "s1", model: "" }, .Sent { id: "m", text: "hi" }], mut first)?
+        let whole = std.sys.Fs.read_text(history_path("/t"))?
+        for tail in ["{\"type\":\"En", "\u{0}\u{0}\u{0}", "nonsense\n{\"more\"", "{\"type\":\"Entry\",\"entry\":{\"thread\":\"t\",\"number\":9,\"at_ms\":1,\"what\":{\"Notice\":{\"text\":\"\"}}}}\n"] {
+            std.sys.write_text(history_path("/t"), "$whole$tail")?
+            let again = Turn {}
+            write([note(3)], mut again)?
+            assert again.session == "s1" && again.working && again.was_sent("m")
+            assert count_entries("/t")? == 3
+        }
+    }
+}

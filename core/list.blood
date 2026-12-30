@@ -1,0 +1,194 @@
+/// The projects and threads on one computer. Its engine keeps them, so every window and the command line show the same.
+namespace gush.core
+
+@derive(Eq, std.Show, std.Json)
+pub struct ListedProject {
+    /// Also what it's known by.
+    pub folder: str
+    pub name: str
+    /// See `Project`.
+    pub source: str = ""
+    pub awake: bool = false
+    pub folded: bool = false
+    /// The picture someone chose, `ITS_LETTERS`, or empty for the logo that's found in its folder.
+    pub picture: str = ""
+}
+
+/// Someone wants a project's letters and no picture.
+pub const ITS_LETTERS: str = "letters"
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Doing { Nothing, Working, NeedsYou, Failed }
+
+@derive(Eq, std.Show, std.Json)
+pub struct ListedThread {
+    pub id: str
+    /// "t3" on the command line. It never changes, and no other thread gets it. 0 until the engine has given one.
+    pub number: u64 = 0
+    pub title: str
+    /// The project's folder.
+    pub folder: str
+    pub agent: Agent
+    pub model: str = ""
+    pub effort: str = ""
+    pub permission: str = ""
+    /// The newest entry someone has looked at.
+    pub seen: u64 = 0
+    pub closed: bool = false
+    /// The thread whose agent started it, or empty when a person did. Only the engine sets this and the rest: when something last happened, the newest entry, and what it's doing.
+    pub parent: str = ""
+    pub at_ms: u64 = 0
+    pub last: u64 = 0
+    pub doing: Doing = .Nothing
+    /// Its messages wait until then for its plan's limit, or 0.
+    pub paused_ms: u64 = 0
+    /// What the asker calls this computer, when it's another one. The engine never sets or keeps it.
+    pub place: str = ""
+}
+
+@derive(Eq, std.Show, std.Json)
+pub enum ListAsk {
+    /// Everything, and then whatever changes.
+    Watch
+    /// Adds this one, or puts it in place of the one with the same folder.
+    Project { project: ListedProject }
+    DropProject { folder: str }
+    /// The same for a thread, by its id. What only the engine sets is left as it is.
+    Thread { thread: ListedThread }
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct ListNews {
+    /// Everything there is, and not only what changed.
+    pub whole: bool = false
+    /// The last change that came from this window. News about something it changed again since then is old.
+    pub heard: u64 = 0
+    pub projects: Vec<ListedProject> = []
+    pub threads: Vec<ListedThread> = []
+    /// Folders of projects that were taken out.
+    pub gone: Vec<str> = []
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct List {
+    pub projects: Vec<ListedProject> = []
+    pub threads: Vec<ListedThread> = []
+    /// Projects that were taken out, so a window that was away doesn't bring them back.
+    pub gone: Vec<str> = []
+    pub next: u64 = 1
+}
+
+pub fn List.thread_at(l: List, id: str) -> Option<u64> { l.threads.find_index({ t => t.id == id }) }
+
+pub fn List.project_at(l: List, folder: str) -> Option<u64> { l.projects.find_index({ p => same_folder(p.folder, folder) }) }
+
+/// The project a folder is in: that one itself, or else the nearest one around it.
+pub fn List.project_around(l: List, folder: str) -> Option<u64> {
+    if l.project_at(folder) is .Some(at) { return .Some(at) }
+    let best: Option<u64> = .None
+    for i in 0..l.projects.len() {
+        if !is_inside(folder, l.projects[i].folder) { continue }
+        if best is .Some(b) && l.projects[b].folder.len() >= l.projects[i].folder.len() { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// Whether `folder` is somewhere under `around`.
+pub fn is_inside(folder: str, around: str) -> bool {
+    let n = around.len()
+    while n > 1 && (around.byte(n - 1) == '/' || around.byte(n - 1) == '\\') { n -= 1 }
+    if folder.len() <= n || !folder.is_char_boundary(n) || !same_folder(folder[0..n].clone(), around[0..n].clone()) { return false }
+    folder.byte(n) == '/' || folder.byte(n) == '\\' || around.byte(n - 1) == '/'
+}
+
+/// The last part of a path.
+pub fn folder_name(path: str) -> str {
+    let name = ""
+    for part in path.split("/") { for bit in part.split("\\") { if !bit.is_empty() { name = bit.clone() } } }
+    if name.is_empty() { path.clone() } else { name }
+}
+
+/// Makes a change someone asked for. False when it's nothing that can be kept.
+pub fn List.change(mut l: List, ask: ListAsk) -> bool {
+    match ask {
+        .Watch => return false,
+        .Project { project } => {
+            if project.folder.is_empty() { return false }
+            l.gone = [g.clone() for g in l.gone if !same_folder(g, project.folder)]
+            if l.project_at(project.folder) is .Some(at) { l.projects[at] = project.clone() } else { l.projects.push(project.clone()) }
+        }
+        .DropProject { folder } => {
+            // One with threads stays, whoever didn't know about them.
+            if l.threads.any({ t => same_folder(t.folder, folder) }) { return true }
+            l.projects = [p.clone() for p in l.projects if !same_folder(p.folder, folder)]
+            if !l.gone.any({ g => same_folder(g, folder) }) { l.gone.push(folder.clone()) }
+        }
+        .Thread { thread } => {
+            if thread.id.is_empty() || thread.folder.is_empty() { return false }
+            let t = thread.clone()
+            if l.thread_at(t.id) is .Some(at) {
+                let had = l.threads[at].clone()
+                t.number = had.number
+                t.parent = had.parent.clone()
+                t.seen = std.num.max(t.seen, had.seen)
+                t.at_ms = had.at_ms
+                t.last = had.last
+                t.doing = had.doing
+                t.paused_ms = had.paused_ms
+                if t.title.is_empty() { t.title = had.title }
+                l.threads[at] = t
+            } else {
+                t.number = l.next
+                l.next += 1
+                t.doing = .Nothing
+                t.parent = ""
+                l.home(t.folder)
+                l.threads.push(t)
+            }
+        }
+    }
+    true
+}
+
+/// Makes sure there's a project for `folder`.
+priv fn List.home(mut l: List, folder: str) {
+    if l.project_at(folder) is .Some(_) { return }
+    l.gone = [g.clone() for g in l.gone if !same_folder(g, folder)]
+    l.projects.push(ListedProject { folder: folder.clone(), name: folder_name(folder), awake: true })
+}
+
+/// A thread is opened with these choices. It's new, or it had others before.
+pub fn List.opened(mut l: List, setup: Setup, now_ms: u64) {
+    let permission = permission_name(setup.permission)
+    if l.thread_at(setup.thread) is .Some(at) {
+        l.threads[at].agent = setup.agent
+        l.threads[at].model = setup.model.clone()
+        l.threads[at].effort = setup.effort.clone()
+        l.threads[at].permission = permission
+        return
+    }
+    let _ = l.change(.Thread { thread: ListedThread {
+        id: setup.thread.clone(), title: "", folder: setup.folder.clone(), agent: setup.agent, model: setup.model.clone(), effort: setup.effort.clone(), permission, at_ms: now_ms
+    } })
+}
+
+/// The threads above one: the one that started it, the one that started that, and so on.
+pub fn List.above(l: List, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = id.clone()
+    while l.thread_at(at) is .Some(i) {
+        let up = l.threads[i].parent.clone()
+        if up.is_empty() || out.contains(up) { break }
+        out.push(up.clone())
+        at = up
+    }
+    out
+}
+
+/// Whether a message that says so changes what the list shows. The rest comes too often to pass on.
+pub fn is_news(what: Happening) -> bool { what is .Sent { .. } | .Asked { .. } | .Answered { .. } | .Ended { .. } | .Waits { .. } | .Paused { .. } }
+
+pub fn permission_name(p: Permission) -> str { match p { .AskFirst => "Ask first", .EditFreely => "Edit freely", .PlanOnly => "Plan only", .FullAccess => "Full access" } }
+
+pub fn permission_id(name: str) -> Permission { match name { "Edit freely" => .EditFreely, "Plan only" => .PlanOnly, "Full access" => .FullAccess, _ => .AskFirst } }

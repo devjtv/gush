@@ -1,0 +1,138 @@
+/// Starting the engine together with the computer, so other computers can always reach it. Only when someone asks for it.
+namespace gush.terminal
+
+const MAC_NAME: str = "app.gush.engine"
+
+/// What starts with the computer. `data` is only filled in when it isn't the usual folder.
+struct Starts { own: str, data: str }
+
+/// `%` and `$` mean something in these files, and a stroke begins an escape.
+priv fn in_unit(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%").replace("$$", "$$$$")}\"" }
+
+fn unit_text(s: Starts) -> str {
+    let env = if s.data.is_empty() { "" } else { "Environment=${in_unit("GUSH_DATA=${s.data}").replace("$$$$", "$$")}\n" }
+    // The engine leaves the command that starts it, so this counts as running once that's done.
+    "[Unit]\nDescription=Gush keeps coding agents running\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n${env}ExecStart=${in_unit(s.own)} engine start\n\n[Install]\nWantedBy=default.target\n"
+}
+
+priv fn in_xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+fn plist_text(s: Starts) -> str {
+    let env = if s.data.is_empty() { "" } else { "  <key>EnvironmentVariables</key><dict><key>GUSH_DATA</key><string>${in_xml(s.data)}</string></dict>\n" }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>$MAC_NAME</string>\n  <key>ProgramArguments</key><array><string>${in_xml(s.own)}</string><string>engine</string><string>start</string></array>\n$env  <key>RunAtLoad</key><true/>\n  <key>AbandonProcessGroup</key><true/>\n</dict></plist>\n"
+}
+
+/// What Windows runs when someone signs in. `conhost --headless` keeps a black window from flashing up.
+fn windows_line(s: Starts) -> str {
+    let run = "\"${s.own}\" engine start"
+    if s.data.is_empty() { "conhost.exe --headless $run" } else { "conhost.exe --headless cmd.exe /d /s /c \"set \"GUSH_DATA=${s.data}\"&& $run\"" }
+}
+
+/// Runs a program of the system. Gives what it said when it didn't work.
+priv fn ran(program: str, args: Vec<str>) -> Option<str> needs { Everything } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 20 * SECOND
+    let o = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .Some("$program couldn't be started") }
+    if o.status is .Code { code } && code == 0 { return .None }
+    .Some(why_not(if o.stderr.trim().is_empty() { o.stdout } else { o.stderr }))
+}
+
+fn service(c: ServiceCommand) -> u8 needs { Everything } fails { Wrong } {
+    if !(c is .Status) && std.sys.Env.var_non_empty(gush.core.THREAD_ENV) is .Some(_) { fail Wrong { why: "Only a person decides what starts with this computer. They can run: gush service on" } }
+    let own = std.sys.Process.self_path() catch { _ => fail Wrong { why: "Gush can't find its own program." } }
+    let s = Starts { own, data: if std.sys.Env.var_non_empty("GUSH_DATA") is .Some(_) { data_folder()? } else { "" } }
+    match std.os.target() {
+        .Windows => on_windows(c, s)?
+        .MacOs => with_file(c, "Library/LaunchAgents/$MAC_NAME.plist", plist_text(s), "when you log in")?
+        _ => with_file(c, "", unit_text(s), "with this computer")?
+    }
+    DONE
+}
+
+priv fn on_windows(c: ServiceCommand, s: Starts) needs { Everything } fails { Wrong } {
+    // The checks name another key, one that starts nothing.
+    let key = std.sys.Env.var_non_empty("GUSH_RUN_KEY") ?? "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+    let is_on = ran("reg.exe", ["query", key.clone(), "/v", "Gush"]) is .None
+    match c {
+        .Status => say(if is_on { "on: the engine starts when you sign in" } else { "off: the engine starts with the first command or window" })
+        .On => {
+            if ran("reg.exe", ["add", key.clone(), "/v", "Gush", "/t", "REG_SZ", "/d", windows_line(s), "/f"]) is .Some(why) { fail Wrong { why: "Windows didn't take it: $why" } }
+            let _ = engine(.Start)?
+            say("on: the engine starts when you sign in")
+        }
+        .Off => {
+            if is_on && ran("reg.exe", ["delete", key.clone(), "/v", "Gush", "/f"]) is .Some(why) { fail Wrong { why: "Windows didn't take it out: $why" } }
+            say("off. The engine that runs now goes on: gush engine stop ends it")
+        }
+    }
+}
+
+/// Mac and Linux start what a file in the person's own folder says.
+priv fn with_file(c: ServiceCommand, mac: str, text: str, when: str) needs { Everything } fails { Wrong } {
+    let home = std.sys.home_dir() ?? ""
+    if home.is_empty() { fail Wrong { why: "There's no home folder to put it in." } }
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? gush.link.join(home, ".config")
+    let path = if mac.is_empty() { gush.link.join(config, "systemd/user/gush.service") } else { gush.link.join(home, mac) }
+    let there = std.sys.Fs.exists(path) ?? false
+    match c {
+        .Status => say(if there { "on: the engine starts $when ($path)" } else { "off: the engine starts with the first command or window" })
+        .On => {
+            std.sys.Fs.make_dir_all(gush.link.parent(path)) catch { std.sys.IoError { .. } => fail Wrong { why: "The folder for $path couldn't be made." } }
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Wrong { why: "$path couldn't be written." } }
+            let bad = if mac.is_empty() { turn_on_linux() } else { turn_on_mac(path) }
+            if bad is .Some(why) { std.sys.Fs.remove(path) ?? (); fail Wrong { why } }
+            // From before the computer starts it by itself.
+            let _ = engine(.Start)?
+            say("on: the engine starts $when")
+            if mac.is_empty() && ran("loginctl", ["enable-linger"]) is .Some(_) { hint("For now that's when you log in. To start it without anyone logging in, an administrator runs: sudo loginctl enable-linger ${std.sys.Env.var("USER") ?? "YOU"}") }
+        }
+        .Off => {
+            if there {
+                if mac.is_empty() { let _ = ran("systemctl", ["--user", "disable", "gush.service"]) } else { let _ = ran("launchctl", ["bootout", "gui/${user_id()}/$MAC_NAME"]) }
+                std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => fail Wrong { why: "$path couldn't be removed." } }
+                if mac.is_empty() { let _ = ran("systemctl", ["--user", "daemon-reload"]) }
+            }
+            say("off. The engine that runs now goes on: gush engine stop ends it")
+        }
+    }
+}
+
+priv fn turn_on_linux() -> Option<str> needs { Everything } {
+    if ran("systemctl", ["--user", "daemon-reload"]) is .Some(why) { return .Some("This needs systemd for your user, and that doesn't answer here: $why") }
+    if ran("systemctl", ["--user", "enable", "--now", "gush.service"]) is .Some(why) { return .Some("systemd didn't take it: $why") }
+    .None
+}
+
+priv fn turn_on_mac(path: str) -> Option<str> needs { Everything } {
+    // One from before would be in the way.
+    let _ = ran("launchctl", ["bootout", "gui/${user_id()}/$MAC_NAME"])
+    if ran("launchctl", ["bootstrap", "gui/${user_id()}", path.clone()]) is .Some(why) { .Some("macOS didn't take it: $why") } else { .None }
+}
+
+priv fn user_id() -> str needs { Everything } {
+    let cmd = std.sys.command("id")
+    cmd.args = ["-u"]
+    let o = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return "" }
+    o.stdout.trim().clone()
+}
+
+// The guide where an agent looks for what it can do
+
+fn skill_text() -> str { "---\nname: gush\ndescription: Hands work to other coding agents (Claude Code, Codex, OpenCode, Oh My Pi, Pi, Antigravity) with the gush command, waits for them and reads their answers, on this computer or another one. Use it when someone asks for another agent, another model, several agents at once, or work on another computer.\n---\n\n<!-- Written by `gush guide --install`. Changes are lost the next time. -->\n\n$MAIN\nMore: `gush guide`, and `--help` after any command.\n" }
+
+fn install_guide(word: str) -> u8 needs { Everything } fails { Wrong } {
+    let a = agent_called(word)?
+    if a != .Claude && a != .Codex { fail Wrong { why: "The guide can be put in place for claude and codex. Any other agent can read it itself: gush guide" } }
+    if std.sys.Env.var_non_empty(gush.core.THREAD_ENV) is .Some(_) { fail Wrong { why: "You don't need this: agents in Gush know about it already. Only a person puts the guide in an agent's own folder." } }
+    let home = std.sys.Env.var_non_empty(gush.harness.home_name(a)) ?? gush.link.join(std.sys.home_dir() ?? "", gush.harness.home_folder(a))
+    if !(std.sys.Fs.exists(home) ?? false) { fail Wrong { why: "${a.title()} has no folder at $home yet. Start it once first." } }
+    let folder = gush.link.join(gush.link.join(home, "skills"), "gush")
+    let path = gush.link.join(folder, "SKILL.md")
+    let had = std.sys.Fs.read_text(path) ?? ""
+    if !had.is_empty() && !had.contains("Written by `gush guide --install`") { fail Wrong { why: "There's another skill at $path already, so nothing was changed." } }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Wrong { why: "The folder $folder couldn't be made." } }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(skill_text())) catch { std.sys.IoError { .. } => fail Wrong { why: "$path couldn't be written." } }
+    say("${a.title()} knows how to use gush from its next start on: $path")
+    DONE
+}

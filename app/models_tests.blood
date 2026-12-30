@@ -1,0 +1,187 @@
+namespace gush
+
+priv fn live() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry" }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.settings.agent = .OpenCode
+    s.obey()
+    update(mut s, .ShowPage(.New))
+    let a = s.settings.agent
+    s.start_with(a)
+    s
+}
+
+priv fn model(id: str, name: str, efforts: Vec<str>) -> gush.core.Model { gush.core.Model { id: id.clone(), name: name.clone(), efforts: efforts.clone() } }
+
+priv fn two(usual: str) -> gush.core.ModelList { gush.core.ModelList { agent: .OpenCode, models: [model("a/one", "One", ["low", "high"]), model("a/two", "Two", [])], usual: usual.clone() } }
+
+test "a new thread gets the agent's usual model as soon as that's known" {
+    let s = live()
+    assert s.model_said(.OpenCode, s.fresh.model) == "Finding models…"
+    s.take_models(two("a/two"))
+    assert s.fresh.model == "a/two" && s.model_said(.OpenCode, s.fresh.model) == "Two" && s.effort_said(.OpenCode, "a/two", "High") == ""
+    // A later list doesn't change what's chosen already.
+    s.take_models(two("a/one"))
+    assert s.fresh.model == "a/two"
+}
+
+test "without a usual model you're asked, and your message stays" {
+    let s = live()
+    s.take_models(two(""))
+    assert s.model_said(.OpenCode, s.fresh.model) == "Choose a model"
+    s.fresh.draft = "Fix it"
+    update(mut s, .Send(0))
+    assert s.choosing_model() && s.threads.is_empty() && s.fresh.draft == "Fix it"
+    assert s.asks == [gush.link.ToEngine.Models { agent: .Some(.OpenCode) }]
+    update(mut s, .ChooseModel)
+    update(mut s, .Send(0))
+    assert s.threads.len() == 1 && s.orders[0] is .Open(setup) && setup.model == "a/one" && setup.effort == "high"
+    // Next time it starts with the one you used.
+    update(mut s, .ShowPage(.New))
+    let a = s.settings.agent
+    s.start_with(a)
+    assert s.fresh.model == "a/one"
+}
+
+test "the panel stays open for the effort, and effort follows the model" {
+    let s = live()
+    s.take_models(two("a/one"))
+    update(mut s, .Pick(.Model))
+    update(mut s, .NudgeEffort(false))
+    assert s.effort_said(.OpenCode, s.fresh.model, s.fresh.effort) == "Low" && s.choosing_model()
+    update(mut s, .PickModel(1))
+    assert s.fresh.model == "a/two" && s.choosing_model()
+    update(mut s, .PickModel(0))
+    assert s.effort_said(.OpenCode, s.fresh.model, s.fresh.effort) == "Low"
+}
+
+test "a new list while choosing shows at once and keeps the light on the chosen model" {
+    let s = live()
+    s.take_models(two("a/two"))
+    update(mut s, .Pick(.Model))
+    assert s.at == 1
+    let more = two("a/two")
+    more.models = [model("a/new", "New", []), model("a/one", "One", []), model("a/two", "Two", [])]
+    s.take_models(more)
+    assert s.model_rows().len() == 3 && s.at == 2
+}
+
+test "long lists: used last on top, small groups first, and search" {
+    let s = sample(Look.graphite())
+    s.many_models()
+    update(mut s, .ShowPage(.New))
+    s.fresh.agent = .OpenCode
+    s.fresh.model = "GLM 5 3B"
+    update(mut s, .Pick(.Model))
+    let heads = [r.head.clone() for r in s.model_rows() if !r.head.is_empty()]
+    assert heads == ["Used last", "LM Studio", "Anthropic", "OpenRouter"] && s.at == 0
+    update(mut s, .MenuQuery("nemotron 110"))
+    assert s.model_rows().len() == 1
+    s.to_field = false
+    update(mut s, .ChooseModel)
+    assert s.fresh.model == "Nemotron 3 110B" && s.over == .None
+    // Typing goes on in the message box.
+    assert s.to_field && s.field_id() == box_id(ui.Id.root().child("window").child("parts").child("fresh"))
+}
+
+test "a thread changes its model for the next message, and Settings changes only the start" {
+    let s = sample(Look.graphite())
+    update(mut s, .Pick(.Model))
+    update(mut s, .PickModel(1))
+    assert s.threads[0].model == "Sonnet 5.6" && s.threads[0].changed_setup
+    update(mut s, .ShowSettings(.Agents))
+    update(mut s, .OpenAgent(.Claude))
+    update(mut s, .OpenRow("model"))
+    update(mut s, .PickModel(2))
+    assert s.threads[0].model == "Sonnet 5.6" && s.start_model(.Claude).0 == "Haiku 5.5"
+}
+
+test "threads saved by older versions still find their model" {
+    let s = live()
+    s.take_models(gush.core.ModelList { agent: .Claude, models: [model("claude-opus-5-6", "Opus 5.6", ["low", "high", "max"])], usual: "claude-opus-5-6" })
+    assert s.model_said(.Claude, "Opus 5.6") == "Opus 5.6" && s.model_of(.Claude, "Opus 5.6") is .Some(m) && m.id == "claude-opus-5-6"
+}
+
+test "a thread nobody chose a model for says which one it ran on" {
+    let s = live()
+    s.take_models(two("a/one"))
+    s.fresh.draft = "Fix it"
+    update(mut s, .Send(0))
+    s.threads[0].model = gush.core.OWN_MODEL
+    assert s.model_said(.OpenCode, s.threads[0].model) == "Choose a model"
+    s.threads[0].hear(gush.core.Entry { number: 1, thread: s.threads[0].id.clone(), at_ms: 1, what: .Began { session: "x", model: "a/two" } })
+    assert s.model_said(.OpenCode, s.threads[0].model) == "Two"
+}
+
+test "a new thread starts with the default, then a favourite, then the agent's own, then the one used last" {
+    let s = live()
+    s.take_models(two(""))
+    let c = s.settings.choice(.OpenCode)
+    c.recent = ["a/two"]
+    s.settings.set_choice(move c, AGENTS)
+    assert s.start_model(.OpenCode).0 == "a/two"
+    s.take_models(two("a/one"))
+    assert s.start_model(.OpenCode).0 == "a/one"
+    update(mut s, .Pick(.Model))
+    update(mut s, .Star("a/two"))
+    assert s.start_model(.OpenCode).0 == "a/two"
+    update(mut s, .PickModel(1))
+    update(mut s, .PickEffort("low"))
+    update(mut s, .MakeDefault("a/one"))
+    assert s.start_model(.OpenCode) == ("a/one", "low") && s.default_of(.OpenCode) == "a/one"
+    // Once more undoes it, and another agent never had one.
+    update(mut s, .MakeDefault("a/one"))
+    assert s.default_of(.OpenCode) == "" && s.default_of(.Claude) == ""
+}
+
+test "favourites move up, stay under the light, and one that's gone does no harm" {
+    let s = live()
+    s.take_models(two("a/one"))
+    update(mut s, .Pick(.Model))
+    assert s.at == 0
+    update(mut s, .Star("a/two"))
+    let l = s.list_of(.OpenCode)
+    assert [l.models[r.model].id.clone() for r in s.model_rows()] == ["a/two", "a/one"] && s.at == 1
+    let c = s.settings.choice(.OpenCode)
+    c.stars = ["a/gone", "a/two"]
+    s.settings.set_choice(move c, AGENTS)
+    assert s.model_rows().len() == 2 && s.start_model(.OpenCode).0 == "a/two"
+    update(mut s, .Star("a/two"))
+    assert [l.models[r.model].id.clone() for r in s.model_rows()] == ["a/one", "a/two"]
+}
+
+test "only installed agents are offered, and one that arrives is offered by itself" {
+    let s = sample(Look.graphite())
+    s.settings.agent = .Pi
+    s.with_agents(2)
+    update(mut s, .NewIn(0))
+    assert s.agents() == [.Claude, .Codex] && s.fresh.agent == .Claude
+    // The choice is kept for when it's back.
+    assert s.settings.agent == .Pi
+    s.take_models(gush.core.ModelList { agent: .Pi, models: [gush.core.Model { id: "a", name: "A" }] })
+    assert s.agents() == [.Claude, .Codex, .Pi]
+    update(mut s, .Open(0))
+    update(mut s, .NewIn(0))
+    assert s.fresh.agent == .Pi
+}
+
+test "hiding the last installed agent isn't possible, and a hidden one stays hidden" {
+    let s = sample(Look.graphite())
+    s.with_agents(2)
+    update(mut s, .AgentOn { agent: .Codex, on: false })
+    assert s.agents() == [.Claude] && s.installed() == [.Claude, .Codex]
+    update(mut s, .AgentOn { agent: .Claude, on: false })
+    assert s.agents() == [.Claude]
+}
+
+test "Install runs the command line, and says why when it didn't work" {
+    let s = sample(Look.graphite())
+    s.with_agents(2)
+    update(mut s, .InstallAgent(.Pi))
+    assert s.commands == [["install", "pi", "--yes"]] && s.installing == [.Pi]
+    s.command_ran(["install", "pi", "--yes"], false, "The download didn't work.\nmore")
+    assert s.installing.is_empty() && s.install_said == [(.Pi, "The download didn't work.")]
+    update(mut s, .InstallAgent(.Pi))
+    assert s.install_said.is_empty()
+}

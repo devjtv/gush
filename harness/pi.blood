@@ -1,0 +1,261 @@
+/// Pi, through its RPC mode: one JSON object to a line, both ways. Checked against real sessions with Pi 1.12.0,
+/// kept in `recordings/`.
+///
+/// Pi does whatever it likes without asking, and has no setting for that. So it's started with a small extension of
+/// ours that holds a tool back until someone has answered. Until that extension has said it's there, Pi gets no work.
+namespace gush.harness
+
+priv const PI_GATE: str = r#"// Gush's own: Pi has no setting for asking first, so this asks before a tool changes files or runs something.
+// Gush won't send Pi any work until it has heard that this is loaded.
+import { realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, basename, join } from "node:path";
+
+// Where a path really leads, also when the file isn't there yet.
+function real(path: string): string {
+  try { return realpathSync(path); } catch { return dirname(path) === path ? path : join(real(dirname(path)), basename(path)); }
+}
+
+function inside(folder: string, path: unknown): boolean {
+  if (typeof path !== "string" || /^[~@]/.test(path) || path.startsWith("file:")) return false;
+  const way = relative(real(folder), real(resolve(folder, path)));
+  return way !== "" && !isAbsolute(way) && way.split(/[\\/]/)[0] !== "..";
+}
+
+export default function (pi: any) {
+  const mode = process.env.GUSH_PI_ASKS ?? "all";
+  const looks = new Set(["read", "grep", "find", "ls"]);
+  const edits = new Set(["edit", "write"]);
+  const always = new Set<string>();
+  // Gush asks the person itself before one of its own tools does something that needs a yes.
+  const tools = process.env.GUSH_PI_TOOLS;
+  if (tools && pi.registerMcpServer) {
+    pi.registerMcpServer("gush", {
+      command: tools, args: ["tools"], exposure: "direct", timeout: 90,
+      env: { GUSH_THREAD: process.env.GUSH_THREAD ?? "", GUSH_DATA: process.env.GUSH_DATA ?? "" },
+    });
+  }
+  pi.on("session_start", (_event: any, ctx: any) => { if (ctx.mode !== "tui") ctx.ui.setStatus("gush", "asks:" + mode); });
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    const tool = event.toolName;
+    if (mode === "none" || looks.has(tool) || (tools && tool.startsWith("mcp__gush__"))) return;
+    if (mode === "plan") return { block: true, reason: "Only planning is allowed in this thread. Nothing may be changed or run." };
+    const outside = edits.has(tool) && !inside(ctx.cwd, event.input.path);
+    // A yes for good covers every edit in the folder, or that one command, or that one tool.
+    const covers = edits.has(tool) ? "edits" : tool === "bash" ? "bash " + event.input.command : "tool " + tool;
+    if (!outside && (always.has(covers) || (mode === "commands" && edits.has(tool)))) return;
+    const what = { step: event.toolCallId, tool, outside, input: event.input };
+    // In a terminal a person reads this themselves.
+    const title = ctx.mode === "tui" ? "Allow " + tool + "?\n" + (tool === "bash" ? event.input.command : JSON.stringify(event.input, null, 2)) : JSON.stringify({ gush: what });
+    const said = await ctx.ui.select(title, outside ? ["once", "no"] : ["once", "always", "no"]);
+    if (said === "always" && !outside) always.add(covers);
+    if (said === "once" || said === "always") return;
+    return { block: true, reason: "The person refused this. Don't try it another way; ask them what to do instead." };
+  });
+}
+"#
+
+priv fn pi_asks(p: gush.core.Permission) -> str { match p { .AskFirst => "all", .EditFreely => "commands", .PlanOnly => "plan", .FullAccess => "none" } }
+
+priv fn pi_command(setup: gush.core.Setup, tools: Tools) -> Launch {
+    let launch = pi_terminal(setup)
+    if tools.any() {
+        launch.args.push("--append-system-prompt")
+        launch.args.push(INSIDE.clone())
+        launch.env.push(EnvVar { name: "GUSH_PI_TOOLS", value: tools.program.clone() })
+    }
+    launch.args.insert(0, "--mode") ?? ()
+    launch.args.insert(1, "rpc") ?? ()
+    launch
+}
+
+/// The terminal asks first as well.
+priv fn pi_terminal(setup: gush.core.Setup) -> Launch {
+    let args: Vec<str> = ["-e", HELPER]
+    if !setup.session.is_empty() { args.push("--session"); args.push(setup.session.clone()) }
+    if !setup.model.is_empty() { args.push("--model"); args.push(setup.model.clone()) }
+    if !setup.effort.is_empty() { args.push("--thinking"); args.push(setup.effort.clone()) }
+    if setup.permission == .PlanOnly { args.push("--tools"); args.push("read,grep,find,ls") }
+    Launch { program: "pi", args, env: [EnvVar { name: "GUSH_PI_ASKS", value: pi_asks(setup.permission) }], helper: "pi-gate.ts", helper_text: PI_GATE }
+}
+
+priv fn pi_request(mut t: Talk, what: CallKind, body: str) -> str { "{\"id\":\"${number_call(mut t, what)}\",$body}" }
+
+priv fn pi_hello(mut t: Talk) -> Vec<str> { [pi_request(mut t, .Hello, "\"type\":\"get_state\"")] }
+
+priv fn pi_send(mut t: Talk, text: str, mut h: Heard) { h.replies.push(pi_request(mut t, .Turn, "\"type\":\"prompt\",\"message\":${quoted(text)}")) }
+
+/// Stopping comes first, so a question that's called off doesn't send Pi on to something else.
+priv fn pi_stop(mut t: Talk) -> Vec<str> {
+    let out: Vec<str> = [pi_request(mut t, .Stop, "\"type\":\"abort\"")]
+    for a in t.asks { out.push(pi_reply(a.call, "\"cancelled\":true")) }
+    out
+}
+
+priv fn pi_reply(id: str, body: str) -> str { "{\"type\":\"extension_ui_response\",\"id\":${quoted(id)},$body}" }
+
+priv fn pi_take(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    match text_at(v, ["type"]) {
+        "response" => pi_answered(mut t, v, mut h)
+        "extension_ui_request" => pi_asked(mut t, v, mut h)
+        "message_start" => if text_at(v, ["message", "role"]) == "assistant" { t.part += 1 }
+        "message_update" => {
+            let more = text_at(v, ["assistantMessageEvent", "delta"])
+            if more.is_empty() { return }
+            let id = "${t.message}/${t.part}/${number_at(v, ["assistantMessageEvent", "contentIndex"])}"
+            match text_at(v, ["assistantMessageEvent", "type"]) {
+                "text_delta" => h.happenings.push(.Said { id, more })
+                "thinking_delta" => h.happenings.push(.Thought { id, more })
+                _ => {}
+            }
+        }
+        "message_end" => pi_said(mut t, v, mut h)
+        "tool_execution_start" => {
+            let id = text_at(v, ["toolCallId"])
+            begin_step(mut t, mut h, id, pi_step(t, text_at(v, ["toolName"]), part_at(v, ["args"])))
+            if text_at(v, ["toolName"]) == "write" { for s in mut t.steps { if s.id == id { s.exact = text_at(v, ["args", "content"]) } } }
+        }
+        "tool_execution_end" => pi_did(mut t, v, mut h)
+        "auto_retry_start" => { let why = pi_problem(t, text_at(v, ["errorMessage"])); tell_once(mut t, mut h, why, "Pi is trying again: $why") }
+        "compaction_end" => if v.get_view("result").is_some() { h.happenings.push(.Notice { text: "Pi summed up the earlier conversation to make room." }) }
+        "extension_error" => { let why = text_at(v, ["error"]); tell_once(mut t, mut h, why, "One of Pi's extensions had a problem: ${first_line(why)}") }
+        "agent_settled" => if t.working { let problem = t.problem.clone(); end_turn(mut t, mut h, true_at(v, ["aborted"]), problem) }
+        _ => {}
+    }
+}
+
+priv fn pi_answered(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let what = answered_call(mut t, std.num.parse_u64(text_at(v, ["id"])) ?? 0) ?? return
+    let failed = !true_at(v, ["success"])
+    let problem = if failed { pi_problem(t, text_at(v, ["error"])) } else { "" }
+    match what {
+        .Hello => {
+            if failed { cannot_start(mut t, mut h, problem); return }
+            if !t.gated { cannot_start(mut t, mut h, "Pi didn't load the part of Gush that asks before anything is changed, so it gets no work."); return }
+            let model = text_at(v, ["data", "model", "id"])
+            if model.is_empty() { cannot_start(mut t, mut h, "Pi has no model it can use. Run pi in a terminal once and sign in with /login."); return }
+            t.session = text_at(v, ["data", "sessionId"])
+            t.model = "${text_at(v, ["data", "model", "provider"])}/$model"
+            t.limit = number_at(v, ["data", "model", "contextWindow"])
+            t.ready = true
+            h.happenings.push(.Began { session: t.session.clone(), model: t.model.clone() })
+            give_next(mut t, mut h)
+        }
+        // One of Pi's own commands can be done at once, and then no turn follows.
+        .Turn => if failed || text_at(v, ["data", "disposition"]) == "handled" { end_turn(mut t, mut h, false, problem) }
+        .Start | .Stop | .Setting { .. } => ()
+    }
+}
+
+/// A whole message: what it used, and whether it broke off.
+priv fn pi_said(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    if text_at(v, ["message", "role"]) != "assistant" { return }
+    t.problem = if text_at(v, ["message", "stopReason"]) == "error" { pi_problem(t, text_at(v, ["message", "errorMessage"])) } else { "" }
+    let tokens = number_at(v, ["message", "usage", "totalTokens"])
+    if tokens == 0 { return }
+    t.tokens = tokens
+    t.cost += money_at(v, ["message", "usage", "cost", "total"])
+    h.happenings.push(.Used { tokens, limit: t.limit, cost_usd: t.cost })
+}
+
+/// Pi puts the number of the error in front of what the provider said.
+priv fn pi_problem(t: Talk, raw: str) -> str {
+    let at = raw.find(": ") ?? 0
+    let number = at > 0 && at < 4 && is_number(raw[0..at])
+    plain_problem(t, if number { raw[at + 2..raw.len()].clone() } else { raw.clone() })
+}
+
+priv fn is_number(text: str) -> bool {
+    let n: Option<u64> = try std.num.parse_u64(text)
+    n.is_some()
+}
+
+priv fn pi_step(t: Talk, tool: str, input: std.json.Value) -> gush.core.Step {
+    let path = near(t.setup.folder, text_at(input, ["path"]))
+    match tool {
+        "bash" => gush.core.Step { kind: .Run, what: text_at(input, ["command"]) }
+        "read" => gush.core.Step { kind: .Read, what: path }
+        "edit" | "write" => gush.core.Step { kind: .Edit, what: path }
+        "grep" | "find" => gush.core.Step { kind: .Search, what: text_at(input, ["pattern"]) }
+        "ls" => gush.core.Step { kind: .Search, what: if path.is_empty() { "." } else { path } }
+        _ => gush.core.Step { kind: .Tool, what: tool_name(tool) }
+    }
+}
+
+priv fn pi_did(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let id = text_at(v, ["toolCallId"])
+    let step = step_of(t, id) ?? pi_step(t, text_at(v, ["toolName"]), part_at(v, ["args"]))
+    let said = ""
+    for c in list_at(v, ["result", "content"]) { if said.is_empty() { said = text_at(c, ["text"]) } }
+    let code = number_at(v, ["result", "structuredContent", "exit_code"])
+    step.failed = true_at(v, ["isError"])
+    if was_refused(t, id) { step.failed = true; step.note = "Refused" }
+    else if step.failed && t.stopping { step.note = "Stopped" }
+    else if code > 0 { step.note = "Exit code $code" }
+    else if step.failed { step.note = first_line(said) }
+    else if step.kind == .Edit {
+        let diff = text_at(v, ["result", "details", "diff"])
+        let (added, removed) = count_changes(diff)
+        // A file that's written whole has no difference to count, only its lines.
+        for s in t.steps { if s.id == id && diff.is_empty() { added = count_lines(s.exact) } }
+        step.added = added
+        step.removed = removed
+    }
+    end_step(mut t, mut h, id, step)
+}
+
+priv fn pi_asked(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let id = text_at(v, ["id"])
+    let title = text_at(v, ["title"])
+    match text_at(v, ["method"]) {
+        "setStatus" => if text_at(v, ["statusKey"]) == "gush" { t.gated = text_at(v, ["statusText"]) == "asks:${pi_asks(t.setup.permission)}" }
+        "notify" => if text_at(v, ["notifyType"]) == "error" { let said = text_at(v, ["message"]); tell_once(mut t, mut h, said, "Pi: ${first_line(said)}") }
+        "select" if title.starts_with("{\"gush\":") => {
+            let ask = part_at(value_of(title), ["gush"])
+            let tool = text_at(ask, ["tool"])
+            let input = part_at(ask, ["input"])
+            let step = text_at(ask, ["step"])
+            let what = pi_step(t, tool, input)
+            let (says, command): (str, str) = match tool {
+                "bash" => ("Run this command?", text_at(input, ["command"]))
+                "write" => ("Change ${what.what}?", change_said(text_at(input, ["path"]), "", text_at(input, ["content"])))
+                "edit" => {
+                    let all = text_at(input, ["path"])
+                    for e in list_at(input, ["edits"]) { all = change_said(all, text_at(e, ["oldText"]), text_at(e, ["newText"])) }
+                    ("Change ${what.what}?", all)
+                }
+                _ => ("Let Pi use $tool?", input.encode())
+            }
+            let outside = true_at(ask, ["outside"])
+            let why = if outside { "This is outside the project's folder" } else {
+                match tool {
+                    "bash" => "Always covers: this exact command in this thread"
+                    "edit" | "write" => "Always covers: every edit in this project's folder, in this thread"
+                    _ => "Always covers: every use of $tool in this thread"
+                }
+            }
+            pi_ask(mut t, mut h, id, step, .Asked { id: id.clone(), title: says, command, why, can_always: !outside }, if outside { PI_PICKED_ONCE } else { PI_PICKED })
+        }
+        // From an extension of the person's own.
+        "confirm" => pi_ask(mut t, mut h, id, "", .Asked { id: id.clone(), title, command: both(title, text_at(v, ["message"])), why: "", can_always: false }, PI_CONFIRMED)
+        "select" | "input" | "editor" => {
+            h.replies.push(pi_reply(id, "\"cancelled\":true"))
+            h.happenings.push(.Notice { text: "Pi asked something Gush can't show yet: $title" })
+        }
+        _ => {}
+    }
+}
+
+/// What goes back to Pi for each answer. `always` is empty when a yes can't last.
+priv struct PiAnswers { once: str, always: str, no: str }
+
+priv const PI_PICKED: PiAnswers = PiAnswers { once: "\"value\":\"once\"", always: "\"value\":\"always\"", no: "\"value\":\"no\"" }
+priv const PI_PICKED_ONCE: PiAnswers = PiAnswers { once: "\"value\":\"once\"", always: "", no: "\"value\":\"no\"" }
+priv const PI_CONFIRMED: PiAnswers = PiAnswers { once: "\"confirmed\":true", always: "", no: "\"confirmed\":false" }
+
+priv fn pi_ask(mut t: Talk, mut h: Heard, id: str, step: str, says: gush.core.Happening, answers: PiAnswers) {
+    h.happenings.push(says.clone())
+    t.asks.push(OpenAsk {
+        id: id.clone(), call: id.clone(), step: step.clone(), once: pi_reply(id, answers.once)
+        always: if answers.always.is_empty() { "" } else { pi_reply(id, answers.always) }, no: pi_reply(id, answers.no)
+    })
+}

@@ -1,0 +1,90 @@
+/// Puts the window together.
+namespace gush
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    let bg = v.style(ui.Style { bg: .Some(s.look.sheet) })
+    v.stack("window", ui.Box { h: .Fill, style: bg }) { mut v =>
+        let shown: f32 = 0.0
+        v.row("parts", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+            sidebar(s, mut v)
+            let room = w - SIDE_W
+            match s.page {
+                .New => fresh(s, mut v, room)
+                .Computers => computers(s, mut v, room)
+                .SiteSettings => site_settings(s, mut v, room)
+                .AddProject => add_project(s, mut v, room)
+                .Settings => preferences(s, mut v, room)
+                .Welcome => welcome(s, mut v, room)
+                .Threads => {
+                    let lay = s.layout(w)
+                    let full = s.panel_w(w)
+                    let out = v.spring("side-out", if lay.panel > 0.0 { 1.0 } else { 0.0 }, MOVE)
+                    // In a small window it takes over at once: there's nothing beside it to slide along.
+                    shown = if full == room { lay.panel } else { full * std.f32.clamp(out, 0.0, 1.0) }
+                    // Another thread beside this one slides in from the right as the others make room.
+                    let share = v.spring("share", std.num.max(1, lay.count).to_f32(), MOVE)
+                    let each = (room - shown) / std.num.max(1.0, share)
+                    let clip = v.style(arrives(ui.Style { clip_children: true }))
+                    v.row("panes", ui.Box { w: .Fixed { pt: room - shown }, h: .Fill, style: clip }) { mut v =>
+                    for i in 0..lay.count { pane(s, mut v, lay.first + i, each, Spot { first: i == 0, corner: i + 1 == lay.count, room: std.num.max(0.0, caption_w() + TOGGLE_W - shown) }) }
+                    }
+                    if shown > 0.5 { panel(s, mut v, shown, full) }
+                }
+            }
+        }
+        if s.page == .Threads && !s.panes.is_empty() {
+            if shown > 0.5 && shown < w - SIDE_W { panel_grip(s, mut v, w, h, shown) }
+            panel_toggle(s, mut v, w)
+        }
+        name_menu(s, mut v, w, h)
+        size_said(s, mut v, w)
+        // Kept on screen while it fades away, so `last_over` says what it was.
+        let seen = std.f32.clamp(v.spring("over-seen", if s.over == .None { 0.0 } else { 1.0 }, TOUCH), 0.0, 1.0)
+        let what = if s.over == .None { s.last_over } else { s.over }
+        // Something fully see-through can't take the keyboard, so it never starts at nothing.
+        if s.over != .None { seen = std.num.max(seen, 0.02) }
+        if s.over != .None || seen > 0.01 {
+            if what == .Search { search(s, mut v, w, h, seen) }
+            if what == .Keys { ask_keys(s, mut v, w, h, seen) }
+            if what == .Pick { picker(s, mut v, w, h, seen) }
+            if what == .Accounts { accounts_menu(s, mut v, w, h, seen) }
+            if what == .Picture { viewer(s, mut v, w, h, seen) }
+            if what == .Project { project_menu(s, mut v, w, h, seen) }
+        }
+        if s.picture && s.over != .Search { caption_picture(s.look, mut v, w) }
+        if s.over != .Keys {
+            for a in gush.core.ACTIONS {
+                let k = s.settings.keys(a)
+                if key_of(k.key) is .Some(key) { v.key(key, ui.Mods { cmd: k.cmd, shift: k.shift, opt: k.alt }, .Do(a)) }
+                // Plus takes Shift on many keyboards and none on a number pad.
+                if a == .Bigger && k == gush.core.usual_keys(a) { for shift in [true, false] { v.key(.Char { ch: '+' }, ui.Mods { cmd: true, shift }, .Do(a)) }; v.key(.Char { ch: '=' }, ui.Mods { cmd: true, shift: true }, .Do(a)) }
+            }
+        }
+        v.key(.Escape, ui.Mods {}, .CloseOver)
+    }
+}
+
+/// How long the window says how large everything is, after someone changed that with the keys.
+pub const SIZE_SAID_MS: u64 = 3500
+
+/// How large everything is, with the way back, for a moment.
+priv fn size_said(s: State, mut v: ui.View<Msg>, w: f32) {
+    let l = s.look
+    let on = s.now_ms < s.size_said_ms
+    let seen = std.f32.clamp(v.spring("size-seen", if on { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
+    if seen < 0.01 { return }
+    let size = s.settings.amount(.Size)
+    let whole = v.style(ui.Style { overlay: true, opacity: seen, blocks_input: false })
+    // It lies over messages, so it has to be a shade apart from them.
+    let back = l.tint(l.raised, if l.dark { 0.08 } else { 0.0 })
+    let box = v.style(ui.Style { bg: .Some(back), radius: 12.0, border_w: 1.0, border: .Some(l.tint(back, 0.12)), overlay: true, blocks_input: on, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if l.dark { 0.4 } else { 0.14 } })
+    let text = v.style(ui.Style { font: ui.Font.sized(13.5, TEXT_BOLD), color: .Some(l.ink), overlay: true })
+    v.col("size-said", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOP_H + 60.0 }, align: .Center, pad: ui.Insets { left: SIDE_W, top: TOP_H + 8.0 - 6.0 * (1.0 - seen), right: 0.0, bottom: 0.0 }, style: whole }) { mut v =>
+        v.row("box", ui.Box { w: .Hug, h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, top: 0.0, right: if size == 100 { 16.0 } else { 5.0 }, bottom: 0.0 }, style: box }) { mut v =>
+            v.text_box("t", "$size%", .Hug, .Hug, text)
+            if size != 100 { button(l, mut v, "back", "Back to 100%", false, back, .Do(.NormalSize)) }
+        }
+    }
+}

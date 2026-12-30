@@ -1,0 +1,17 @@
+/// Runs the agents, keeps what happened, and serves it to any number of windows. It goes on when every
+/// window is closed.
+Package {
+    name: "gush.engine"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "pty", source: .Blood, allow_ffi: true },
+        Dep { name: "vt", source: .Blood },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "gush.core" },
+        Dep { name: "gush.harness" },
+        Dep { name: "gush.toolbox" },
+        Dep { name: "gush.link", caps: [.Net] },
+    ]
+}

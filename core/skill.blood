@@ -1,0 +1,43 @@
+/// An agent's own commands and skills, which a message can start with.
+namespace gush.core
+
+@derive(Eq, std.Show, std.Json)
+pub struct Skill {
+    pub name: str
+    pub about: str = ""
+    /// What a message starts with to use it, such as "/review" or "$$review".
+    pub put: str
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct SkillList {
+    pub agent: Agent
+    pub folder: str
+    pub all: Vec<Skill> = []
+}
+
+/// How well one fits what's typed, or none. The name counts, and which part of it.
+pub fn Skill.fit(k: Skill, q: str) -> Option<i64> {
+    let name = std.text.ascii_lower_str(k.name).clone()
+    let want = std.text.ascii_lower_str(q.trim()).clone()
+    let size = (name.len() / 4).to_i64()
+    if want.is_empty() { return .Some(0) }
+    if name == want { return .Some(1000) }
+    if name.starts_with(want) { return .Some(500 - size) }
+    for sign in ["-", "_", ":", "."] { if name.contains("$sign$want") { return .Some(300 - size) } }
+    if name.contains(want) { .Some(100 - size) } else { .None }
+}
+
+/// The command a message starts with, with its sign. A path isn't one.
+pub fn command_of(text: str) -> str {
+    if !text.starts_with("/") && !text.starts_with("$$") { return "" }
+    let end: u64 = 1
+    while end < text.len() {
+        let b = text.byte(end)
+        if is_blank(b) { break }
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != ':' && b != '.' { return "" }
+        end += 1
+    }
+    // "$$5" is money.
+    if end < 2 || (text.byte(1) >= '0' && text.byte(1) <= '9') { "" } else { text[0..end].clone() }
+}

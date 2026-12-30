@@ -1,0 +1,54 @@
+/// Pasting in the message box: text as it is, and copied files, pictures and very long text as files that go along.
+namespace gush
+
+/// From here on text goes along as a file, unless Shift is held.
+pub const LONG_PASTE: u64 = 32_768
+
+/// A place for something that was pasted. It stays, because the chat goes on showing it.
+priv fn pasted_path(data: str, now_ms: u64, name: str) -> str needs { std.sys.Fs } {
+    let folder = gush.link.join(gush.link.join(data, "pasted"), "$now_ms")
+    std.sys.Fs.make_dir_all(folder) ?? ()
+    gush.link.join(folder, name)
+}
+
+/// Copied files, or a copied picture that was just written to `to`. One path to a line.
+priv fn pasted_files(host: u64, to: str) -> str needs { Watch } {
+    let room: Vec<u8> = Vec.filled(262_144, 0)
+    let path = std.bytes.of_str(to)
+    let n = if std.os.target() is .Windows { Watch.pasted(Watch.ours(host), path.view_of(), mut room[0..262_144]) } else if std.os.target() is .MacOs { Watch.mac_pasted(path.view_of(), mut room[0..262_144]) } else { 0 }
+    std.bytes.to_str(room[0..n].to_vec()) ?? ""
+}
+
+/// Takes the place away again when nothing was put there.
+priv fn tidy(path: str) needs { std.sys.Fs } {
+    let folder = std.path.parent(path) ?? return
+    let inside = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    if inside.is_empty() { std.sys.Fs.remove_tree(folder) ?? () }
+}
+
+/// `as_text` leaves out everything but text.
+pub fn paste_into(mut s: State, host: u64, data: str, side: u64, as_text: bool) needs { Watch, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let takes = s.takes_files(side) && !as_text
+    // Checks paste what's in a file, so they never read a person's clipboard.
+    let instead = std.sys.Env.var_non_empty("GUSH_PASTE_FROM")
+    let text = ""
+    if instead is .Some(path) {
+        text = std.sys.Fs.read_text(path) ?? ""
+        if takes && text.ends_with(".png") { s.drop_files(side, text); return }
+    } else {
+        let picture = if takes { pasted_path(data, s.now_ms, "Pasted picture.png") } else { "" }
+        if takes { let files = pasted_files(host, picture); if !files.is_empty() { s.drop_files(side, files); tidy(picture); return } }
+        text = ui.engine.host_clipboard_read(host) ?? ""
+        if text.is_empty() && takes && std.os.target() is .Linux && Watch.linux_pasted(std.bytes.of_str(picture).view_of()) != 0 { s.drop_files(side, picture); return }
+        if takes { tidy(picture) }
+    }
+    if text.is_empty() { return }
+    if takes && text.len() >= LONG_PASTE {
+        let to = pasted_path(data, s.now_ms, "Pasted text.txt")
+        let kept = true
+        std.sys.Fs.write_atomic(to, std.bytes.of_str(text).view_of()) catch { std.sys.IoError { .. } => kept = false }
+        if kept { s.drop_files(side, to); return }
+    }
+    let first = s.writing(side).first
+    s.write(side, first, .Put(text))
+}

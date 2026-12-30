@@ -1,0 +1,245 @@
+/// Selecting what was said in a chat, across as many messages as you like, and copying it. Blood only selects in its
+/// own text fields, so this keeps its own marks. A place is an item of the thread, a part of that item, and a letter.
+namespace gush
+
+@derive(Copy, Eq, std.Show)
+pub struct Place { pub item: u64, pub part: u64 = 0, pub at: u64 = 0 }
+
+/// A press that hasn't been looked up on screen yet. Only the window's loop knows where everything is.
+@derive(Copy)
+pub struct ChatPress { pub x: f32, pub y: f32, pub clicks: u32, pub extend: bool }
+
+pub struct Pick {
+    pub thread: str
+    /// Where it began, and where it goes to. That can be further up.
+    pub from: Place = Place { item: 0 }
+    pub to: Place = Place { item: 0 }
+    pub held: bool = false
+    pub press: Option<ChatPress> = .None
+    /// The link it began on, which opens when nothing gets selected.
+    pub link: str = ""
+}
+
+/// Which places come first.
+pub fn Place.before(a: Place, b: Place) -> bool { if a.item != b.item { a.item < b.item } else if a.part != b.part { a.part < b.part } else { a.at < b.at } }
+
+pub fn Pick.ends(p: Pick) -> (Place, Place) { if p.to.before(p.from) { (p.to, p.from) } else { (p.from, p.to) } }
+
+/// How much of one item is selected.
+@derive(Copy)
+pub struct Marks { pub on: bool = false, pub item: u64 = 0, pub from: Place = Place { item: 0 }, pub upto: Place = Place { item: 0 } }
+
+/// What's selected of a part that's `long` letters.
+pub fn Marks.of(h: Marks, part: u64, long: u64) -> Option<(u64, u64)> {
+    if !h.on { return .None }
+    let start = Place { item: h.item, part }
+    let end = Place { item: h.item, part, at: long }
+    if h.upto.before(start) || end.before(h.from) { return .None }
+    let a = if h.from.before(start) { 0 } else { std.num.min(h.from.at, long) }
+    let b = if end.before(h.upto) { long } else { std.num.min(h.upto.at, long) }
+    if b > a { .Some((a, b)) } else { .None }
+}
+
+pub fn State.shade(s: State, thread: u64, item: u64) -> Marks {
+    let .Some(p) = s.pick else { return Marks {} }
+    if p.press is .Some(_) || p.from == p.to || s.threads[thread].id != p.thread { return Marks {} }
+    let (from, upto) = p.ends()
+    if item < from.item || item > upto.item { Marks {} } else { Marks { on: true, item, from, upto } }
+}
+
+/// The parts of an item that can be selected, in order, with the keys they're drawn under.
+pub fn parts_of(it: gush.core.Item) -> Vec<Piece> {
+    match it {
+        .Says { text } => {
+            let out = prose_parts(text)
+            for p in mut out { p.keys.insert(0, "says") ?? () }
+            out
+        }
+        .You { text } => {
+            let out: Vec<Piece> = []
+            let gap = ""
+            let i: u64 = 0
+            for line in said_lines(text) {
+                if !line.trim().is_empty() { out.push(Piece { keys: ["you", "b", "p$i"], text: line.clone(), gap: std.mem.take(mut gap), size: 15.0, lead: 24.0 }) }
+                gap.push("\n")
+                i += 1
+            }
+            out
+        }
+        .Note { text, .. } => [Piece { keys: ["note"], text: text.clone(), size: 13.0, lead: 20.0 }]
+        _ => []
+    }
+}
+
+/// What's selected, as plain text.
+pub fn State.picked_text(s: State) -> str {
+    let .Some(p) = s.pick else { return "" }
+    let at = s.threads.find_index({ t => t.id == p.thread }) ?? return ""
+    let (from, upto) = p.ends()
+    let out = ""
+    for i in from.item..std.num.min(upto.item + 1, s.threads[at].items.len()) {
+        let shade = Marks { on: true, item: i, from, upto }
+        let parts = parts_of(s.threads[at].items[i])
+        let first = true
+        // An empty line of code has no letters to select, but it's still a line.
+        let blank = ""
+        for n in 0..parts.len() {
+            let whole = parts[n].shown()
+            if whole.is_empty() && !first { blank.push(parts[n].gap); continue }
+            let .Some((a, b)) = shade.of(n, whole.len()) else { continue }
+            out.push(std.mem.take(mut blank))
+            if first { if !out.is_empty() { out.push("\n\n") } } else { out.push(parts[n].gap) }
+            if a == 0 { out.push(parts[n].lead_in) }
+            out.push(whole[a..b])
+            first = false
+        }
+    }
+    out
+}
+
+/// The word around `at`. The nearest place to the right half of a word's last letter is after it, and that still means the word.
+fn word_at(text: str, at: u64) -> (u64, u64) {
+    let bytes = std.bytes.of_str(text)
+    let (a, b) = ui.edit_run(bytes.view_of(), 0, text.len(), at)
+    if at > 0 && text[a..b].trim().is_empty() { ui.edit_run(bytes.view_of(), 0, text.len(), std.text.prev_grapheme(text, at)) } else { (a, b) }
+}
+
+pub fn State.pick_press(mut s: State, pane: u64, press: ChatPress) {
+    if pane >= s.panes.len() { return }
+    s.focus = pane
+    let thread = s.threads[s.panes[pane]].id.clone()
+    let had = s.pick is .Some(p) && p.thread == thread
+    if press.extend && had { if s.pick is .Some(p) { s.pick = .Some(Pick { thread, from: p.from, to: p.to, held: true, press: .Some(press) }) } }
+    else { s.pick = .Some(Pick { thread, held: true, press: .Some(ChatPress { extend: false, ..press }) }) }
+}
+
+/// Typing goes on where it was, so the keys for copying work too.
+pub fn State.pick_let_go(mut s: State) {
+    if s.pick is .Some(p) {
+        if p.held && p.from == p.to && p.press is .None && !p.link.is_empty() { s.open_link = p.link.clone() }
+        s.pick = .Some(Pick { thread: p.thread.clone(), from: p.from, to: p.to, press: p.press })
+    }
+    s.to_field = true
+}
+
+/// Presses for a whole chat. Where the pointer goes after one is the loop's work.
+pub fn picks(mut v: ui.View<Msg>, pane: u64) {
+    v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Up).with(.Cancel), |move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind {
+            .Down { button, clicks } => if button == .Left { .Send(.PickPress { pane, press: ChatPress { x: e.x, y: e.y, clicks, extend: e.mods.shift } }) } else { .Pass }
+            .Up { .. } | .Cancel => .Send(.PickLetGo)
+            _ => .Pass
+        }
+    })
+}
+
+// On screen
+
+/// How much closer to the edge than this the chat begins to scroll along.
+priv const NEAR_EDGE: f32 = 6.0
+
+fn State.lines_id(s: State, pane: u64) -> ui.Id { s.talk_id(pane).child("mid").child("lines${s.panes[pane]}") }
+
+fn part_id(item: ui.Id, p: Piece) -> ui.Id { let id = item; for k in p.keys { id = id.child(k) }; id }
+
+/// The place at `x`, `y` in a chat.
+priv fn State.place_under(s: State, w: ui.Scene<Msg>, host: u64, pane: u64, x: f32, y: f32) -> Option<Place> needs { ui.WindowHost } {
+    let lines = s.lines_id(pane)
+    let items = s.threads[s.panes[pane]].items
+    let at: Option<u64> = .None
+    // Later items are further down, so the last one that begins above it is the one.
+    let low: u64 = 0
+    let high = items.len()
+    while low < high {
+        let mid = (low + high) / 2
+        // Some items show nothing. The next one before it that does says enough.
+        let seen = mid
+        let r = w.rect_of(lines.child("i$seen"))
+        while r is .None && seen > low { seen -= 1; r = w.rect_of(lines.child("i$seen")) }
+        let .Some(there) = r else { low = mid + 1; continue }
+        if there.y <= y { at = .Some(seen); low = mid + 1 } else { high = seen }
+    }
+    let item = at ?? return .Some(Place { item: 0 })
+    let parts = parts_of(items[item])
+    let best: Option<(u64, ui.Rect)> = .None
+    let base = lines.child("i$item")
+    for n in 0..parts.len() { if w.rect_of(part_id(base, parts[n])) is .Some(r) { if best is .None || (r.y <= y && !(best is .Some((_, b)) && b.y == r.y && r.x > x)) { best = .Some((n, r)) } } }
+    let .Some((n, r)) = best else { return .Some(Place { item }) }
+    .Some(Place { item, part: n, at: parts[n].letter_at({ t, f => s.widths.of(t, f) ?? exact_width(host, t, f) }, r.w, x - r.x, y - r.y) })
+}
+
+/// The address of the link at `x`, `y`, or empty.
+pub fn State.link_under(s: State, w: ui.Scene<Msg>, host: u64, x: f32, y: f32) -> str needs { ui.WindowHost } {
+    for pane in 0..s.panes.len() {
+        let .Some(view) = w.rect_of(s.talk_id(pane)) else { continue }
+        if x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h { continue }
+        let at = s.place_under(w, host, pane, x, y) ?? return ""
+        let parts = parts_of(s.threads[s.panes[pane]].items[at.item])
+        if at.part >= parts.len() { return "" }
+        let r = w.rect_of(part_id(s.lines_id(pane).child("i${at.item}"), parts[at.part])) ?? return ""
+        return parts[at.part].link_under({ t, f => s.widths.of(t, f) ?? exact_width(host, t, f) }, r.w, x - r.x, y - r.y)
+    }
+    ""
+}
+
+/// Whether the pointer is on text that can be selected.
+pub fn State.over_text(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    if s.page != .Threads { return false }
+    for pane in 0..s.panes.len() {
+        let .Some(view) = w.rect_of(s.talk_id(pane)) else { continue }
+        if x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h { continue }
+        let lines = s.lines_id(pane)
+        let items = s.threads[s.panes[pane]].items
+        for i in 0..items.len() {
+            let id = lines.child("i$i")
+            let .Some(r) = w.rect_of(id) else { continue }
+            if y < r.y || y >= r.y + r.h { continue }
+            for p in parts_of(items[i]) { if w.rect_of(part_id(id, p)) is .Some(t) && x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h { return true } }
+        }
+    }
+    false
+}
+
+/// Brings the selection to where the pointer is, and scrolls when it's held past the edge. True when something changed.
+pub fn follow_pick(mut w: ui.Scene<Msg>, mut s: State, host: u64) -> bool needs { ui.WindowHost } {
+    let .Some(p) = s.pick else { return false }
+    if !p.held && p.press is .None { return false }
+    let (thread, press, had) = (p.thread.clone(), p.press, p.to)
+    let pane = s.panes.find_index({ t => s.threads[t].id == thread }) ?? { s.pick = .None; return true }
+    if press is .Some(d) {
+        let .Some(r) = w.rect_of(s.talk_id(pane).child("mid")) else { return false }
+        let to = s.place_under(w, host, pane, r.x + d.x, r.y + d.y) ?? return false
+        let from = to
+        if d.clicks >= 2 {
+            let parts = parts_of(s.threads[s.panes[pane]].items[to.item])
+            if to.part < parts.len() {
+                let whole = parts[to.part].shown()
+                let (a, b): (u64, u64) = if d.clicks == 2 { word_at(whole, to.at) } else { (0, whole.len()) }
+                from.at = a
+                to.at = b
+            }
+        }
+        // A word or a paragraph stays whole, wherever the pointer goes before it's let go.
+        let link = if d.clicks == 1 && !d.extend { s.link_under(w, host, r.x + d.x, r.y + d.y) } else { "" }
+        if s.pick is .Some(n) {
+            // Let go already, so nobody's going to select anything.
+            if !n.held && !link.is_empty() { s.open_link = link.clone() }
+            s.pick = .Some(Pick { thread, from: if d.extend { n.from } else { from }, to, held: n.held && d.clicks < 2, link })
+        }
+        return true
+    }
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let id = s.talk_id(pane)
+    let .Some(view) = w.rect_of(id) else { return false }
+    let by = if y < view.y + NEAR_EDGE { y - view.y - NEAR_EDGE } else if y > view.y + view.h - NEAR_EDGE { y - view.y - view.h + NEAR_EDGE } else { 0.0 }
+    let moved = false
+    if by != 0.0 && w.scroll_range_of(id) is .Some(range) {
+        let now = w.eph.scroll_of(id)
+        let to = std.f32.clamp(now + std.f32.clamp(by / 3.0, -22.0, 22.0), 0.0, range.most)
+        if to != now { glide(mut w, id, to, range.most, true); moved = true }
+    }
+    let to = s.place_under(w, host, pane, x, std.f32.clamp(y, view.y, view.y + view.h - 1.0)) ?? return moved
+    if to == had { return moved }
+    if s.pick is .Some(n) { s.pick = .Some(Pick { thread, from: n.from, to, held: n.held, link: n.link.clone() }) }
+    true
+}

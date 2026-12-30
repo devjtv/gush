@@ -1,0 +1,327 @@
+/// Speaking MCP with one agent: one line in, lines and calls out. It touches nothing itself. Whoever owns the pipe
+/// writes the lines, does the calls, and hands each answer back.
+///
+/// Two generations of MCP are in use. Older clients open with `initialize`. Newer ones never do, and carry their
+/// version in every request. Both work here, even mixed on one pipe.
+namespace gush.toolbox
+
+/// The version whose requests carry everything they need.
+pub const NEW_VERSION: str = "2026-07-28"
+
+/// Versions that open with `initialize`, best first.
+pub const OLD_VERSIONS: [str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"]
+
+/// More than this many unanswered calls from one agent is a mistake.
+pub const MOST_OPEN: u64 = 32
+
+pub const LONGEST_LINE: u64 = 1048576
+
+priv const VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const ABILITIES_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+
+/// Something for the engine to do. Pass the same `id` to `Server.answer`.
+@derive(Eq, std.Show)
+pub struct Job { pub id: str, pub call: gush.core.Call }
+
+@derive(Eq, std.Show)
+pub struct Out {
+    /// Lines to write back at once, without their line ends.
+    pub replies: Vec<str> = []
+    pub jobs: Vec<Job> = []
+    /// Jobs nobody waits for any more. Stop waiting on their behalf; don't undo what was already done.
+    pub dropped: Vec<str> = []
+}
+
+/// The agent's own number or name for a request. It goes back exactly as it came.
+@derive(Eq, std.Show)
+priv enum Id { Text(str), Number(i64) }
+
+@derive(Eq, std.Show)
+priv struct Open { job: str, id: Id, new: bool, call: gush.core.Call, shape: Shape }
+
+@derive(Eq, std.Show)
+pub struct Server {
+    priv open: Vec<Open> = []
+    priv made: u64 = 0
+    /// Whether `initialize` came.
+    priv greeted: bool = false
+    /// Also takes what the engine can't do yet, so all of it stays tested.
+    priv everything: bool = false
+}
+
+pub fn Server.new() -> Server { Server {} }
+
+/// One line from the agent.
+pub fn Server.take(mut s: Server, line: str) -> Out {
+    let out = Out {}
+    if line.trim_view().is_empty() { return out }
+    if line.len() > LONGEST_LINE { out.replies.push(error(.None, -32600, "That message is too long.")); return out }
+    let doc = try { std.json.Doc.parse(line)? } catch { std.json.Bad { .. } => {
+        out.replies.push(error(.None, -32700, "That isn't valid JSON."))
+        return out
+    } }
+    let root = doc.root()
+    if !root.is_object() { out.replies.push(error(.None, -32600, "Send one JSON-RPC message on each line.")); return out }
+    let method = text_in(root, "method")
+    let id = id_in(root)
+    if root.get("id").is_none() {
+        // A notification. Those never get a reply, whatever is in them.
+        if method == .Some("notifications/cancelled") { s.cancel(root, mut out) }
+        return out
+    }
+    let .Some(from) = id else { out.replies.push(error(.None, -32600, "\"id\" has to be text or a whole number.")); return out }
+    let .Some(name) = method else {
+        // An answer to something we asked. We never ask, so there's nothing to do with it.
+        if root.get("result").is_none() && root.get("error").is_none() { out.replies.push(error(.Some(from.clone()), -32600, "\"method\" is missing.")) }
+        return out
+    }
+    if text_in(root, "jsonrpc") != .Some("2.0") { out.replies.push(error(.Some(from.clone()), -32600, "\"jsonrpc\" has to be \"2.0\".")); return out }
+    for o in s.open { if o.id == from { out.replies.push(error(.Some(from.clone()), -32600, "Another request with this id is still open.")); return out } }
+    s.request(from, name, root.get("params"), mut out)
+    out
+}
+
+/// The answer to a job. Gives the line to write, or nothing when the agent stopped waiting for it.
+pub fn Server.answer(mut s: Server, job: str, answer: gush.core.Answer) -> Vec<str> {
+    for i in 0..s.open.len() {
+        if s.open[i].job != job { continue }
+        let o = s.open[i].clone()
+        s.open.retain { x => x.job != job }
+        let said = say(o.call, answer, o.shape)
+        return [result(o.id, o.new, said)]
+    }
+    []
+}
+
+/// The agent closed the pipe. Returns the jobs nobody waits for any more.
+pub fn Server.close(mut s: Server) -> Vec<str> {
+    let out = [o.job.clone() for o in s.open]
+    s.open.clear()
+    out
+}
+
+priv fn Server.cancel(mut s: Server, root: std.json.DocNode, mut out: Out) {
+    let .Some(params) = root.get("params") else { return }
+    let .Some(id) = id_at(params, "requestId") else { return }
+    for i in 0..s.open.len() {
+        if s.open[i].id != id { continue }
+        let job = s.open[i].job.clone()
+        s.open.retain { x => x.job != job }
+        out.dropped.push(job)
+        return
+    }
+}
+
+priv fn Server.request(mut s: Server, id: Id, method: str, params: Option<std.json.DocNode>, mut out: Out) {
+    if method == "initialize" {
+        s.greeted = true
+        out.replies.push(hello(id, params))
+        return
+    }
+    let new = false
+    let meta: Option<std.json.DocNode> = match params { .Some(p) => p.get("_meta"), .None => .None }
+    if meta is .Some(m) {
+        if text_in(m, VERSION_KEY) is .Some(version) {
+            if version != NEW_VERSION { out.replies.push(wrong_version(id, version)); return }
+            let able = m.get(ABILITIES_KEY)
+            let fine = match able { .Some(a) => a.is_object(), .None => false }
+            if !fine { out.replies.push(error(.Some(id.clone()), -32602, "\"_meta\" has to hold \"$ABILITIES_KEY\".")); return }
+            new = true
+        }
+    }
+    if method == "ping" { out.replies.push(empty(id, new)); return }
+    if !new && (!s.greeted || method == "server/discover") {
+        let known = method == "tools/list" || method == "tools/call" || method == "server/discover"
+        out.replies.push(if known { error(.Some(id.clone()), -32602, "Start with \"initialize\", or put \"$VERSION_KEY\" ($NEW_VERSION) and \"$ABILITIES_KEY\" in \"_meta\".") } else { unknown_method(id) })
+        return
+    }
+    match method {
+        "server/discover" => out.replies.push(discover(id))
+        "tools/list" => {
+            let cursor: Option<std.json.DocNode> = match params { .Some(p) => p.get("cursor"), .None => .None }
+            out.replies.push(if cursor.is_some() { error(.Some(id.clone()), -32602, "There is only one page.") } else { list(id, new) })
+        }
+        "tools/call" => s.call(id, new, params, mut out)
+        _ => out.replies.push(unknown_method(id))
+    }
+}
+
+priv fn Server.call(mut s: Server, id: Id, new: bool, params: Option<std.json.DocNode>, mut out: Out) {
+    let .Some(p) = params else { out.replies.push(error(.Some(id.clone()), -32602, "\"params\" is missing.")); return }
+    let .Some(name) = text_in(p, "name") else { out.replies.push(error(.Some(id.clone()), -32602, "The tool's \"name\" is missing.")); return }
+    let .Some(tool) = tool_named(name, s.everything) else { out.replies.push(error(.Some(id.clone()), -32602, "Unknown tool: ${one_line(name, 80)}")); return }
+    match wanted(tool, p.get("arguments")) {
+        .Err(why) => out.replies.push(result(id, new, Said { text: why, bad: true }))
+        .Ok(w) => {
+            if s.open.len() >= MOST_OPEN { out.replies.push(result(id, new, Said { text: "$MOST_OPEN of your calls are still open. Wait for one to be answered.", bad: true })); return }
+            s.made += 1
+            let job = "${s.made}"
+            s.open.push(Open { job: job.clone(), id: id.clone(), new, call: w.call.clone(), shape: w.shape })
+            out.jobs.push(Job { id: job, call: w.call.clone() })
+        }
+    }
+}
+
+priv fn text_in(n: std.json.DocNode, key: str) -> Option<str> {
+    match n.get(key) { .Some(x) => x.as_str(), .None => .None }
+}
+
+priv fn id_in(root: std.json.DocNode) -> Option<Id> { id_at(root, "id") }
+
+priv fn id_at(n: std.json.DocNode, key: str) -> Option<Id> {
+    let .Some(x) = n.get(key) else { return .None }
+    if x.as_str() is .Some(t) { return .Some(.Text(t)) }
+    if x.as_i64() is .Some(i) { return .Some(.Number(i)) }
+    .None
+}
+
+/// A message up to where its result or error goes.
+priv fn start(id: Option<Id>) -> std.json.Writer {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    if id is .Some(i) { match i { .Text(t) => w.field_str("id", t), .Number(n) => w.field_i64("id", n) } }
+    w
+}
+
+priv fn error(id: Option<Id>, code: i64, message: str) -> str {
+    let w = start(id)
+    w.key("error")
+    w.begin_object()
+    w.field_i64("code", code)
+    w.field_str("message", message)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn unknown_method(id: Id) -> str { error(.Some(id.clone()), -32601, "This server doesn't do that.") }
+
+priv fn wrong_version(id: Id, asked: str) -> str {
+    let w = start(.Some(id.clone()))
+    w.key("error")
+    w.begin_object()
+    w.field_i64("code", -32022)
+    w.field_str("message", "Unsupported protocol version")
+    w.key("data")
+    w.begin_object()
+    w.key("supported")
+    w.begin_array()
+    w.str(NEW_VERSION)
+    w.end_array()
+    w.field_str("requested", asked)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn who_we_are(mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("name", "gush")
+    w.field_str("title", "Gush")
+    w.field_str("version", gush.core.VERSION)
+    w.end_object()
+}
+
+/// What newer results carry besides their content.
+priv fn new_fields(mut w: std.json.Writer) {
+    w.field_str("resultType", "complete")
+    w.key("_meta")
+    w.begin_object()
+    w.key("io.modelcontextprotocol/serverInfo")
+    who_we_are(mut w)
+    w.end_object()
+}
+
+priv fn abilities(mut w: std.json.Writer) {
+    w.key("capabilities")
+    w.begin_object()
+    w.key("tools")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+}
+
+/// The list never changes while Gush runs, so it may be kept for an hour.
+priv fn may_keep(mut w: std.json.Writer) {
+    w.field_u64("ttlMs", 3600000)
+    w.field_str("cacheScope", "public")
+}
+
+priv fn hello(id: Id, params: Option<std.json.DocNode>) -> str {
+    let asked = match params { .Some(p) => text_in(p, "protocolVersion") ?? "", .None => "" }
+    let version = OLD_VERSIONS[0].clone()
+    for v in OLD_VERSIONS { if v == asked { version = v.clone() } }
+    let w = start(.Some(id.clone()))
+    w.key("result")
+    w.begin_object()
+    w.field_str("protocolVersion", version)
+    abilities(mut w)
+    w.key("serverInfo")
+    who_we_are(mut w)
+    w.field_str("instructions", ABOUT)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn discover(id: Id) -> str {
+    let w = start(.Some(id.clone()))
+    w.key("result")
+    w.begin_object()
+    new_fields(mut w)
+    w.key("supportedVersions")
+    w.begin_array()
+    w.str(NEW_VERSION)
+    w.end_array()
+    abilities(mut w)
+    w.field_str("instructions", ABOUT)
+    may_keep(mut w)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn empty(id: Id, new: bool) -> str {
+    let w = start(.Some(id.clone()))
+    w.key("result")
+    w.begin_object()
+    if new { new_fields(mut w) }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn list(id: Id, new: bool) -> str {
+    let w = start(.Some(id.clone()))
+    w.key("result")
+    w.begin_object()
+    if new { new_fields(mut w) }
+    w.key("tools")
+    w.begin_array()
+    for t in offered() { t.describe(mut w) }
+    w.end_array()
+    if new { may_keep(mut w) }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn result(id: Id, new: bool, said: Said) -> str {
+    let w = start(.Some(id.clone()))
+    w.key("result")
+    w.begin_object()
+    if new { new_fields(mut w) }
+    w.key("content")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("type", "text")
+    w.field_str("text", said.text)
+    w.end_object()
+    w.end_array()
+    w.field_bool("isError", said.bad)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}

@@ -1,0 +1,9 @@
+namespace gush.engine
+
+test "new places for programs are read from what Windows says" {
+    let env: Vec<str> = ["USERPROFILE=C:\\Users\\sam", "Path=C:\\Windows"]
+    let said = "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %USERPROFILE%\\bin;C:\\Tools\\omp\\;;D:\\x\r\n\r\n"
+    if std.os.target() is .Windows { assert path_in(said, env) == ["C:\\Users\\sam\\bin", "C:\\Tools\\omp", "D:\\x"] }
+    assert path_in("ERROR: nothing", env).is_empty()
+    assert env_value(with_path(env, "C:\\New"), "PATH") == "C:\\New" || !(std.os.target() is .Windows)
+}

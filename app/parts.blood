@@ -1,0 +1,185 @@
+/// Small parts used all over the window.
+namespace gush
+
+pub fn icon(s: State, mut v: ui.View<Msg>, key: str, name: str, shade: Shade) {
+    if name.starts_with(PICTURE_OF) {
+        // Until it has come in, its place is simply empty.
+        if !logo_picture(s, mut v, key, name[PICTURE_OF.len()..name.len()].clone(), ICON_PT) { v.spacer(key, .Fixed { pt: ICON_PT }, .Fixed { pt: ICON_PT }) }
+        return
+    }
+    s.art.icon(mut v, key, name, shade, ICON_PT)
+}
+
+/// What `Look.tint` gives, but as frosted glass: half of what's behind it stays in view. On a plain surface there's no telling them apart.
+pub fn Look.glass(l: Look, under: ui.Color, amount: f32) -> ui.Color { l.tint(under, amount * 2.0).with_alpha(0.5) }
+
+/// What's behind something that can be picked. Otherwise it's clear: there can be a scene under it.
+pub fn Look.picked(l: Look, under: ui.Color, on: bool) -> ui.Color { if on { l.glass(under, 0.10) } else { under.with_alpha(0.0) } }
+
+/// A square button with only an icon. `says` is what a screen reader reads.
+pub fn tool(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, on: bool, under: ui.Color, move msg: Msg) {
+    let l = s.look
+    let st = v.style(ui.Style {
+        radius: 7.0, animate: true, transition: .Curve(TOUCH.enter)
+        bg: .Some(l.picked(under, on))
+        hover_bg: .Some(l.glass(under, 0.08)), pressed_bg: .Some(l.glass(under, 0.14))
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(says)
+        icon(s, mut v, "i", name, if on { .Ink } else { .Quiet })
+    }
+}
+
+/// `text` shortened with an ellipsis until it fits in `room`.
+pub fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let low: u64 = 0
+    let high = text.len()
+    while low + 1 < high {
+        let mid = text.floor_char_boundary((low + high) / 2)
+        if mid <= low { break }
+        if v.measure_text("${text[0..mid]}…", font) <= room { low = mid } else { high = mid }
+    }
+    "${text[0..low].trim()}…"
+}
+
+/// Like `fit`, but keeps the end: for paths, where the file's name matters most.
+pub fn fit_end(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let at: u64 = 0
+    while at < text.len() {
+        at += 1
+        while at < text.len() && !text.is_char_boundary(at) { at += 1 }
+        if v.measure_text("…${text[at..text.len()]}", font) <= room { break }
+    }
+    "…${text[at..text.len()]}"
+}
+
+/// Lets a list fade out at its lower edge, where it runs under something.
+pub fn fade(mut v: ui.View<Msg>, under: ui.Color) {
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: under.with_alpha(0.0), to: under, vertical: true }) })
+    v.col("fade", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.rect("f", ui.Box { h: .Fixed { pt: 22.0 }, style: st })
+        v.decorative()
+    }
+}
+
+/// How wide a mark is. The line is in the middle of it.
+pub const MARK_W: f32 = 14.0
+
+/// What a thread is doing: a ring that turns while it works, and otherwise a piece of a line: broken, whole or cut short.
+pub fn mark(s: State, mut v: ui.View<Msg>, key: str, status: gush.core.Status, h: f32) {
+    let l = s.look
+    let clock = s.clock
+    let c = if status == .Idle { l.tint(l.ground, 0.24) } else { l.of(status) }
+    v.canvas(key, ui.Size { w: MARK_W, h }) { mut p, _ =>
+        let st = ui.canvas.StrokeStyle { width: 3.0, ink: c, caps: ui.CAP_ROUND }
+        match status {
+            .Idle => p.line(spot(MARK_W / 2.0, 2.0), spot(MARK_W / 2.0, h - 2.0), ui.canvas.StrokeStyle { width: 2.0, ..st })
+            .Finished => p.line(spot(MARK_W / 2.0, 2.0), spot(MARK_W / 2.0, h - 2.0), st)
+            .Failed => p.line(spot(MARK_W / 2.0, 2.0), spot(MARK_W / 2.0, h * 0.45), st)
+            .NeedsYou => {
+                p.line(spot(MARK_W / 2.0, 2.0), spot(MARK_W / 2.0, h * 0.5 - 3.5), st)
+                p.line(spot(MARK_W / 2.0, h * 0.5 + 3.5), spot(MARK_W / 2.0, h - 2.0), st)
+            }
+            .Working => {
+                let mid = spot(MARK_W / 2.0, h / 2.0)
+                let ring = ui.canvas.StrokeStyle { width: 2.0, ..st }
+                p.arc(mid, 5.7, 0.0, TURN, ui.canvas.StrokeStyle { ink: c.with_alpha(0.22), ..ring })
+                // It stretches and shrinks as it goes round, so it's seen to move from the corner of an eye.
+                let at = clock / RUN_S * TURN
+                let long = 1.9 + 1.1 * std.f32.sin(at / 2.0)
+                p.arc(mid, 5.7, at, at + long, ring)
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv const TURN: f32 = 6.2831853
+
+/// Words that light runs through, letter by letter, while something goes on.
+pub fn lit_words(s: State, mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8) {
+    let l = s.look
+    let font = ui.Font.sized(size, face)
+    let wide = v.measure_text(text, font)
+    let high = size * 1.5
+    // The light begins before the words and ends after them, so there's a short rest between two runs.
+    let turns = s.clock / (RUN_S * 2.0)
+    let light = (turns - std.f32.floor(turns)) * (wide + LIGHT_W * 3.0) - LIGHT_W
+    v.stack(key, ui.Box { w: .Fixed { pt: std.f32.ceil(wide) }, h: .Fixed { pt: high } }) { mut v =>
+        let at: u64 = 0
+        while at < text.len() {
+            let next = std.text.next_grapheme(text, at)
+            let x = if at == 0 { 0.0 } else { v.measure_text(text[0..at].clone(), font) }
+            let far = std.num.min(std.f32.abs(x - light) / LIGHT_W, 1.0)
+            let k = (1.0 - far * far) * (1.0 - far * far)
+            let _ = v.paint_text(text[at..next].clone(), ui.PaintText { at: ui.Rect.new(x, 0.0, size * 2.0, high), color: ui.Color.mix_srgb(l.quiet, l.of(.Working), k), font })
+            at = next
+        }
+        v.describe_label(text)
+    }
+}
+
+/// How far the light reaches to each side.
+priv const LIGHT_W: f32 = 46.0
+
+/// How long the ring takes to go round, in seconds.
+pub const RUN_S: f32 = 1.3
+
+/// A text button. `strong` is for the one thing most people want.
+pub fn button(l: Look, mut v: ui.View<Msg>, key: str, label: str, strong: bool, under: ui.Color, move msg: Msg) {
+    let bg = if strong { l.ink } else { l.tint(under, 0.07) }
+    let hover = if strong { ui.Color.mix_srgb(l.ink, l.sheet, 0.14) } else { l.tint(under, 0.12) }
+    let box = v.style(ui.Style { radius: 8.0, bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(hover) })
+    let text = v.style(ink(13.0, TEXT_MEDIUM, if strong { l.sheet } else { l.ink }))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(13.0, 0.0), style: box }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(label)
+        v.text_box("t", label, .Hug, .Hug, text)
+    }
+}
+
+/// A button that's only words until you point at it, for things used now and then.
+pub fn quiet_button(l: Look, mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let over = v.hover_within(v.scope_id().child(key))
+    let wide = v.measure_text(label, ui.Font.sized(13.0, TEXT_MEDIUM))
+    let text = v.style(ink(13.0, TEXT_MEDIUM, if over { l.ink } else { l.quiet }))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+        wash(mut v, over, wide, 24.0, l.tint(l.sheet, 0.08))
+        v.on_click(msg.clone())
+        v.describe_label(label)
+        v.text_box("t", label, .Hug, .Hug, text)
+    }
+}
+
+pub fn spot(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// The window's own buttons, for pictures. In the real window the system draws these.
+pub fn caption_picture(l: Look, mut v: ui.View<Msg>, w: f32) {
+    // There the desktop has a title bar above the window.
+    if std.os.target() is .Linux { return }
+    if std.os.target() is .MacOs {
+        v.canvas("caption", ui.Size { w: 80.0, h: TOP_H }) { mut p, _ => {
+            let light: [u32; 3] = [0xFF5F57, 0xFEBC2E, 0x28C840]
+            for i in 0..3 { p.arc(spot(20.0 + i.to_f32() * 20.0, 22.0), 3.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 6.0, ink: hex(light[i]) }) }
+        } }
+        v.decorative()
+        return
+    }
+    let place = v.style(ui.Style { pad: ui.Insets { left: w - CAPTION_W, top: 0.0, right: 0.0, bottom: 0.0 } })
+    v.row("caption", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 32.0 }, style: place }) { mut v =>
+        v.canvas("c", ui.Size { w: CAPTION_W, h: 32.0 }) { mut p, _ =>
+            let st = ui.canvas.StrokeStyle { width: 1.0, ink: l.ink }
+            p.line(spot(18.0, 16.5), spot(28.0, 16.5), st)
+            p.line(spot(64.5, 11.5), spot(74.5, 11.5), st)
+            p.line(spot(74.5, 11.5), spot(74.5, 21.5), st)
+            p.line(spot(74.5, 21.5), spot(64.5, 21.5), st)
+            p.line(spot(64.5, 21.5), spot(64.5, 11.5), st)
+            p.line(spot(110.0, 11.0), spot(120.0, 21.0), st)
+            p.line(spot(120.0, 11.0), spot(110.0, 21.0), st)
+        }
+        v.decorative()
+    }
+}

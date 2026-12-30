@@ -1,0 +1,82 @@
+/// Projects on the command line.
+namespace gush.terminal
+
+@derive(std.Json)
+struct ProjectShown { name: str, folder: str, picture: str, chosen: bool, could_be: Vec<str> }
+
+@derive(std.Json)
+struct ProjectOut { name: str, folder: str, open_threads: u64, working: u64 }
+
+fn project(c: ProjectCommand) -> u8 needs { Everything } fails { Wrong } {
+    let l = reach()?
+    defer l.close()
+    match c {
+        .Ls(x) => {
+            let all = [ProjectOut {
+                name: p.name.clone(), folder: p.folder.clone()
+                open_threads: [t.number for t in l.list.threads if t.folder == p.folder && !t.closed].len(), working: [t.number for t in l.list.threads if t.folder == p.folder && t.doing is .Working].len()
+            } for p in l.list.projects]
+            all.sort_by_key({ p => std.text.ascii_lower_str(p.name).clone() })
+            if x.json { say(std.json.encode(all)); return DONE }
+            if all.is_empty() { say("No projects yet. Add the folder you're in: gush project add"); return DONE }
+            say_part(table([[p.name.clone(), if p.open_threads == 0 { "" } else { gush.core.counted(p.open_threads, "thread") }, if p.working == 0 { "" } else { "${p.working} working" }, p.folder.clone()] for p in all]))
+        }
+        .Add(x) => {
+            let folder = if x.folder is .Some(f) { std.sys.Fs.resolve(at_home(f)) ?? "" } else { here()? }
+            if folder.is_empty() || !((try std.sys.Fs.list(folder)) is .Ok(_)) { fail Wrong { why: "There's no folder at ${short(x.folder ?? "", 120)}." } }
+            if l.list.project_at(folder) is .Some(i) && x.name is .None { say("${l.list.projects[i].name} is a project already."); return DONE }
+            let name = if x.name is .Some(n) { short(n, 80) } else { gush.core.folder_name(folder) }
+            let kept = if l.list.project_at(folder) is .Some(i) { l.list.projects[i].clone() } else { gush.core.ListedProject { folder: folder.clone(), name: "" } }
+            kept.name = name.clone()
+            kept.awake = true
+            l.change(.Project { project: kept })
+            say("Added $name, $folder")
+            hint("Start an agent in it: gush new --project \"$name\" \"what to do\"")
+        }
+        .Show(x) => {
+            let p = l.project_meant(x.project)?
+            let chosen = !p.picture.is_empty()
+            let could = gush.engine.logos_in(p.folder)
+            let shows = gush.engine.logo_said(p.folder, p.picture)
+            if x.json { say(std.json.encode(ProjectShown { name: p.name, folder: p.folder, picture: shows, chosen, could_be: could })); return DONE }
+            say("${p.name}\nfolder    ${p.folder}\npicture   $shows")
+            if !could.is_empty() { say("could be  ${std.text.join([could[i].clone() for i in 0..std.num.min(could.len(), 6)], "\n          ")}") }
+            hint("Another picture: gush project set \"${p.name}\" --picture FILE")
+        }
+        .Set(x) => {
+            let p = l.project_meant(x.project)?
+            if x.picture is .None && x.name is .None { fail Wrong { why: "Change what? For example: gush project set \"${p.name}\" --picture logo.png" } }
+            let next = p.clone()
+            if x.name is .Some(n) { next.name = short(n, 80) }
+            let note = ""
+            if x.picture is .Some(w) {
+                let from = here()?
+                let (path, about) = gush.engine.pick_logo(gush.engine.LogoPlace { data: l.data.clone(), from, home: std.sys.home_dir() ?? "" }, w) catch { gush.engine.Trouble { why } => fail Wrong { why: "$why." } }
+                next.picture = path.clone()
+                note = about.clone()
+            }
+            if next != p { l.change(.Project { project: next.clone() }) }
+            say("${next.name} shows ${gush.engine.logo_said(next.folder, next.picture)}.")
+            if !note.is_empty() { hint(note) }
+        }
+        .Rm(x) => {
+            let .Some(p) = project_called(l.list, x.project) else { fail Wrong { why: "There's no project called \"${short(x.project, 80)}\". See them all: gush project ls" } }
+            let has = [number(t) for t in l.list.threads if gush.core.same_folder(t.folder, p.folder)]
+            if !has.is_empty() { fail Wrong { why: "${p.name} has ${gush.core.counted(has.len(), "thread")}, so it stays in the list." } }
+            l.change(.DropProject { folder: p.folder.clone() })
+            say("Took ${p.name} out of the list. Its folder is as it was.")
+        }
+    }
+    DONE
+}
+
+/// The one that was named, or the one this folder is in.
+priv fn Line.project_meant(l: Line, wanted: Option<str>) -> gush.core.ListedProject needs { Everything } fails { Wrong } {
+    if wanted is .Some(w) {
+        if project_called(l.list, w) is .Some(p) { return p.clone() }
+        if l.list.project_at(std.sys.Fs.resolve(at_home(w)) ?? "") is .Some(i) { return l.list.projects[i].clone() }
+        fail Wrong { why: "There's no project called \"${short(w, 80)}\". See them all: gush project ls" }
+    }
+    if l.list.project_around(here()?) is .Some(i) { return l.list.projects[i].clone() }
+    fail Wrong { why: "The folder you're in isn't in a project. Name one: gush project ls" }
+}

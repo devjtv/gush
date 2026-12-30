@@ -1,0 +1,79 @@
+/// Where Gush keeps things, and keeping other people out of them.
+namespace gush.engine
+
+/// Something didn't work, said in plain words.
+@derive(Eq, std.Show)
+pub struct Trouble { pub why: str }
+
+priv fn on_windows() -> bool { std.os.target() is .Windows }
+
+/// Gush's own folder for this user. `GUSH_DATA` puts it somewhere else.
+pub fn data_folder() -> str needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
+    if std.sys.Env.var_non_empty("GUSH_DATA") is .Some(chosen) {
+        return std.sys.Fs.resolve(chosen) catch { std.sys.IoError { .. } => fail Trouble { why: "GUSH_DATA says $chosen, which can't be used" } }
+    }
+    let home = std.sys.home_dir()
+    let found: Option<str> = match std.os.target() {
+        .Windows => match std.sys.Env.var_non_empty("LOCALAPPDATA") {
+            .Some(local) => .Some(gush.link.join(local, "Gush"))
+            .None => .None
+        }
+        .MacOs => match home {
+            .Some(h) => .Some(gush.link.join(h, "Library/Application Support/Gush"))
+            .None => .None
+        }
+        .Linux | .Wasm => match (std.sys.Env.var_non_empty("XDG_DATA_HOME"), home) {
+            (.Some(data), _) if data.starts_with("/") => .Some(gush.link.join(data, "gush"))
+            (_, .Some(h)) => .Some(gush.link.join(h, ".local/share/gush"))
+            (_, .None) => .None
+        }
+    }
+    let .Some(folder) = found else { fail Trouble { why: "there's no home folder to keep Gush's data in" } }
+    folder
+}
+
+/// Makes the data folder and the private one in it. Fails when other people could still look inside.
+pub fn prepare_folders(data: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let couldn_t = "couldn't make a private folder in $data"
+    if !(std.sys.Fs.exists(data) ?? false) {
+        std.sys.Fs.make_dir_all(data) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't make the folder $data" } }
+        make_private(data) catch { _ => fail Trouble { why: couldn_t } }
+    }
+    let private = gush.link.private_folder(data)
+    std.sys.Fs.make_dir_all(private) catch { std.sys.IoError { .. } => fail Trouble { why: couldn_t } }
+    make_private(private) catch { _ => fail Trouble { why: couldn_t } }
+    std.sys.Fs.make_dir_all(gush.link.join(data, "threads")) catch { std.sys.IoError { .. } => fail Trouble { why: couldn_t } }
+}
+
+priv fn make_private(folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    if !on_windows() {
+        let fd = std.sys.Fs.open(folder, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 448)?   // rwx for the user, nothing for anyone else
+        return
+    }
+    let system = gush.link.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows", "System32")
+    // "name","S-1-5-21-..": the number works whatever the name is and whatever language Windows speaks.
+    let who = std.sys.command(gush.link.join(system, "whoami.exe"))
+    who.args = ["/user", "/fo", "csv", "/nh"]
+    let line = std.sys.Process.run(who)?.stdout
+    let from = line.find("S-1-") catch { NotFound => fail std.Malformed { at: 0 } }
+    let to = line.find_from("\"", from) catch { NotFound => fail std.Malformed { at: from } }
+    let grant = std.sys.command(gush.link.join(system, "icacls.exe"))
+    grant.args = [folder.clone(), "/inheritance:r", "/grant:r", "*${line[from..to]}:(OI)(CI)F", "/q"]
+    let _ = std.sys.Process.run(grant)?
+}
+
+/// Thread ids are made by windows and name folders here, so only plain ones are let in.
+pub fn is_plain_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let fine = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45
+        if !fine { return false }
+    }
+    true
+}
+
+/// "thread-" in front keeps ids like "con" from being names Windows won't have.
+pub fn thread_folder(data: str, id: str) -> str { gush.link.join(gush.link.join(data, "threads"), "thread-$id") }

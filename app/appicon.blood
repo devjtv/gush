@@ -1,0 +1,67 @@
+/// Gush's own picture: the same moon in the colours of every theme. The files are drawn by tools/app_icon.py.
+namespace gush
+
+const APP_PX: u64 = 512
+/// For Windows' taskbar and the corner of a window, in small-SIZE.png: only the moon, with nothing behind it.
+const SMALL_SIZES: [u64; 11] = [16, 20, 24, 28, 30, 32, 36, 42, 48, 60, 72]
+/// In the settings: points wide, and pixels in all.png and small-103.png.
+priv const APP_TILE: f32 = 52.0
+priv const APP_TILE_PX: u64 = 103
+/// On Windows the icon is the moon alone, so that's what there is to pick from.
+priv const MOON_ONLY: bool = std.os.target() is .Windows
+priv const TILES_IN_ROW: u64 = 7
+
+/// Which theme's colours the picture has now.
+pub fn State.icon_at(s: State) -> u64 { if s.settings.icon.is_empty() { s.theme } else { theme_named(s.settings.icon) } }
+
+/// The name of a theme as its file has it.
+priv fn file_of(at: u64) -> str { std.text.ascii_lower_str(theme(at).name).replace(" ", "-") }
+
+priv fn read_png(path: str, w: u64, h: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { return .None } }
+    let whole = image.decode(bytes.view_of(), image.Caps.default()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    if whole.w.to_u64() != w || whole.h.to_u64() != h { return .None }
+    .Some(move whole.pixels)
+}
+
+fn app_picture(folder: str, at: u64) -> Option<Vec<u8>> needs { std.sys.Fs } { read_png("$folder/app/${file_of(at)}.png", APP_PX, APP_PX) }
+
+/// Every theme's picture side by side, `side` pixels each.
+fn beside(folder: str, name: str, side: u64) -> Option<Vec<u8>> needs { std.sys.Fs } { read_png("$folder/app/$name.png", side * THEMES, side) }
+
+fn one_of(row: Vec<u8>, side: u64, at: u64) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.filled(side * side * 4, 0)
+    for y in 0..side { for i in 0..side * 4 { out[y * side * 4 + i] = row[(y * THEMES + at) * side * 4 + i] } }
+    out
+}
+
+/// Gets the pictures for the settings ready, the first time they're looked at.
+pub fn Art.app_tiles(mut a: Art, host: u64) needs { ui.WindowHost, std.sys.Fs } {
+    if !a.apps.is_empty() { return }
+    let row = beside(a.folder, if MOON_ONLY { "small-$APP_TILE_PX" } else { "all" }, APP_TILE_PX) ?? return
+    for at in 0..THEMES {
+        let one = one_of(row, APP_TILE_PX, at)
+        // The window wants colours that are already weakened by how clear they are.
+        for i in 0..one.len() { if i % 4 != 3 { one[i] = (one[i].to_u64() * one[i / 4 * 4 + 3].to_u64() / 255).to_u8() } }
+        a.apps.push(put(host, ui.ImageId.none(), one.view_of(), APP_TILE_PX, APP_TILE_PX))
+    }
+}
+
+pub fn app_icons(s: State, mut v: ui.View<Msg>, inward: f32) {
+    let l = s.look
+    for r in 0..(THEMES + TILES_IN_ROW - 1) / TILES_IN_ROW {
+        v.row("icons$r", ui.Box { h: .Fixed { pt: APP_TILE + 16.0 }, gap: 8.0, pad: ui.Insets { left: inward, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            for i in r * TILES_IN_ROW..std.num.min(THEMES, (r + 1) * TILES_IN_ROW) {
+                let on = s.icon_at() == i
+                let ring = v.style(ui.Style { radius: if MOON_ONLY { APP_TILE / 2.0 + 5.0 } else { 19.0 }, border_w: 2.0, border: .Some(if on { l.ink } else { ui.Color.clear() }), hover_border: .Some(if on { l.ink } else { l.line }) })
+                let whole = v.style(ui.Style {})
+                v.stack("i$i", ui.Box { w: .Fixed { pt: APP_TILE + 10.0 }, h: .Fixed { pt: APP_TILE + 10.0 }, pad: ui.Insets.all(5.0), style: ring }) { mut v =>
+                    v.on_click(.SetIcon(theme(i).name.clone()))
+                    v.describe_radio(on)
+                    v.describe_label("App icon: ${theme(i).name}")
+                    if i < s.art.apps.len() { v.image_styled("p", ui.Size { w: APP_TILE, h: APP_TILE }, s.art.apps[i], whole); v.decorative() }
+                }
+            }
+        }
+    }
+}

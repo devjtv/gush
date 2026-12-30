@@ -1,0 +1,53 @@
+/// Carrying on a conversation in the terminal, a line at a time.
+namespace gush.terminal
+
+fn open(x: Named) -> u8 needs { Everything } fails { Wrong } {
+    let l = reach()?
+    defer l.close()
+    let t = thread_called(l.list, x.thread)?
+    if !has_person() { fail Wrong { why: "gush open is for a person at a terminal. Without one: gush read ${number(t)}, gush send ${number(t)} \"...\", gush wait ${number(t)}" } }
+    let c = l.conversation(t)
+    say("${number(t)}  ${plain(t.title)}\n${l.set_up(t)}\n")
+    let text = plain(transcript(c))
+    // The end is what counts here.
+    let from = text.len() - std.num.min(text.len(), 6000)
+    if from > 0 { say("[Earlier: gush read ${number(t)} --all]\n") }
+    say_part(text[text.floor_char_boundary(from)..text.len()].clone())
+    if t.doing is .Working { let code = l.stay(t, .None, false, t.last)?; if code == FAILED { hint("") } }
+    l.talk(t)?
+}
+
+/// Asks for the next message until there is none.
+fn Line.talk(mut l: Line, t: gush.core.ListedThread) -> u8 needs { Everything } fails { Wrong } {
+    hint("\nWrite a message, or press Enter on an empty line to leave. The agent goes on without you.")
+    loop {
+        let now = l.now(t)
+        let asks = now.doing is .NeedsYou
+        say_part(if asks { "\nyes, no or always? " } else { "\n> " })
+        let .Some(typed) = read_typed() else { return DONE }
+        let word = typed.trim().clone()
+        if word.is_empty() { return if asks { NEEDS_YOU } else { DONE } }
+        l.look(0)
+        let last = if l.list.thread_at(t.id) is .Some(i) { l.list.threads[i].last } else { now.last }
+        if asks {
+            let reply: Option<gush.core.Reply> = match std.text.ascii_lower_str(word) { "yes" | "y" => .Some(.Once), "always" | "a" => .Some(.Always), "no" | "n" => .Some(.No), _ => .None }
+            let .Some(r) = reply else { say("Please answer yes, no or always."); continue }
+            let c = l.conversation(now)
+            for i in c.items { if i is .Ask { id, .. } { l.client.order(.Answer { thread: t.id.clone(), ask: id.clone(), reply: r }); break } }
+            // The answer has to arrive before it counts as working again.
+            let until = std.sys.Clock.now() + 5 * SECOND
+            while l.list.thread_at(t.id) is .Some(i) && l.list.threads[i].doing is .NeedsYou && std.sys.Clock.now() < until { l.look(SECOND / 20) }
+        } else { let _ = l.hand_in(t.id, word)? }
+        let _ = l.stay(now, .None, false, last)?
+    }
+}
+
+/// One line from the keyboard, or nothing when it was closed.
+fn read_typed() -> Option<str> needs { std.sys.Stdio } {
+    let held = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut held) catch { std.sys.IoError { .. } => return .None }
+        if n == 0 { return if held.len() == 0 { .None } else { .Some(std.text.from_utf8_lossy(held.view_of())) } }
+        if std.bytes.find_byte(held.view_of(), 0, held.len(), 10) < held.len() { return .Some(std.text.from_utf8_lossy(held.view_of())) }
+    }
+}

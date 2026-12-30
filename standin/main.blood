@@ -1,0 +1,25 @@
+/// `gush-standin check FOLDER` runs every check. With any other word it's the engine's own program, but one
+/// that starts the pretend agent instead of a real one.
+namespace gush.standin
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+        let args = std.os.args()
+        if (std.sys.Process.self_path() ?? "").contains("pretend-ssh") { return be_far_shell(args) }
+        let first = if args.is_empty() { "" } else { args[0].clone() }
+        match first {
+            "agent" => be_agent(args[1..].to_vec()),
+            "models" => tell_models(args[1..].to_vec()),
+            // `install` with a flag is the command someone types.
+            "install" if args.len() == 2 && args[1].contains("Antigravity") => pretend_install(),
+            "past" => tell_past(args[1..].to_vec()),
+            "skills" => tell_skills(args[1]),
+            "account" if args.len() == 3 && (args[1].starts_with("sign-") || args[1] == "usage") => be_account(args[1..].to_vec()),
+            "over" => be_ssh(args[1..].to_vec()),
+            "child" => be_child(args[1..].to_vec()),
+            "screen" => be_screen(args[1..].to_vec()),
+            "check" => run_checks(args[1..].to_vec()),
+            _ => gush.terminal.program<Talk>(first),
+        }
+    }
+}

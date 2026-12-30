@@ -1,0 +1,392 @@
+/// The accounts of Claude Code and Codex. Each one that was added has a folder of its own, which the agent takes for its own
+/// home. The sign-in stays in there, and Gush never reads it. What someone added to the agent and the chats are links to the
+/// first account's folder, so they're the same everywhere.
+namespace gush.engine
+
+/// Which account an agent is started with. `""` is the one it has without Gush.
+@derive(Eq, std.Show, std.Json)
+struct InUse { agent: gush.core.Agent, account: str }
+
+enum CountWork { Ask(gush.harness.Question), Remove(gush.harness.Launch) }
+
+struct CountJob { agent: gush.core.Agent, account: str, work: CountWork, env: Vec<str>, data: str }
+
+enum CountDone {
+    /// Without a `look` it didn't answer.
+    Look { agent: gush.core.Agent, account: str, look: Option<gush.core.AccountLook> }
+    /// `why` is empty when it's gone.
+    Removed { agent: gush.core.Agent, account: str, why: str }
+}
+
+/// Everything a sign-in needs. Closing `orders` cancels it.
+linear struct SignInStart { orders: std.sync.Channel<bool>, agent: gush.core.Agent, account: str, run: u64, ask: gush.harness.Question, env: Vec<str>, data: str }
+
+struct FromSignIn { run: u64, says: gush.core.AccountSays }
+
+linear struct SigningIn { agent: gush.core.Agent, account: str, run: u64, page: str, orders: std.sync.Sink<bool> }
+
+/// An account a window shows. `due_ns` is when to ask next, and 0 is never.
+struct Counted { look: gush.core.AccountLook, asked_ns: u64, due_ns: u64, busy: bool }
+
+linear struct Accounts {
+    in_use: Vec<InUse>
+    seen: Vec<Counted>
+    /// Accounts each window wants to know about.
+    wants: Vec<(u64, Vec<gush.core.AccountRef>)>
+    asking: u64
+    jobs: Vec<CountJob>
+    starting: Vec<SignInStart>
+    signing: Vec<SigningIn>
+}
+
+const COUNT_NS: u64 = 300_000_000_000
+/// How long after the last time it's asked again when a turn ended, and when someone is looking.
+const AFTER_TURN_NS: u64 = 30_000_000_000
+const LOOKING_NS: u64 = 10_000_000_000
+const SIGN_IN_NS: u64 = 900_000_000_000
+const ASKING: u64 = 2
+
+// The folders
+
+fn account_folder(data: str, agent: gush.core.Agent, account: str) -> str {
+    gush.link.join(gush.link.join(gush.link.private_folder(data), "accounts"), "${if agent == .Codex { "codex" } else { "claude" }}-$account")
+}
+
+/// Where the agent keeps its things without Gush.
+priv fn first_home(agent: gush.core.Agent, env: Vec<str>) -> str {
+    let own = env_value(env, gush.harness.home_name(agent))
+    if own.is_empty() { gush.link.join(env_value(env, if on_windows() { "USERPROFILE" } else { "HOME" }), gush.harness.home_folder(agent)) } else { own }
+}
+
+/// The environment that makes `agent` use `account`. Its folder has to be there already: only signing in makes one.
+fn account_env(data: str, env: Vec<str>, agent: gush.core.Agent, account: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+    if account.is_empty() || !gush.core.has_accounts(agent) { return env.clone() }
+    let folder = account_folder(data, agent, account)
+    if !gush.core.is_account_id(account) || !is_folder(folder) { fail Trouble { why: "its account isn't in Gush any more" } }
+    let first = first_home(agent, env)
+    for name in gush.harness.shared_folders(agent) {
+        let link = gush.link.join(folder, name)
+        let there = gush.link.join(first, name)
+        if (try std.sys.Fs.lstat(link)) is .Ok(_) || !is_folder(there) { continue }
+        make_link(link, there, env)?
+    }
+    for name in gush.harness.copied_files(agent) { copy_settings(agent, name, first, folder)? }
+    let out = env.filter { e => !sets(e, gush.harness.home_name(agent)) && !gush.harness.OTHER_KEYS.any({ k => sets(e, k) }) }
+    out.push("${gush.harness.home_name(agent)}=$folder")
+    // Codex finds chats through a list next to them, which has to be the same one as well.
+    if agent == .Codex && env_value(env, "CODEX_SQLITE_HOME").is_empty() && is_folder(first) { out.push("CODEX_SQLITE_HOME=$first") }
+    out
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)) is .Ok(s) && s.kind is .Dir }
+
+/// Windows only lets administrators make ordinary links. A junction does the same for folders, and everyone may make one.
+priv fn make_link(link: str, there: str, env: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let couldn_t = "couldn't share $there with this account"
+    if !on_windows() { std.sys.Fs.symlink(there, link) catch { std.sys.IoError { .. } => fail Trouble { why: couldn_t } }; return }
+    // These mean something to `cmd`, also between quotes.
+    if link.contains("%") || there.contains("%") || link.contains("\"") || there.contains("\"") { fail Trouble { why: couldn_t } }
+    let system = env_value(env, "SystemRoot")
+    let cmd = std.sys.command(if system.is_empty() { "cmd.exe" } else { gush.link.join(gush.link.join(system, "System32"), "cmd.exe") })
+    cmd.raw_win_args = .Some("/d /s /c \"mklink /J \"${link.replace("/", "\\")}\" \"${there.replace("/", "\\")}\"\"")
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if ran is .None || !((try std.sys.Fs.lstat(link)) is .Ok(s) && s.kind is .Symlink) { fail Trouble { why: couldn_t } }
+}
+
+/// Copied each time, so a change to the settings counts for every account.
+priv fn copy_settings(agent: gush.core.Agent, name: str, first: str, folder: str) needs { std.sys.Fs } fails { Trouble } {
+    let to = gush.link.join(folder, name)
+    let .Ok(bytes) = (try std.sys.Fs.read_regular_bounded(gush.link.join(first, name), 4_194_304)) else { std.sys.Fs.remove(to) ?? (); return }
+    let text = gush.harness.copied_text(agent, name, std.text.from_utf8_lossy(bytes.view_of()))
+    if (std.sys.Fs.read_text(to) ?? "") == text { return }
+    std.sys.Fs.write_atomic(to, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't write $to" } }
+}
+
+/// Removes an added account's folder, and nothing behind its links. The links go first, one by one, and if any is left nothing
+/// else is touched.
+fn remove_folder(folder: str) needs { std.sys.Fs } fails { Trouble } {
+    let still = "its folder couldn't be removed: $folder"
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let path = gush.link.join(folder, e.name)
+        if (try std.sys.Fs.lstat(path)) is .Ok(s) && s.kind is .Symlink { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => fail Trouble { why: still } } }
+    }
+    for e in std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return } {
+        if !((try std.sys.Fs.lstat(gush.link.join(folder, e.name))) is .Ok(s) && !(s.kind is .Symlink)) { fail Trouble { why: still } }
+    }
+    std.sys.Fs.remove_tree(folder) catch { std.sys.IoError { .. } => fail Trouble { why: still } }
+}
+
+// For the command line, outside the engine
+
+/// The environment for signing in to an account. A new one gets its folder here.
+pub fn env_to_sign_in(data: str, env: Vec<str>, agent: gush.core.Agent, account: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+    if !account.is_empty() {
+        if !gush.core.is_account_id(account) { fail Trouble { why: "that isn't an account" } }
+        std.sys.Fs.make_dir_all(account_folder(data, agent, account)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't make a folder for it" } }
+    }
+    account_env(data, env, agent, account)?
+}
+
+pub fn look_now<T: Speaks>(data: str, env: Vec<str>, agent: gush.core.Agent, account: str) -> Option<gush.core.AccountLook> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let q = Speaks.account<T>(agent) ?? return .None
+    look_at(CountJob { agent, account: account.clone(), work: .Ask(q.clone()), env: env.clone(), data: data.clone() }, q)
+}
+
+/// Takes the folder away again when nobody signed in after all.
+pub fn forget_sign_in<T: Speaks>(data: str, env: Vec<str>, agent: gush.core.Agent, account: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let out = Speaks.sign_out<T>(agent)
+    // An empty folder that stays is harmless: nothing points to it.
+    let _ = take_out(CountJob { agent, account: account.clone(), work: .Remove(out.clone()), env: env.clone(), data: data.clone() }, out) catch { Trouble { why } => why }
+}
+
+// On tasks of their own
+
+fn count_task(jobs: std.sync.Channel<CountJob>, done: std.sync.Channel<CountDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let _ = done.send(match j.work {
+        .Ask(q) => .Look { agent: j.agent, account: j.account.clone(), look: look_at(j, q) },
+        .Remove(l) => .Removed { agent: j.agent, account: j.account.clone(), why: take_out(j, l) catch { Trouble { why } => "${why[0..1].upper()}${why[1..why.len()]}." } },
+    })
+    waker.wake()
+}
+
+priv fn look_at(j: CountJob, q: gush.harness.Question) -> Option<gush.core.AccountLook> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let env = account_env(j.data, j.env, j.agent, j.account) catch { Trouble { .. } => return .None }
+    let text = hear_answer(q, j.data, j.data, env) ?? return .None
+    let look = gush.harness.read_account(j.agent, text)
+    look.account = j.account.clone()
+    look.at_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    .Some(look)
+}
+
+priv fn take_out(j: CountJob, sign_out: gush.harness.Launch) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let folder = account_folder(j.data, j.agent, j.account)
+    if j.account.is_empty() || !gush.core.is_account_id(j.account) { fail Trouble { why: "this account can't be taken out" } }
+    if !is_folder(folder) { return "" }
+    // Signing out also clears what a Mac keeps for it outside the folder. Without it the folder still has to go.
+    if (try account_env(j.data, j.env, j.agent, j.account)) is .Ok(env) { let _ = hear_answer(gush.harness.Question { launch: sign_out.clone(), say: "", until: "" }, j.data, j.data, env) }
+    remove_folder(folder)?
+    ""
+}
+
+fn drop_sign_in(move s: SignInStart) {
+    let SignInStart { orders, .. } = move s
+    std.sync.Channel.release(move orders)
+}
+
+fn sign_in_task(starts: std.sync.Channel<SignInStart>, up: std.sync.Channel<FromSignIn>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    match starts.try_recv() {
+        .Ok(got) => {
+            let SignInStart { orders, agent, account, run, ask, env, data } = move got
+            defer std.sync.Channel.release(move orders)
+            let fresh = !account.is_empty() && !is_folder(account_folder(data, agent, account))
+            let last = sign_in(orders, agent, account, run, ask, env, data, up, waker) catch { Trouble { why } => .Failed { why: "The sign-in couldn't start: $why." } }
+            // A new folder without a sign-in is of no use to anyone. One that had an account before stays.
+            if last is .Failed { .. } && fresh { remove_folder(account_folder(data, agent, account)) ?? () }
+            let _ = up.send(FromSignIn { run, says: last })
+            waker.wake()
+        },
+        .Err(_) => {},
+    }
+}
+
+priv fn sign_in(orders: std.sync.Channel<bool>, agent: gush.core.Agent, account: str, run: u64, ask: gush.harness.Question, env: Vec<str>, data: str, up: std.sync.Channel<FromSignIn>, waker: std.sys.Waker) -> gush.core.AccountSays
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if !account.is_empty() { std.sys.Fs.make_dir_all(account_folder(data, agent, account)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't make a folder for it" } } }
+    let child = start_program(ask.launch, data, data, account_env(data, env, agent, account)?)?
+    (try child.write_all(std.bytes.of_str(ask.say))).ok() ?? ()
+    let until = std.sys.Clock.now() + SIGN_IN_NS
+    let lines = gush.link.LineReader.new(MOST_LIST)
+    let chunk = std.bytes.Bytes.new()
+    let last: gush.core.AccountSays = .Failed { why: "${agent.title()} stopped before you were signed in." }
+    loop {
+        if orders.recv_timeout(0) is .Err(.Closed) { last = .Failed { why: "" }; break }
+        if std.sys.Clock.now() > until { last = .Failed { why: "Nobody signed in for 15 minutes." }; break }
+        chunk.clear()
+        match try child.read_stdout_within(mut chunk, 200_000_000) {
+            .Ok(0) => break,
+            .Ok(_) => {},
+            .Err(e) => if e.kind is .TimedOut { continue } else { break },
+        }
+        let over = false
+        lines.add(chunk.view_of())
+        while lines.next() is .Some(got) {
+            let .Whole(line) = got else { continue }
+            let (says, reply) = gush.harness.sign_in_heard(agent, line)
+            if !reply.is_empty() { (try child.write_all(std.bytes.of_str(reply))).ok() ?? () }
+            match says {
+                .None => {},
+                .Some(.Waiting { page }) => { let _ = up.send(FromSignIn { run, says: .Waiting { page: page.clone() } }); waker.wake() },
+                .Some(other) => { last = other.clone(); over = true; break },
+            }
+        }
+        if over { break }
+    }
+    end_program(move child)
+    last
+}
+
+// The engine's side
+
+priv fn in_use_path(data: str) -> str { gush.link.join(data, "accounts.json") }
+
+fn read_accounts(data: str) -> Accounts needs { std.sys.Fs } {
+    let in_use = (try std.json.decode<Vec<InUse>>(std.sys.Fs.read_text(in_use_path(data)) ?? "[]")).ok() ?? []
+    Accounts { in_use, seen: [], wants: [], asking: 0, jobs: [], starting: Vec.new_linear<SignInStart>(), signing: Vec.new_linear<SigningIn>() }
+}
+
+/// The account `agent` is started with from now on.
+fn Hub.account_of(h: Hub, agent: gush.core.Agent) -> str {
+    for u in h.accounts.in_use { if u.agent == agent { return u.account.clone() } }
+    ""
+}
+
+priv fn Hub.use_account(mut h: Hub, agent: gush.core.Agent, account: str) needs { std.sys.Fs } {
+    if h.account_of(agent) == account { return }
+    h.accounts.in_use.retain({ u => u.agent != agent })
+    h.accounts.in_use.push(InUse { agent, account: account.clone() })
+    std.sys.Fs.write_atomic(in_use_path(h.data), std.bytes.of_str(std.json.encode(h.accounts.in_use))) ?? ()
+    // Another plan can have other models.
+    for k in mut h.known { if k.list.agent == agent { k.force = true } }
+}
+
+fn Hub.ask_account<T: Speaks>(mut h: Hub, conn: u64, ask: gush.core.AccountAsk, now: u64) needs { std.sys.Fs, std.sys.Clock } {
+    match ask {
+        .Watch { accounts } => h.watch_accounts(conn, accounts, now),
+        .Look { agent } => for c in mut h.accounts.seen { if c.look.agent == agent && !c.busy { c.due_ns = sooner(c.due_ns, std.num.max(now, if c.asked_ns == 0 { now } else { c.asked_ns + LOOKING_NS })) } },
+        .SignIn { agent, account } => {
+            for i in 0..h.accounts.signing.len_linear() {
+                let s = h.accounts.signing[i]
+                if s.account != account || s.agent != agent { continue }
+                // Another window, or the same one again: it gets the page that's open already.
+                if !s.page.is_empty() { h.say(conn, .AccountSays { agent, account: account.clone(), says: .Waiting { page: s.page.clone() } }) }
+                return
+            }
+            if !gush.core.has_accounts(agent) || !(account.is_empty() || gush.core.is_account_id(account)) {
+                h.say(conn, .AccountSays { agent, account: account.clone(), says: .Failed { why: "This agent has no accounts to add." } })
+                return
+            }
+            h.runs += 1
+            let orders = std.sync.Channel.new<bool>(0)
+            h.accounts.signing.push_linear(SigningIn { agent, account: account.clone(), run: h.runs, page: "", orders: orders.sink() })
+            h.accounts.starting.push_linear(SignInStart { orders: move orders, agent, account: account.clone(), run: h.runs, ask: Speaks.sign_in<T>(agent), env: h.env.clone(), data: h.data.clone() })
+        },
+        .Cancel { account } => for i in 0..h.accounts.signing.len_linear() { if h.accounts.signing[i].account == account { std.sync.Sink.close(h.accounts.signing[i].orders) } },
+        .Remove { agent, account } => {
+            if account.is_empty() || !gush.core.is_account_id(account) { return }
+            for i in 0..h.threads.len_linear() {
+                if h.threads[i].setup.agent != agent || h.threads[i].account != account || h.threads[i].agent is .None { continue }
+                if h.threads[i].turn.working {
+                    h.say(conn, .AccountSays { agent, account: account.clone(), says: .Stays { why: "An agent is working with this account. Wait until it's done, or stop it." } })
+                    return
+                }
+            }
+            h.use_account_no_more(agent, account)
+            h.accounts.jobs.push(CountJob { agent, account: account.clone(), work: .Remove(Speaks.sign_out<T>(agent)), env: h.env.clone(), data: h.data.clone() })
+        },
+    }
+}
+
+/// Goes back to the first account, and ends the idle agents that still have this one.
+priv fn Hub.use_account_no_more(mut h: Hub, agent: gush.core.Agent, account: str) needs { std.sys.Fs, std.sys.Clock } {
+    if h.account_of(agent) == account { h.use_account(agent, "") }
+    for i in 0..h.threads.len_linear() { if h.threads[i].setup.agent == agent && h.threads[i].account == account { h.end_idle(i) } }
+}
+
+priv fn sooner(a: u64, b: u64) -> u64 { if a == 0 { b } else { std.num.min(a, b) } }
+
+priv fn Hub.watch_accounts(mut h: Hub, conn: u64, accounts: Vec<gush.core.AccountRef>, now: u64) needs { std.sys.Fs } {
+    h.accounts.wants = [(w.0, w.1.clone()) for w in h.accounts.wants if w.0 != conn && h.conns[w.0].is_open()]
+    h.accounts.wants.push((conn, accounts.clone()))
+    for a in accounts {
+        if !gush.core.has_accounts(a.agent) || !(a.account.is_empty() || gush.core.is_account_id(a.account)) { continue }
+        if a.used { h.use_account(a.agent, a.account) }
+        if h.accounts.seen.any({ c => c.look.agent == a.agent && c.look.account == a.account }) { continue }
+        h.accounts.seen.push(Counted { look: gush.core.AccountLook { agent: a.agent, account: a.account.clone() }, asked_ns: 0, due_ns: now, busy: false })
+    }
+    h.accounts.seen.retain({ c => h.accounts.wants.any({ w => w.1.any({ a => a.agent == c.look.agent && a.account == c.look.account }) }) })
+    for i in 0..h.accounts.seen.len() {
+        let c = h.accounts.seen[i].clone()
+        if c.look.at_ms > 0 { h.say(conn, .Account { look: c.look.clone() }) }
+        // The one in use is kept fresh. The others only when someone looks.
+        let used = h.account_of(c.look.agent) == c.look.account
+        if used && !c.busy { h.accounts.seen[i].due_ns = sooner(c.due_ns, std.num.max(now, c.asked_ns + COUNT_NS)) }
+    }
+}
+
+/// A turn is over, so its account has less left.
+fn Hub.used_some(mut h: Hub, at: u64, now: u64) {
+    let agent = h.threads[at].setup.agent
+    let account = h.threads[at].account.clone()
+    for c in mut h.accounts.seen { if c.look.agent == agent && c.look.account == account && !c.busy { c.due_ns = sooner(c.due_ns, std.num.max(now, c.asked_ns + AFTER_TURN_NS)) } }
+}
+
+fn Hub.next_count<T: Speaks>(mut h: Hub, now: u64) -> Option<CountJob> {
+    if h.stopping || h.accounts.asking >= ASKING { return .None }
+    if !h.accounts.jobs.is_empty() { h.accounts.asking += 1; return .Some(h.accounts.jobs.remove(0) ?? return .None) }
+    if !h.watched() { return .None }
+    for i in 0..h.accounts.seen.len() {
+        let c = h.accounts.seen[i].clone()
+        if c.busy || c.due_ns == 0 || c.due_ns > now { continue }
+        let .Some(q) = Speaks.account<T>(c.look.agent) else { h.accounts.seen[i].due_ns = 0; continue }
+        h.accounts.seen[i].busy = true
+        h.accounts.seen[i].asked_ns = now
+        h.accounts.asking += 1
+        return .Some(CountJob { agent: c.look.agent, account: c.look.account.clone(), work: .Ask(q), env: h.env.clone(), data: h.data.clone() })
+    }
+    .None
+}
+
+fn Hub.count_due(h: Hub) -> Option<u64> {
+    if !h.watched() || h.accounts.asking >= ASKING { return .None }
+    let due: Option<u64> = .None
+    for c in h.accounts.seen { if !c.busy && c.due_ns > 0 { due = .Some(std.num.min(due ?? c.due_ns, c.due_ns)) } }
+    due
+}
+
+fn Hub.count_done(mut h: Hub, d: CountDone, now: u64) {
+    h.accounts.asking -= 1
+    match d {
+        .Look { agent, account, look } => {
+            let used = h.account_of(agent) == account
+            for i in 0..h.accounts.seen.len() {
+                if h.accounts.seen[i].look.agent != agent || h.accounts.seen[i].look.account != account { continue }
+                h.accounts.seen[i].busy = false
+                h.accounts.seen[i].due_ns = if used { now + COUNT_NS } else { 0 }
+                // Without an answer the last one stays, and shows its age.
+                if look is .Some(l) { h.accounts.seen[i].look = l.clone(); h.tell_all(.Account { look: l.clone() }) }
+            }
+        },
+        .Removed { agent, account, why } => h.tell_all(.AccountSays { agent, account: account.clone(), says: if why.is_empty() { .Removed } else { .Stays { why: why.clone() } } }),
+    }
+}
+
+fn Hub.sign_in_said(mut h: Hub, r: FromSignIn) needs { std.sys.Fs, std.sys.Clock } {
+    for i in 0..h.accounts.signing.len_linear() {
+        if h.accounts.signing[i].run != r.run { continue }
+        let agent = h.accounts.signing[i].agent
+        let account = h.accounts.signing[i].account.clone()
+        if r.says is .Waiting { page } { h.accounts.signing[i].page = page.clone() } else if move (try h.accounts.signing.swap_remove(i)) is .Ok(s) { drop_signing(move s) }
+        if r.says is .SignedIn {
+            // What runs still has the old sign-in, and what was known about the account is old too.
+            for t in 0..h.threads.len_linear() { if h.threads[t].setup.agent == agent && h.threads[t].account == account && !h.threads[t].turn.working { h.end_idle(t) } }
+            for c in mut h.accounts.seen { if c.look.agent == agent && c.look.account == account { c.due_ns = 1 } }
+        }
+        h.tell_all(.AccountSays { agent, account, says: r.says.clone() })
+        return
+    }
+}
+
+fn drop_signing(move s: SigningIn) {
+    let SigningIn { orders, .. } = move s
+    std.sync.Sink.close(orders)
+    std.sync.Sink.release(move orders)
+}
+
+fn drop_accounts(move a: Accounts) {
+    let Accounts { starting, signing, .. } = move a
+    for s in move starting { drop_sign_in(move s) }
+    for s in move signing { drop_signing(move s) }
+}
+
+fn Hub.tell_all(mut h: Hub, what: gush.link.FromEngine) { for c in 0..h.conns.len_linear() { if h.conns[c].is_open() { h.say(c, what) } } }

@@ -1,0 +1,373 @@
+/// Made-up projects and threads, for looking at the window before there's an engine behind it.
+namespace gush
+
+pub fn sample(look: Look) -> State {
+    let fresh = gush.core.Thread {
+        title: "", project: 0, agent: .Claude, model: "Opus 5.6", effort: "High", permission: "Ask first"
+        computer: 0, status: .Idle, when: "", branch: "main"
+    }
+    let s = State { look, art: Art {}, fresh: move fresh }
+    s.settings.colours = if s.look.dark { .Dark } else { .Light }
+    s.lists = sample_lists()
+    s.computers = [
+        gush.core.Computer { name: "This PC", system: .Windows, here: true },
+        gush.core.Computer { name: "studio-server", system: .Linux },
+        gush.core.Computer { name: "macbook", system: .Mac, away: "Asleep or offline since 18:42" },
+    ]
+    s.far = [FarEngine { ready: true, lists: sample_lists() }, FarEngine { lists: sample_lists() }]
+    s.projects = [
+        gush.core.Project { name: "harbour-booking", site: sample_site(), files: sample_files() }, gush.core.Project { name: "field-notes" },
+        gush.core.Project { name: "recipe-box" }, gush.core.Project { name: "home-energy", folded: true },
+    ]
+    s.sample_looks()
+    s.threads = [
+        thread("Stop double bookings on the last ferry", 0, .Claude, "Opus 5.6", 0, .Working, "2m"),
+        thread("Refund emails go out twice", 0, .Codex, "GPT-6.1", 1, .NeedsYou, "4m"),
+        thread("Timetable page is slow on phones", 0, .OpenCode, "Sonnet 5.6", 1, .Finished, "12m"),
+        thread("Move prices out of the template", 0, .Claude, "Sonnet 5.6", 0, .Idle, "2h"),
+        thread("Sync notes when the signal comes back", 1, .Claude, "Opus 5.6", 0, .Finished, "31m"),
+        thread("Photo upload fails over 10 MB", 1, .OhMyPi, "Opus 5.6", 1, .Failed, "1h"),
+        thread("Add a map view", 1, .Codex, "GPT-6.1", 2, .Idle, "1d"),
+        thread("Import recipes from a photo", 2, .Pi, "Haiku 5.5", 0, .Working, "38s"),
+        thread("Scale ingredients for more people", 2, .Antigravity, "Gemini Neon", 2, .Idle, "Mon"),
+        thread("Read the smart meter every minute", 3, .Claude, "Opus 5.6", 1, .Idle, "Sun"),
+    ]
+    s.threads[0].ran = "2 min 14 s"
+    s.threads[7].ran = "38 s"
+    s.threads[0].branch = "last-ferry-double-bookings"
+    s.threads[0].items = [
+        .You { text: "Two people booked the last seat on the 18:40 ferry yesterday. Find out how, and make sure it can't happen again." },
+        .Steps { took: "24 s", open: false, steps: [
+            step_of(.Search, "seats_left"), step_of(.Read, "src/booking/reserve.ts"), step_of(.Read, "src/booking/seats.ts"),
+            step_of(.Read, "db/schema.sql"), step_of(.Run, "git log --oneline -12 -- src/booking"),
+        ] },
+        .Says { text: "Both people passed the seat check before either booking was saved. `reserve()` reads the number of seats left, then writes the booking in a separate step, so two requests that arrive together both see **1 seat left**.\n\nI'll fix it in two places:\n- Take the seat and save the booking in one transaction, with the sailing locked.\n- Add a rule in the database, so no other code can oversell a sailing either." },
+        .Steps { took: "1 min 9 s", open: true, steps: [
+            gush.core.Step { kind: .Edit, what: "src/booking/reserve.ts", added: 21, removed: 9 },
+            gush.core.Step { kind: .Edit, what: "db/migrations/0042_seat_limit.sql", added: 14 },
+            gush.core.Step { kind: .Edit, what: "test/booking/reserve.test.ts", added: 38, removed: 2 },
+            gush.core.Step { kind: .Run, what: "npm test -- booking", note: "41 passed" },
+        ] },
+        .Says { text: "The new test sends 50 bookings at once for one seat. Before the change 7 of them got through, now exactly 1 does. I'm running the full suite before I finish." },
+    ]
+    s.threads[0].changes = [
+        gush.core.FileChange { path: "src/booking/reserve.ts", added: 21, removed: 9, open: true, lines: [
+            line(.Same, 31, "export async function reserve(req: Request) {"),
+            line(.Removed, 32, "  const left = await seatsLeft(req.sailing);"),
+            line(.Removed, 33, "  if (left < req.seats) throw new SoldOut();"),
+            line(.Removed, 34, "  return bookings.insert(req);"),
+            line(.Added, 32, "  return db.transaction(async (tx) => {"),
+            line(.Added, 33, "    const sailing = await tx.lock(req.sailing);"),
+            line(.Added, 34, "    if (sailing.left < req.seats) {"),
+            line(.Added, 35, "      throw new SoldOut(sailing.left);"),
+            line(.Added, 36, "    }"),
+            line(.Added, 37, "    await tx.take(sailing, req.seats);"),
+            line(.Added, 38, "    return tx.bookings.insert(req);"),
+            line(.Added, 39, "  });"),
+            line(.Same, 40, "}"),
+        ] },
+        gush.core.FileChange { path: "db/migrations/0042_seat_limit.sql", added: 14, removed: 0, open: true, lines: [
+            line(.Added, 1, "alter table sailings"),
+            line(.Added, 2, "  add constraint seats_not_oversold"),
+            line(.Added, 3, "  check (seats_taken <= seats_total);"),
+        ] },
+        gush.core.FileChange { path: "test/booking/reserve.test.ts", added: 38, removed: 2 },
+    ]
+    s.threads[0].commits = [gush.core.Commit { says: "Count seats from bookings, not the cache", when: "1h", pushed: true }]
+    s.texts = [("src/booking/seats.ts", SEATS), ("db/schema.sql", SCHEMA)]
+    s.threads[1].branch = "refund-emails"
+    s.threads[1].items = [
+        .You { text: "Customers get the refund email twice. Please fix it." },
+        .Steps { took: "41 s", open: false, steps: [
+            step_of(.Search, "refund_email"), step_of(.Read, "jobs/refunds.py"), step_of(.Read, "jobs/queue.py"), step_of(.Run, "pytest jobs -q"),
+        ] },
+        .Says { text: "The refund job is tried again when the payment service is slow, and each try sends the email. I've changed it to send only once the refund is saved.\n\nThere are also 212 waiting jobs that would still send a second email. I'd like to clear those." },
+        .Ask {
+            title: "Run this on studio-server?", why: "Deletes 212 waiting email jobs. The refunds themselves aren't touched."
+            command: "python manage.py clear_jobs --queue refund-email --older-than 1h"
+        },
+    ]
+    s.threads[4].items = [
+        .You { text: "Notes I write without signal should sync by themselves later." },
+        .Steps { took: "2 min 3 s", open: false, steps: [step_of(.Read, "app/notes/save.kt"), step_of(.Read, "app/notes/send.kt"), gush.core.Step { kind: .Edit, what: "app/notes/save.kt", added: 34, removed: 12 }, gush.core.Step { kind: .Edit, what: "app/notes/send.kt", added: 51, removed: 8 }, step_of(.Run, "./gradlew test")] },
+        .Says { text: "Notes are now saved on the phone first and sent when there's a connection. If the same note was changed in two places, both versions are kept and you're asked which one to use." },
+    ]
+    talk(mut s, 2, "The timetable takes about 6 seconds to open on my phone.", "It loaded a full year of sailings at once. It now loads two weeks and gets the rest as you scroll. On a slow phone it opens in 0.9 seconds.")
+    talk(mut s, 3, "Prices are typed into the page. Move them somewhere the office can change them.", "Prices now live in `config/prices.json`, and the page reads them from there.")
+    talk(mut s, 5, "Uploading a photo over 10 MB fails.", "I found the limit in the web server settings, but I couldn't restart the server: the disk is full.")
+    talk(mut s, 6, "Show notes on a map.", "Notes with a place now show as pins. Tap one to open it.")
+    talk(mut s, 7, "Let me take a photo of a recipe and turn it into text.", "I'm trying it on your 12 sample photos first, to see which ones it gets wrong.")
+    talk(mut s, 8, "Let me change how many people a recipe is for.", "Amounts now follow the number of people. Eggs are rounded to whole ones.")
+    talk(mut s, 9, "Read the smart meter every minute.", "It reads once a minute and keeps a year of history.")
+    s.found = [("tide-table", "C:\\Sites\\tide-table"), ("market-stalls", "C:\\Sites\\market-stalls"), ("bike-hire", "C:\\projects\\bike-hire")]
+    s.panes = [0]
+    for i in 0..s.threads.len() { s.threads[i].number = i + 1 }
+    let some = [gush.core.Skill { name: k.0.clone(), about: k.1.clone(), put: "/${k.0}" } for k in [
+        ("code-review", "Looks through the current changes for mistakes"), ("compact", "Sums up the conversation to make room"), ("commit", "Writes a message and commits"),
+        ("context", "Shows how full the memory is"), ("timetable-check", "Looks for sailings that overlap, and for ones that leave before they arrive"),
+    ]]
+    for a in AGENTS { let key = s.past_key(0, 0); s.known_skills.push(KnownSkills { key, agent: a, asked_ms: 0, all: some.clone() }) }
+    s.sample_accounts()
+    s
+}
+
+priv fn thread(title: str, project: u64, agent: gush.core.Agent, model: str, computer: u64, status: gush.core.Status, when: str) -> gush.core.Thread {
+    gush.core.Thread {
+        title: title.clone(), project, agent, model: model.clone(), effort: "High", permission: "Ask first"
+        computer, status, when: when.clone(), branch: "main"
+    }
+}
+
+priv fn step_of(kind: gush.core.StepKind, what: str) -> gush.core.Step { gush.core.Step { kind, what: what.clone() } }
+
+priv fn line(kind: gush.core.LineKind, at: u64, text: str) -> gush.core.DiffLine { gush.core.DiffLine { kind, at, text: text.clone() } }
+
+priv fn talk(mut s: State, at: u64, asked: str, answered: str) {
+    s.threads[at].items = [.You { text: asked.clone() }, .Says { text: answered.clone() }]
+}
+
+priv fn sample_site() -> gush.core.Site {
+    gush.core.Site {
+        local: "harbour-booking.test", local_up: true
+        environments: [
+            gush.core.Environment { name: "staging", host: "staging.harbour.example", user: "deploy", url: "staging.harbour.example", live: false, branch: "last-ferry-double-bookings", imported: "2 days ago", deployed: "3 hours ago" }
+            gush.core.Environment { name: "production", host: "web1.harbour.example", user: "deploy", url: "harbour.example", imported: "last week", deployed: "yesterday" }
+        ]
+        own_steps: [
+            gush.core.OwnStep { name: "Restart the booking queue", way: .Deploy, side: .Server, command: "wp queue restart --quiet" }
+            gush.core.OwnStep { name: "Make a test customer", way: .Import, side: .Here, command: "wp user create test test@harbour.example" }
+        ]
+        past: [
+            past_run(.Deploy, "staging", .Finished, "48 s", "3h"), past_run(.Deploy, "production", .Finished, "52 s", "1d")
+            past_run(.Deploy, "production", .Failed, "9 s", "1d"), past_run(.Import, "staging", .Finished, "2 min", "2d")
+        ]
+        copies: [
+            gush.core.SavedCopy { when: "2 days ago", size: "84 MB", why: "Before importing from staging" }
+            gush.core.SavedCopy { when: "last week", size: "81 MB", why: "Before importing from production" }
+        ]
+    }
+}
+
+/// A deploy part way through, or stopped, for pictures.
+pub fn State.sample_run(mut s: State, failed: bool) {
+    let steps = s.projects[0].site.steps(s.projects[0].site.environments[1], .Deploy)
+    steps[0].status = .Finished
+    steps[0].took = "1 s"
+    steps[1].status = if failed { .Failed } else { .Finished }
+    steps[1].took = "3 s"
+    if failed {
+        steps[1].note = "Someone changed 2 files on the server. The site is as it was."
+    } else {
+        steps[2].status = .Working
+        steps[2].took = "14 s"
+    }
+    s.projects[0].site.run = .Some(gush.core.Run {
+        way: .Deploy, environment: "production", steps: move steps
+        status: if failed { .Failed } else { .Working }, took: if failed { "4 s" } else { "18 s" }
+    })
+}
+
+priv fn past_run(way: gush.core.Way, place: str, status: gush.core.Status, took: str, when: str) -> gush.core.Run {
+    gush.core.Run { way, environment: place.clone(), status, took: took.clone(), when: when.clone() }
+}
+
+priv fn sample_files() -> Vec<str> {
+    [
+        "package.json", "readme.md", "config/prices.json", "config/sailings.json", "db/schema.sql", "db/migrations/0041_refunds.sql",
+        "db/migrations/0042_seat_limit.sql", "jobs/queue.py", "jobs/refunds.py", "src/booking/reserve.ts", "src/booking/seats.ts",
+        "src/booking/refund.ts", "src/timetable/load.ts", "src/timetable/page.ts", "src/app.ts", "test/booking/reserve.test.ts",
+    ]
+}
+
+priv const SEATS: str = "import { db } from \"../db\";\n\n// Seats left on one sailing, counted from the bookings themselves.\nexport async function seatsLeft(sailing: string) {\n  const { total } = await db.sailings.get(sailing);\n  const taken = await db.bookings.count({ sailing });\n  return total - taken;\n}\n\n// Wheelchair spaces are counted apart from the other seats.\nexport async function spacesLeft(sailing: string) {\n  const { spaces } = await db.sailings.get(sailing);\n  return spaces - (await db.bookings.count({ sailing, space: true }));\n}"
+
+priv const SCHEMA: str = "create table sailings (\n  id text primary key,\n  leaves_at timestamptz not null,\n  seats_total integer not null,\n  seats_taken integer not null default 0\n);\n\n-- One row for each seat someone paid for.\ncreate table bookings (\n  id text primary key,\n  sailing text not null references sailings,\n  email text not null\n);"
+
+/// Made-up project folders, for the settings page.
+pub fn State.sample_sources(mut s: State) {
+    s.settings.sources = [gush.core.Source { folder: "C:\\Sites", on: ["old-posters"], off: ["test-page"] }, gush.core.Source { folder: "E:\\Archive" }]
+    let sites: Vec<Inside> = [Inside { name: n.0.clone(), path: "C:\\Sites\\${n.0}", git: n.1 } for n in [("harbour-booking", true), ("field-notes", true), ("market-stalls", true), ("old-posters", false), ("photos", false), ("test-page", true), ("tide-table", true)]]
+    let work: Vec<Inside> = [Inside { name: n.clone(), path: "C:\\projects\\$n", git: true } for n in ["bike-hire", "bus-times", "seed-swap"]]
+    s.looks = [Looked { folder: "C:\\Sites", read: true, inside: sites }, Looked { folder: "E:\\Archive", read: false }, Looked { folder: "C:\\projects", read: true, inside: work }]
+}
+
+/// A long list, most of it asleep.
+pub fn State.many_projects(mut s: State) {
+    for n in ["bike-hire", "bus-times", "choir-rota", "garden-planner", "lost-and-found", "market-stalls", "museum-guide", "old-posters", "seed-swap", "ski-lessons", "tide-table", "tool-library", "village-news"] {
+        s.projects.push(gush.core.Project { name: n.clone(), folder: "C:\\Sites\\$n" })
+    }
+}
+
+priv fn sample_model(name: str, efforts: str, maker: str) -> gush.core.Model {
+    gush.core.Model { id: name.clone(), name: name.clone(), maker: maker.clone(), efforts: [e.clone() for e in efforts.split(" ") if !e.is_empty()] }
+}
+
+priv fn sample_lists() -> Vec<gush.core.ModelList> {
+    let all = "low medium high xhigh max"
+    let claude: Vec<gush.core.Model> = [sample_model("Opus 5.6", all, ""), sample_model("Sonnet 5.6", all, ""), sample_model("Haiku 5.5", all, ""), gush.core.Model { older: true, ..sample_model("Opus 5.5", all, "") }]
+    let mixed: Vec<gush.core.Model> = [sample_model("Opus 5.6", all, "Anthropic"), sample_model("Sonnet 5.6", all, "Anthropic"), sample_model("Haiku 5.5", "", "Anthropic"), sample_model("GPT-6.1", "low medium high xhigh", "OpenAI"), sample_model("Gemini Neon", "low high", "Google")]
+    [
+        gush.core.ModelList { agent: .Claude, models: claude, usual: "Opus 5.6" },
+        gush.core.ModelList { agent: .Codex, models: [sample_model("GPT-6.1", "low medium high xhigh", ""), sample_model("GPT-6.1 mini", "low medium high", "")], usual: "GPT-6.1" },
+        gush.core.ModelList { agent: .OpenCode, models: mixed.clone(), usual: "Sonnet 5.6" }, gush.core.ModelList { agent: .OhMyPi, models: mixed.clone(), usual: "Opus 5.6" },
+        gush.core.ModelList { agent: .Pi, models: mixed, usual: "Haiku 5.5" }, gush.core.ModelList { agent: .Antigravity, models: [sample_model("Gemini Neon", "low high", ""), sample_model("Gemini Helium", "", "")], usual: "Gemini Neon" },
+    ]
+}
+
+/// Only the first `n` agents are on this computer.
+pub fn State.with_agents(mut s: State, n: u64) {
+    for i in n..AGENTS.len {
+        s.lists = [l.clone() for l in s.lists if l.agent != AGENTS[i]]
+        s.lists.push(gush.core.ModelList { agent: AGENTS[i], problem: "It isn't installed, or Gush can't find it." })
+    }
+}
+
+/// An agent with hundreds of models from many places.
+pub fn State.many_models(mut s: State) {
+    let models: Vec<gush.core.Model> = [sample_model("Opus 5.6", "low medium high xhigh max", "Anthropic"), sample_model("Sonnet 5.6", "low medium high xhigh max", "Anthropic"), sample_model("Local coder 12B", "", "LM Studio")]
+    for i in 0..110 {
+        for (name, efforts) in [("Gemma 4", "low medium high"), ("GLM 5", "none minimal low medium high xhigh max"), ("Nemotron 3", ""), ("Qwen 4", "none high")] {
+            models.push(gush.core.Model { free: i % 9 == 0, ..sample_model("$name ${i + 1}B", efforts, "OpenRouter") })
+        }
+    }
+    s.lists = [l.clone() for l in s.lists if l.agent != .OpenCode]
+    s.lists.push(gush.core.ModelList { agent: .OpenCode, models, usual: "GLM 5 3B" })
+    let c = s.settings.choice(.OpenCode)
+    c.recent = ["GLM 5 3B", "Opus 5.6"]
+    s.settings.set_choice(move c, AGENTS)
+    s.fresh.agent = .OpenCode
+    s.fresh.model = "GLM 5 3B"
+}
+
+priv fn bit(at: u64, text: str, ink: u32, look: u32) -> gush.core.TermRun { gush.core.TermRun { at, to: at + text.str_width(), text: text.clone(), ink, look } }
+
+priv const RED: u32 = 16777217
+priv const GREEN: u32 = 16777218
+priv const YELLOW: u32 = 16777219
+priv const BLUE: u32 = 16777220
+priv const GREY: u32 = 16777224
+
+/// A made-up terminal, with colours, a selection and the cursor.
+const HOUR_MS: u64 = 3_600_000
+
+priv fn sample_account(agent: gush.core.Agent, account: str, who: str, plan: str, now: u64, hours: (f64, u64), week: (f64, u64)) -> gush.core.AccountLook {
+    gush.core.AccountLook { agent, account: account.clone(), signed_in: true, who: who.clone(), plan: plan.clone(), at_ms: now, limits: [gush.core.Limit { span: .Hours, used: hours.0, resets_ms: now + hours.1 }, gush.core.Limit { span: .Week, used: week.0, resets_ms: now + week.1 }] }
+}
+
+/// Three accounts of Claude Code and one of Codex.
+pub fn State.sample_accounts(mut s: State) {
+    if s.now_ms == 0 { s.now_ms = 1_798_500_000_000 }
+    let now = s.now_ms
+    s.settings.accounts = []
+    for id in ["work", "old"] { s.settings.add_account(.Claude, id) }
+    s.settings.name_account(.Claude, "old", "Side projects")
+    s.accounts = [
+        sample_account(.Claude, "", "sam@example.com", "Max", now, (15.0, 5 * 60_000), (86.0, 32 * HOUR_MS))
+        sample_account(.Claude, "work", "sam.taylor@harbour.example", "Team", now, (2.0, 4 * HOUR_MS), (40.0, 70 * HOUR_MS))
+        sample_account(.Claude, "old", "sam.t@example.com", "Pro", now, (93.0, 2 * HOUR_MS + 600_000), (61.0, 120 * HOUR_MS))
+        sample_account(.Codex, "", "sam@example.com", "Plus", now, (8.0, 3 * HOUR_MS), (31.0, 90 * HOUR_MS))
+    ]
+}
+
+fn sample_shell(thread: u64) -> OpenTerm {
+    let lines: Vec<gush.core.TermRow> = [
+        gush.core.TermRow { at: 0, runs: [bit(0, "ferry", BLUE, gush.core.TERM_BOLD), bit(6, "main", GREEN, 0), bit(11, "> npm test", 0, 0)] },
+        gush.core.TermRow { at: 2, runs: [bit(1, "✓", GREEN, 0), bit(3, "books a seat", 0, 0), bit(17, "12 ms", GREY, 0)] },
+        gush.core.TermRow { at: 3, runs: [bit(1, "✓", GREEN, 0), bit(3, "lets a seat go again", 0, 0), bit(25, "4 ms", GREY, 0)] },
+        gush.core.TermRow { at: 4, runs: [bit(1, "✗", RED, 0), bit(3, "waits for the tide", 0, 0), bit(23, "1.2 s", YELLOW, 0)] },
+        gush.core.TermRow { at: 6, runs: [bit(1, "Tests", 0, gush.core.TERM_BOLD), bit(8, "1 failed", RED, 0), bit(18, "2 passed", GREEN, 0)] },
+        gush.core.TermRow { at: 7, runs: [bit(1, "Read more: ", GREY, 0), bit(12, "docs/tests.md", BLUE, gush.core.TERM_UNDER)] },
+        gush.core.TermRow { at: 9, runs: [bit(0, "ferry", BLUE, gush.core.TERM_BOLD), bit(6, "main", GREEN, 0), bit(11, ">", 0, 0)] },
+    ]
+    OpenTerm { thread, kind: .Shell, rows: 40, cols: 60, from: .Some(Cell { row: 4, col: 3 }), upto: Cell { row: 4, col: 20 }
+        view: gush.core.TermView { rows: 40, cols: 60, lines, cursor: .Block { row: 9, col: 13 } } }
+}
+
+/// The agent's own screen, with the boxes such programs draw.
+fn sample_screen(thread: u64) -> OpenTerm {
+    let side = 16777224u32
+    let lines: Vec<gush.core.TermRow> = [
+        gush.core.TermRow { at: 0, runs: [bit(0, "╭─────────────────────────────────────────────╮", side, 0)] },
+        gush.core.TermRow { at: 1, runs: [bit(0, "│", side, 0), bit(2, "Welcome back", 0, gush.core.TERM_BOLD), bit(46, "│", side, 0)] },
+        gush.core.TermRow { at: 2, runs: [bit(0, "│", side, 0), bit(2, "Opus 5.6 in ~/projects/ferry", GREY, 0), bit(46, "│", side, 0)] },
+        gush.core.TermRow { at: 3, runs: [bit(0, "╰─────────────────────────────────────────────╯", side, 0)] },
+        gush.core.TermRow { at: 5, runs: [bit(0, ">", GREY, 0), bit(2, "Which tests are slow?", 0, 0)] },
+        gush.core.TermRow { at: 7, runs: [bit(0, "●", GREEN, 0), bit(2, "Only one: \"waits for the tide\" takes 1.2 s, because it really waits.", 0, 0)] },
+        gush.core.TermRow { at: 9, runs: [bit(0, "────────────────────────────────────────────────────────────────────────", side, 0)] },
+        gush.core.TermRow { at: 10, runs: [bit(0, ">", 0, 0), gush.core.TermRun { at: 2, to: 3, text: " ", paper: gush.core.TERM_AS_INK }] },
+        gush.core.TermRow { at: 11, runs: [bit(0, "────────────────────────────────────────────────────────────────────────", side, 0)] },
+        gush.core.TermRow { at: 12, runs: [bit(2, "? for shortcuts", GREY, gush.core.TERM_DIM)] },
+    ]
+    OpenTerm { thread, kind: .Agent, shown: true, rows: 45, cols: 110, view: gush.core.TermView { rows: 45, cols: 110, lines } }
+}
+
+/// Made-up logos, drawn by hand: a wave, a leaf and a sun.
+priv const WAVE: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'><rect width='30' height='30' fill='#1d5fd1'/><path d='M4 13c4-5 7-5 11 0s7 5 11 0M4 20c4-5 7-5 11 0s7 5 11 0' fill='none' stroke='#fff' stroke-width='3' stroke-linecap='round'/></svg>"
+priv const LEAF: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'><path d='M25 4C10 4 5 11 5 18c0 2 .5 4 1.500 5.500L4 27l2 1 2.500-3.300C16 27 26 22 25 4z' fill='#111'/></svg>"
+priv const SUN: str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 30'><rect width='30' height='30' fill='#f2b632'/><circle cx='15' cy='15' r='7' fill='#7a3b06'/></svg>"
+
+priv fn State.sample_looks(mut s: State) {
+    for i in 0..s.projects.len() { s.projects[i].folder = "C:\\Sites\\${s.projects[i].name}"; s.projects[i].look = gush.core.ProjectLook { folder: "", git: true, branch: "main" } }
+    s.projects[0].look.branch = "last-ferry-double-bookings"
+    let pull = gush.core.Pull { number: 128, title: "Stop double bookings on the last ferry", branch: "last-ferry-double-bookings", url: "https://example.com/128", checks: .Passed }
+    s.projects[0].look.pulls = [pull, gush.core.Pull { number: 126, title: "Refund emails go out twice", branch: "refund-emails", url: "https://example.com/126", checks: .Running }, gush.core.Pull { number: 119, title: "Show tide times on every sailing", branch: "tide-times", url: "https://example.com/119", draft: true }]
+    s.projects[0].look.counted = true
+    s.projects[0].look.changed = 3
+    s.projects[0].look.unpushed = 1
+    s.projects[2].look.branch = "photo-import"
+    s.projects[2].look.pulls = [gush.core.Pull { number: 41, title: "Import recipes from a photo", branch: "photo-import", url: "https://example.com/41", checks: .Failed }]
+    for (i, text) in [(0u64, WAVE), (1u64, LEAF), (3u64, SUN)] { s.new_logos.push(gush.core.Logo { folder: s.projects[i].folder.clone(), data: std.enc.base64_str(std.bytes.of_str(text), .Standard) }) }
+}
+
+/// Earlier chats of the first project: some closed in Gush, some from elsewhere.
+pub fn State.sample_past(mut s: State) {
+    s.now_ms = 1_798_600_000_000
+    let hour: u64 = 3_600_000
+    let closed = [("Fix the timetable page", gush.core.Agent.Claude, "Opus 5.6", 2 * hour), ("Rename the settings", .Pi, "Haiku 5.5", 420 * hour)]
+    for c in closed {
+        let t = thread(c.0, 0, c.1, c.2, 0, .Idle, "")
+        t.closed = true
+        t.at_ms = s.now_ms - c.3
+        s.threads.push(move t)
+    }
+    let outside = [
+        ("Check the refund emails", gush.core.Agent.Codex, "GPT-6.1", 30 * hour), ("Why does the ticket printer stop after the first page when two people print at once?", .Claude, "Sonnet 5.6", 52 * hour),
+        ("Paint the seat map in the ferry's own colours", .OpenCode, "", 200 * hour), ("Timetable for the winter season", .Claude, "Opus 5.6", 700 * hour), ("Try a different queue", .Codex, "GPT-6.1", 9000 * hour),
+    ]
+    for i in 0..outside.len {
+        let o = outside[i]
+        if !s.pasts.any({ l => l.agent == o.1 }) { s.pasts.push(gush.core.PastList { folder: s.projects[0].folder.clone(), agent: o.1 }) }
+        for l in mut s.pasts { if l.agent == o.1 { l.chats.push(gush.core.PastChat { agent: o.1, session: "s$i", title: o.0.clone(), model: o.2.clone(), at_ms: s.now_ms - o.3 }) } }
+    }
+}
+
+fn picture_step(path: str, name: str, w: u64, h: u64) -> gush.core.Step { gush.core.Step { kind: .Read, what: path.clone(), picture: gush.core.picture_name(name.len(), w, h) } }
+
+/// Draws the sample's pictures at once: theme scenes for what the agent looked at, and files as they are.
+fn State.sample_shots(mut s: State, host: u64, folder: str) needs { ui.WindowHost, std.sys.Fs } {
+    let wanted = s.wanted_shots()
+    let scenes = [e.name.clone() for e in std.sys.Fs.list("$folder/scenes") ?? [] if e.name.ends_with("dark.jpg")]
+    for i in 0..wanted.len() {
+        let x = wanted[i].clone()
+        let path = match x.from { .File(p) => p.clone(), .Kept { .. } => if scenes.is_empty() { "" } else { "$folder/scenes/${scenes[i % scenes.len()]}" } }
+        s.drawn_shots.push(draw_shot(ShotAsk { key: x.key.clone(), path: path.clone(), most: SMALL_SIDE }))
+        if s.over == .Picture { s.drawn_shots.push(draw_shot(ShotAsk { key: "$LARGE${x.key}", path, most: LARGE_SIDE })) }
+    }
+    s.keep_shots(host, wanted)
+}
+
+/// A prompt of coloured pieces, the way Starship draws one: dark letters, and icons from fonts for terminals.
+priv fn prompt_row() -> gush.core.TermRow {
+    let runs: Vec<gush.core.TermRun> = []
+    let at: u64 = 0
+    let last: u32 = 0
+    for (text, paper) in [("\u{f07b} harbour ", 0x02fab387u32), ("\u{e0a0} main ", 0x02f9e2afu32), ("\u{e718} v24.22.2 ", 0x02a6e3a1u32)] {
+        if last != 0 { runs.push(gush.core.TermRun { at, to: at + 1, text: "\u{e0b0}", ink: last, paper }); at += 1 }
+        let n = text.str_width()
+        runs.push(gush.core.TermRun { at, to: at + n + 1, text: " $text", ink: 0x0211111bu32, paper })
+        at += n + 1
+        last = paper
+    }
+    runs.push(gush.core.TermRun { at, to: at + 1, text: "\u{e0b0}", ink: last })
+    gush.core.TermRow { at: 0, runs }
+}

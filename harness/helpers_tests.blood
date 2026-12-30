@@ -1,0 +1,135 @@
+/// Helpers that agents start by themselves, and Gush's own tools for each agent. The lines are what the real agents sent,
+/// cut down to what matters.
+namespace gush.harness
+
+priv fn updated(update: str) -> str { "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$update}}" }
+
+priv const OUR: Tools = Tools { program: "C:\\Gush\\gush.exe", data: "C:\\data", key: "t1.abc" }
+
+test "Claude Code: a helper in the background, which ends after the turn" {
+    let t = ready(.Claude)
+    let _ = t.say("m1", "go")
+    std.test.assert_eq("begins", hear(mut t, [
+        "{\"type\":\"assistant\",\"message\":{\"id\":\"a\",\"content\":[{\"type\":\"tool_use\",\"id\":\"u1\",\"name\":\"Agent\",\"input\":{\"description\":\"Read the times\",\"prompt\":\"Read times.txt\",\"subagent_type\":\"general-purpose\"}}]}}",
+        "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"k\",\"tool_use_id\":\"u1\",\"description\":\"Read the times\"}",
+        "{\"type\":\"user\",\"message\":{\"content\":[{\"tool_use_id\":\"u1\",\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"Async agent launched successfully.\"}]}]},\"tool_use_result\":{\"isAsync\":true,\"status\":\"async_launched\",\"resolvedModel\":\"claude-haiku-5-5\"}}",
+        "{\"type\":\"assistant\",\"parent_tool_use_id\":\"u1\",\"message\":{\"id\":\"b\",\"content\":[{\"type\":\"tool_use\",\"id\":\"u2\",\"name\":\"Read\",\"input\":{\"file_path\":\"C:\\\\work\\\\times.txt\"}}]}}",
+        "{\"type\":\"user\",\"parent_tool_use_id\":\"u1\",\"message\":{\"content\":[{\"tool_use_id\":\"u2\",\"type\":\"tool_result\",\"content\":\"8\"}]}}",
+    ]), "helper Claude Code [Read the times] on [ ] asked [Read times.txt]\nhelper Claude Code [Read the times] on [claude-haiku-5-5 ] asked [Read times.txt]\nhelper is Reading times.txt")
+    assert hear(mut t, ["{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"]) == "done"
+    std.test.assert_eq("ends", hear(mut t, [
+        "{\"type\":\"system\",\"subtype\":\"task_progress\",\"tool_use_id\":\"u1\",\"description\":\"Reading times.txt\"}",
+        "{\"type\":\"system\",\"subtype\":\"task_notification\",\"tool_use_id\":\"u1\",\"status\":\"completed\",\"summary\":\"The first boat leaves at 8.\"}",
+    ]), "helper says [The first boat leaves at 8.]")
+}
+
+test "Claude Code: a helper that's waited for, one that's refused, and one that's cut short" {
+    let t = ready(.Claude)
+    let _ = t.say("m1", "go")
+    let start = "{\"type\":\"assistant\",\"message\":{\"id\":\"a\",\"content\":[{\"type\":\"tool_use\",\"id\":\"ID\",\"name\":\"Task\",\"input\":{\"description\":\"Look\",\"prompt\":\"p\"}}]}}"
+    assert hear(mut t, [start.replace("ID", "u1"), "{\"type\":\"user\",\"message\":{\"content\":[{\"tool_use_id\":\"u1\",\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"All good.\"}]}]},\"tool_use_result\":{\"status\":\"completed\"}}"]).ends_with("helper says [All good.]")
+    assert hear(mut t, [start.replace("ID", "u2"), "{\"type\":\"user\",\"message\":{\"content\":[{\"tool_use_id\":\"u2\",\"type\":\"tool_result\",\"is_error\":true,\"content\":\"no\"}]},\"tool_result_meta\":[{\"id\":\"u2\",\"permission_decision\":{\"decision\":\"reject\"}}]}"]).ends_with("helper failed: Refused")
+    let _ = hear(mut t, [start.replace("ID", "u3")])
+    let last: Vec<gush.core.Happening> = t.gone("Claude Code stopped by itself.")
+    assert told(last).contains("helper stopped")
+}
+
+test "Codex: a helper with a conversation of its own" {
+    let t = ready(.Codex)
+    let _ = t.say("m1", "go")
+    let own = "\"threadId\":\"h1\",\"turnId\":\"x\""
+    std.test.assert_eq("all of it", hear(mut t, [
+        "{\"method\":\"item/started\",\"params\":{\"threadId\":\"s1\",\"item\":{\"type\":\"subAgentActivity\",\"model\":\"gpt\",\"reasoningEffort\":\"high\",\"id\":\"c\",\"kind\":\"started\",\"agentThreadId\":\"h1\",\"agentPath\":\"/root/read_times\"}}}",
+        "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"s1\",\"item\":{\"type\":\"subAgentActivity\",\"model\":\"gpt\",\"reasoningEffort\":\"high\",\"id\":\"c\",\"kind\":\"started\",\"agentThreadId\":\"h1\",\"agentPath\":\"/root/read_times\"}}}",
+        "{\"method\":\"item/started\",\"params\":{\"threadId\":\"s1\",\"item\":{\"type\":\"collabAgentToolCall\",\"id\":\"w\",\"tool\":\"wait\",\"receiverThreadIds\":[],\"agentsStates\":{}}}}",
+        "{\"method\":\"item/started\",\"params\":{$own,\"item\":{\"type\":\"commandExecution\",\"id\":\"r\",\"command\":\"cat times.txt\",\"commandActions\":[]}}}",
+        "{\"method\":\"item/completed\",\"params\":{$own,\"item\":{\"type\":\"agentMessage\",\"id\":\"q\",\"text\":\"It leaves at 8.\"}}}",
+        "{\"method\":\"item/started\",\"params\":{\"threadId\":\"s1\",\"item\":{\"type\":\"subAgentActivity\",\"id\":\"d\",\"kind\":\"completed\",\"agentThreadId\":\"h1\",\"agentPath\":\"/root/read_times\"}}}",
+        "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"h1\",\"turn\":{\"id\":\"x\",\"status\":\"completed\"}}}",
+    ]), "helper Codex [Read times] on [gpt high] asked []\nhelper is Running cat times.txt\nhelper says [It leaves at 8.]")
+    // Asked something more, it's at work again.
+    assert hear(mut t, ["{\"method\":\"item/started\",\"params\":{\"threadId\":\"s1\",\"item\":{\"type\":\"subAgentActivity\",\"id\":\"e\",\"kind\":\"interacted\",\"agentThreadId\":\"h1\"}}}"]).starts_with("helper Codex")
+}
+
+test "OpenCode: a helper is one call that says it all" {
+    let t = ready(.OpenCode)
+    let _ = t.say("m1", "go")
+    std.test.assert_eq("all of it", hear(mut t, [
+        updated("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c\",\"title\":\"task\",\"kind\":\"think\",\"status\":\"pending\",\"rawInput\":{}}"),
+        updated("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c\",\"status\":\"in_progress\",\"kind\":\"think\",\"title\":\"Read boat times\",\"rawInput\":{\"description\":\"Read boat times\",\"prompt\":\"Read times.txt\",\"subagent_type\":\"general\"}}"),
+        updated("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c\",\"status\":\"completed\",\"rawOutput\":{\"output\":\"<task id=\\\"x\\\">\\n<task_result>\\nAt 8.\\n</task_result>\\n</task>\",\"metadata\":{\"model\":{\"modelID\":\"m\",\"providerID\":\"p\"}}}}"),
+    ]), "helper OpenCode [Read boat times] on [ ] asked [Read times.txt]\nhelper OpenCode [Read boat times] on [p/m ] asked [Read times.txt]\nhelper says [At 8.]")
+}
+
+test "Oh My Pi: several helpers from one call, which go on after it" {
+    let t = ready(.OhMyPi)
+    let _ = t.say("m1", "go")
+    let row = "\"assignment\":\"Read times.txt\",\"recentOutput\":[]"
+    std.test.assert_eq("begins", hear(mut t, [
+        updated("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"c\",\"name\":\"task\",\"title\":\"task\",\"kind\":\"other\",\"status\":\"pending\",\"rawInput\":{\"tasks\":[{\"agent\":\"task\",\"task\":\"Read times.txt\"}]}}"),
+        updated("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c\",\"status\":\"completed\",\"rawOutput\":{\"details\":{\"progress\":[{\"id\":\"CleverSturgeon\",\"status\":\"pending\",$row},{\"id\":\"FileExtCount\",\"status\":\"pending\",$row}]}}}"),
+    ]), "helper Oh My Pi [Clever sturgeon] on [ ] asked [Read times.txt]\nhelper Oh My Pi [File ext count] on [ ] asked [Read times.txt]")
+    std.test.assert_eq("goes on", hear(mut t, [
+        updated("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"w\",\"name\":\"wait\",\"title\":\"wait\",\"kind\":\"other\",\"status\":\"pending\",\"rawInput\":{}}"),
+        updated("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c\",\"status\":\"completed\",\"rawOutput\":{\"details\":{\"progress\":[{\"id\":\"CleverSturgeon\",\"status\":\"completed\",\"assignment\":\"Read times.txt\",\"resolvedModel\":\"openrouter/meta/m:low\",\"resolvedThinkingLevel\":\"low\",\"recentTools\":[{\"tool\":\"read\",\"args\":\"times.txt\"}],\"recentOutput\":[\"two\",\"one\"]}]}}}"),
+        updated("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"w\",\"status\":\"completed\",\"rawOutput\":{\"details\":{\"op\":\"wait\",\"jobs\":[{\"id\":\"CleverSturgeon\",\"status\":\"completed\",\"resultText\":\"<task-result>\\n<output>\\none\\ntwo\\nthree\\n</output>\\n</task-result>\"}]}}}"),
+    ]), "helper Oh My Pi [Clever sturgeon] on [openrouter/meta/m low] asked [Read times.txt]\nhelper is Reading times.txt\nhelper says [one\ntwo]\nhelper says [one\ntwo\nthree]")
+    // The other one goes with the program.
+    assert told(t.gone("x")).contains("helper stopped")
+}
+
+test "Antigravity: a helper's card closes with the turn" {
+    let t = ready(.Antigravity)
+    let _ = t.say("m1", "go")
+    let call = "\"toolCallId\":\"c\",\"name\":\"invoke_subagent\",\"kind\":\"other\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Read times.txt\",\"Role\":\"Ferry Schedule Reader\"}"
+    assert hear(mut t, [updated("{\"sessionUpdate\":\"tool_call\",$call,\"status\":\"in_progress\"}"), updated("{\"sessionUpdate\":\"tool_call_update\",$call,\"status\":\"completed\"}")]) == "helper Antigravity [Ferry Schedule Reader] on [ ] asked [Read times.txt]"
+    assert hear(mut t, ["{\"id\":${t.next - 1},\"result\":{\"stopReason\":\"end_turn\"}}"]) == "helper says []\ndone"
+}
+
+test "every agent gets Gush's tools and hears where it is" {
+    for a in TALKERS {
+        let s = a_setup(a)
+        let launch = command_with(s, OUR)
+        let t = Talk.with(s, OUR)
+        let sent = "${launch.args} ${launch.env} ${launch.helper_text} ${t.hello()}"
+        for line in match a { .Codex => ["{\"id\":1,\"result\":{}}"], .OpenCode | .OhMyPi | .Antigravity => ["{\"id\":1,\"result\":{}}"], _ => [""] } { sent.push("${t.take(line).replies}") }
+        assert launch.env.any({ v => v.name == "GUSH_THREAD" && v.value == "t1.abc" })
+        assert sent.contains("You are running inside Gush")
+        assert sent.contains("gush.exe") && sent.contains("tools")
+        // The key is never on a command line, where any program can read it.
+        for arg in launch.args { assert !arg.contains("t1.abc") && !arg.contains("\n") }
+        assert !launch.helper_text.contains("t1.abc")
+        // Without them, nothing of the sort.
+        let plain = command_for(s)
+        assert !"${plain.args} ${plain.env} ${plain.helper_text}".contains("GUSH_THREAD\"") && !"${plain.args}".contains("inside Gush")
+    }
+}
+
+test "Claude Code's file only says where to find the key" {
+    let l = command_with(a_setup(.Claude), OUR)
+    assert l.helper_text == r#"{"mcpServers":{"gush":{"command":"C:\\Gush\\gush.exe","args":["tools"],"env":{"GUSH_THREAD":"${GUSH_THREAD}","GUSH_DATA":"${GUSH_DATA}"}}}}"#
+}
+
+test "a question about Gush's own tools is answered at once, and only that" {
+    let options = "\"options\":[{\"optionId\":\"y\",\"kind\":\"allow_once\"},{\"optionId\":\"n\",\"kind\":\"reject_once\"}]"
+    let ask = "{\"method\":\"session/request_permission\",\"id\":7,\"params\":{\"sessionId\":\"s1\",\"toolCall\":CALL,$options}}"
+    let omp = "{\"toolCallId\":\"omp-side:1\",\"title\":\"gush/start_thread\",\"kind\":\"other\"}"
+    let agy = "{\"toolCallId\":\"c\",\"name\":\"call_mcp_tool\",\"title\":\"MCP Tool start_thread\",\"rawInput\":{\"ServerName\":\"gush\",\"ToolName\":\"start_thread\"}}"
+    for (a, call) in [(gush.core.Agent.OhMyPi, omp), (gush.core.Agent.Antigravity, agy)] {
+        let t = Talk.with(a_setup(a), OUR)
+        let _ = t.hello()
+        let _ = hear(mut t, ["{\"id\":1,\"result\":{}}", ACP_READY.replace("build", "default")])
+        let _ = t.say("m1", "go")
+        let h = t.take(ask.replace("CALL", call))
+        assert h.happenings.is_empty() && h.replies.len() == 1 && h.replies[0].contains("\"optionId\":\"y\"")
+        for other in [call.replace("start_thread", "delete_all"), call.replace("gush", "gusher")] { assert t.take(ask.replace("CALL", other)).happenings.any({ x => x is .Asked { .. } }) }
+        // An agent that was given none has no reason to ask.
+        let without = ready(a)
+        let _ = without.say("m1", "go")
+        assert without.take(ask.replace("CALL", call)).happenings.any({ x => x is .Asked { .. } })
+    }
+}
+
+test "names read like names" {
+    assert plain_name("CleverSturgeon") == "Clever sturgeon" && plain_name("read_times") == "Read times" && plain_name("") == "Helper" && plain_name("Ferry Schedule Reader") == "Ferry Schedule Reader"
+}

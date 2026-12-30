@@ -1,0 +1,176 @@
+/// What a thread changed, file by file.
+namespace gush
+
+pub fn changes(s: State, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let id = s.shown()
+    let t = s.threads[id]
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    let branch = v.style(ink(13.0, TEXT_MEDIUM, l.quiet))
+    let count = gush.core.counted(t.changes.len() + t.repo.more, "file")
+    if s.live && !t.repo.known {
+        if s.old_on(s.now_on()) {
+            v.col("old", ui.Box { style: v.style(arrives(ui.Style {})), pad: ui.Insets { left: 18.0, top: 10.0, right: 18.0, bottom: 4.0 } }) { mut v =>
+                nothing_here(l, mut v, "Waiting for your agents to finish", "Gush was updated. Its new engine starts once no agent is working, and then the changes show up here.", width - 57.0)
+            }
+        }
+        return
+    }
+    if !t.repo.git {
+        v.col("no-git", ui.Box { style: v.style(arrives(ui.Style {})), pad: ui.Insets { left: 18.0, top: 10.0, right: 18.0, bottom: 4.0 } }) { mut v =>
+            nothing_here(l, mut v, if t.repo.why.is_empty() { "This folder doesn't use git" } else { "Git can't read this folder" }, if t.repo.why.is_empty() { "Changes show up here once it does." } else { t.repo.why }, width - 57.0)
+        }
+        return
+    }
+    v.row("branch", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        icon(s, mut v, "b", "git-branch", .Faint)
+        v.text_box("bt", fit(mut v, t.branch, ui.Font.sized(13.0, TEXT_MEDIUM), width - 160.0), .Hug, .Hug, branch)
+        if !t.changes.is_empty() {
+            v.text_box("n", count, .Hug, .Hug, small)
+            v.space()
+            if !s.live { tool(s, mut v, "undo", "undo-2", "Undo these changes", false, l.sheet, .Nothing) }
+        }
+    }
+    v.scroll("files", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 16.0 } }) { mut v =>
+        let tall: f32 = 0.0
+        for f in t.changes { tall += 36.0 + (if f.open { diff_h(f) } else { 0.0 }) }
+        unfold(mut v, "changed", !t.changes.is_empty(), tall) { mut v =>
+            v.col("all", ui.Box { gap: 2.0 }) { mut v => for i in 0..t.changes.len() { file(s, mut v, id, i, width) } }
+        }
+        if t.repo.more > 0 { v.row("more", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text_box("t", "${gush.core.counted(t.repo.more, "more file")}. They stay out of a commit made here.", .Hug, .Hug, small) } }
+        if t.changes.is_empty() {
+            v.col("none", ui.Box { style: v.style(arrives(ui.Style {})), pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 4.0 } }) { mut v =>
+                nothing_here(l, mut v, if t.commits.is_empty() { "Nothing changed yet" } else { "Everything is committed" }, "What the agent changes shows up here, file by file.", width - 57.0)
+            }
+        }
+        if !t.commits.is_empty() { commits(l, mut v, t, width, !picked(t).is_empty() && t.unpushed() > 0) }
+    }
+    if !t.repo.problem.is_empty() {
+        v.col("problem", ui.Box { style: v.style(arrives(ui.Style {})), pad: ui.Insets { left: 18.0, top: 8.0, right: 14.0, bottom: 2.0 } }) { mut v => paragraph(l, mut v, "t", t.repo.problem, width - 34.0, 12.5, 18.0, TEXT, l.failed) }
+    }
+    let rest = picked(t).is_empty()
+    if !t.changes.is_empty() && !(rest && t.unpushed() > 0) { commit_box(s, mut v, t, width) }
+    else if t.unpushed() > 0 {
+        v.row("push-foot", ui.Box { style: v.style(arrives(ui.Style {})), h: .Fixed { pt: 60.0 }, align: .Center, justify: .End, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            button(l, mut v, "push", if t.repo.doing.is_empty() { "Push ${gush.core.counted(t.unpushed(), "commit")}" } else { "${t.repo.doing}…" }, true, l.sheet, .Push)
+        }
+    }
+}
+
+/// The words for the next commit. Left empty, the thread's title is used, so that's what it shows.
+priv fn commit_box(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, width: f32) {
+    let l = s.look
+    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 8.0 })
+    let font = ui.Font.sized(13.0, TEXT)
+    let text = v.style(ui.Style { font, color: .Some(if t.commit_says.is_empty() { l.faint } else { l.ink }), bg: .Some(l.tint(l.sheet, 0.05)), pad: ui.Insets.xy(1.0, 0.0) })
+    let some = picked(t).len()
+    let all = t.changes.len()
+    let says = if !t.repo.doing.is_empty() { "${t.repo.doing}…" } else if some == all { "Commit" } else { "Commit $some of $all" }
+    let hint = fit(mut v, t.title, font, width - 84.0 - v.measure_text(says, ui.Font.sized(13.0, TEXT_MEDIUM)))
+    v.row("foot", ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        v.row("says", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: box }) { mut v =>
+            v.field("f", hint, t.commit_says, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: text }) { move typed => .CommitSays(move typed) }
+            v.on_key(.Enter, ui.Mods {}, .Commit)
+        }
+        button(l, mut v, "commit", says, some > 0 && t.repo.doing.is_empty(), l.sheet, .Commit)
+    }
+}
+
+priv fn commits(l: Look, mut v: ui.View<Msg>, t: gush.core.Thread, width: f32, push: bool) {
+    // The older ones make room at once, so the new one never fades in on top of them.
+    let row = v.style(arrives(ui.Style {}))
+    let head = v.style(ink(13.0, TEXT_BOLD, l.ink))
+    let small = v.style(ink(13.0, TEXT, l.quiet))
+    let faint = v.style(ink(12.5, TEXT, l.faint))
+    v.col("commits", ui.Box { pad: ui.Insets { left: 10.0, top: 18.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.row("h", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
+            v.text_box("t", "Commits", .Hug, .Hug, head)
+            v.space()
+            // The button at the bottom is for committing now, so pushing what's already there goes here.
+            if push {
+                let link = v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.tint(l.sheet, 0.06)), pressed_bg: .Some(l.tint(l.sheet, 0.10)) })
+                v.row("push", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: link }) { mut v =>
+                    if t.repo.doing.is_empty() { v.on_click(.Push) }
+                    v.text_box("p", if t.repo.doing == "Pushing" { "Pushing…" } else { "Push ${gush.core.counted(t.unpushed(), "commit")}" }, .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet)))
+                }
+            }
+        }
+        for i in 0..t.commits.len() {
+            let c = t.commits[i]
+            let note = if c.pushed { c.when.clone() } else { "${c.when}, not pushed" }
+            let room = width - 57.0 - v.measure_text(note, ui.Font.sized(12.5, TEXT)) - 12.0
+            // Counted from the oldest, so a commit keeps its row when a newer one joins above it.
+            v.row("c${t.commits.len() - i}", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, style: row }) { mut v =>
+                v.text_box("s", fit(mut v, c.says, ui.Font.sized(13.0, TEXT), room), .Hug, .Hug, small)
+                v.space()
+                v.text_box("w", note, .Hug, .Hug, faint)
+            }
+        }
+    }
+}
+
+priv fn file(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, width: f32) {
+    let l = s.look
+    let f = s.threads[thread].changes[at]
+    let out = s.threads[thread].repo.left_out.contains(f.path)
+    let over = s.live && v.hover_within(v.scope_id().child("f$at").child("head"))
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
+    let name = v.style(ink(13.0, TEXT_MEDIUM, if out { l.faint } else { l.ink }))
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    let more = v.style(ink(12.5, TEXT_MEDIUM, l.finished))
+    let less = v.style(ink(12.5, TEXT_MEDIUM, l.failed))
+    let parts = f.path.split("/")
+    let base = parts.pop() ?? f.path.clone()
+    let folder = f.path[0..f.path.len() - base.len()].clone()
+    let shown = fit(mut v, folder, ui.Font.sized(12.5, TEXT), width - 310.0)
+    v.col("f$at", ui.Box {}) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+            v.on_click(.ToggleFile { thread, file: at })
+            if s.live { v.on_right_click(.FlipFile { thread, path: f.path.clone() }) }
+            arrow(s, mut v, "o", f.open)
+            v.text_box("n", base, .Hug, .Hug, name)
+            v.text_box("d", shown, .Hug, .Hug, small)
+            v.space()
+            if out { v.text_box("out", "Left out", .Hug, .Hug, small) }
+            else if f.kind == .Conflict { v.text_box("k", "Conflict", .Hug, .Hug, less) }
+            else if f.kind == .New { v.text_box("k", "New", .Hug, .Hug, small) }
+            else if f.kind == .Deleted { v.text_box("k", "Deleted", .Hug, .Hug, small) }
+            if f.added > 0 { v.text_box("a", "+${f.added}", .Hug, .Hug, more) }
+            if f.removed > 0 { v.text_box("r", "−${f.removed}", .Hug, .Hug, less) }
+            if over || out { tool(s, mut v, "leave", if out { "plus" } else { "minus" }, if out { "Put it back in the commit" } else { "Leave it out of the commit" }, false, l.sheet, .FlipFile { thread, path: f.path.clone() }) }
+        }
+        unfold(mut v, "diff", f.open, diff_h(f)) { mut v => lines(l, mut v, f, width - 17.0) }
+    }
+}
+
+const LINE_H: f32 = 20.0
+
+priv fn diff_h(f: gush.core.FileChange) -> f32 { std.num.max(f.lines.len(), if f.note.is_empty() { 0 } else { 1 }).to_f32() * LINE_H + 12.0 }
+
+priv fn lines(l: Look, mut v: ui.View<Msg>, f: gush.core.FileChange, wide: f32) {
+    let row_h = LINE_H
+    let code = ui.Font.sized(12.0, CODE)
+    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.035)), radius: 8.0, clip_children: true })
+    v.stack("lines", ui.Box { h: .Fixed { pt: diff_h(f) }, style: box }) { mut v =>
+        if f.lines.is_empty() && !f.note.is_empty() { let _ = v.paint_text(f.note, ui.PaintText { at: ui.Rect.new(12.0, 7.0, wide - 20.0, row_h), color: l.faint, font: ui.Font.sized(12.5, TEXT) }) }
+        for i in 0..f.lines.len() {
+            let y = 6.0 + i.to_f32() * row_h
+            let tone: Option<ui.Color> = match f.lines[i].kind { .Added => .Some(l.finished), .Removed => .Some(l.failed), _ => .None }
+            if tone is .Some(c) {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, wide, row_h), fill: l.soft(c, if l.dark { 0.13 } else { 0.11 }) })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, 3.0, row_h), fill: c })
+            }
+        }
+        for i in 0..f.lines.len() {
+            let d = f.lines[i]
+            let y = 6.0 + i.to_f32() * row_h + 1.0
+            if d.at > 0 {
+                let _ = v.paint_text("${d.at}", ui.PaintText { at: ui.Rect.new(8.0, y, 30.0, row_h), color: l.faint, font: ui.Font.aligned(11.0, CODE, .Right) })
+            }
+            let _ = v.paint_text(d.text, ui.PaintText {
+                at: ui.Rect.new(50.0, y, wide - 54.0, row_h), color: if d.kind == .Gap { l.faint } else { l.ink }, font: code
+            })
+        }
+        v.describe_label("Changed lines in ${f.path}")
+    }
+}

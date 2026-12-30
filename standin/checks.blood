@@ -1,0 +1,1313 @@
+/// Runs the real engine with the pretend agent and looks at what windows get to see. Every check has a data
+/// folder and an engine of its own, and ends both.
+namespace gush.standin
+
+/// What a check found wrong.
+@derive(std.Show)
+struct Wrong { what: str }
+
+/// Everything a check needs to run its engine.
+struct Place { own: str, data: str, work: str }
+
+/// A window, and everything it has been given.
+struct Window { news: Vec<gush.link.FromEngine> = [], client: gush.link.Client, entries: Vec<gush.core.Entry>, problems: Vec<str>, screen: gush.core.TermView = gush.core.TermView {}, pictures: u64 = 0, over: Option<str> = .None, past: Vec<gush.core.PastList> = [], files: Vec<gush.core.FileList> = [], skills: Vec<gush.core.SkillList> = [], looks: Vec<gush.core.ComputerLook> = [] }
+
+const SECOND: u64 = 1_000_000_000
+
+bundle Everything = { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio }
+
+const NAMES: [str; 36] = [
+    "one engine", "a turn", "text is gathered", "window gone and back", "two windows", "stalled window", "repeated message", "wrong key",
+    "broken lines", "agent dies", "everything ends on close", "engine killed", "half a line", "noisy agent", "clean environment",
+    "scripts", "can't start", "stop", "speed and size", "new choices", "changes", "models", "terminal", "shell", "projects", "waiting", "past chats", "accounts", "waiting for a limit", "one list", "another computer", "helpers", "helper limits", "helper questions", "sent now", "files",
+]
+
+/// These measure how fast something is, so nothing else may run beside them.
+const ALONE: [str; 5] = ["text is gathered", "stalled window", "speed and size", "terminal", "projects"]
+const PARTS: u64 = 3
+
+/// Whether this program should do the check at `i`: all of them, the ones with a name, one of three parts, or the ones that run alone.
+priv fn is_mine(i: u64, asked: str) -> bool {
+    let alone = false
+    for a in ALONE { if a == NAMES[i] { alone = true } }
+    if asked == "--alone" { return alone }
+    for part in 0..PARTS { if asked == "--part$part" { return !alone && i % PARTS == part } }
+    NAMES[i].contains(asked)
+}
+
+/// `check FOLDER [NAME | --part0 | --part1 | --part2 | --alone]`
+pub fn run_checks(args: Vec<str>) -> u8 needs { Everything } {
+    if args.is_empty() {
+        std.sys.Stdio.eprintln("check needs an empty folder to work in")
+        return 2
+    }
+    if std.sys.Env.var("GUSH_CHECKING") is .None { return run_with_path(args) }
+    let bad: u64 = 0
+    for i in 0..NAMES.len {
+        let name = NAMES[i]
+        if args.len() > 1 && !is_mine(i, args[1]) { continue }
+        let result = try run_one(i, args[0])
+        match result {
+            .Ok(note) => line("ok      $name${if note.is_empty() { "" } else { ": $note" }}"),
+            .Err(e) => {
+                bad += 1
+                line("FAILED  $name: ${e.what}")
+            },
+        }
+    }
+    line(if bad == 0 { "all fine" } else { "$bad failed" })
+    if bad == 0 { 0 } else { 1 }
+}
+
+/// Starts this program once more with its own folder on the PATH, where the engine will look for the agent.
+priv fn run_with_path(args: Vec<str>) -> u8 needs { Everything } {
+    let own = std.sys.Process.self_path() ?? ""
+    let cmd = std.sys.command(own)
+    cmd.args = ["check"]
+    for a in args { cmd.args.push(a.clone()) }
+    let env: Vec<str> = []
+    let path = ""
+    for (name, value) in std.sys.Env.vars() { if name.upper() == "PATH" { path = value.clone() } else { env.push("$name=$value") } }
+    let between = if std.os.target() is .Windows { ";" } else { ":" }
+    env.push("PATH=${gush.link.parent(own)}$between$path")
+    env.push("GUSH_CHECKING=1")
+    cmd.env = .Some(env)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(o) => if o.status is .Code { code } { code } else { 3 },
+        .Err(_) => 3,
+    }
+}
+
+fn line(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+
+priv fn run_one(at: u64, folder: str) -> str needs { Everything } fails { Wrong } {
+    let base = gush.link.join(std.sys.Fs.resolve(folder) ?? folder.clone(), "$at-${std.sys.Clock.now() % 100_000_000}")
+    let p = Place { own: std.sys.Process.self_path() ?? "", data: gush.link.join(base, "data"), work: gush.link.join(base, "work ü") }
+    std.sys.Fs.make_dir_all(p.work) catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't make ${p.work}" } }
+    let started = try gush.engine.start_engine(p.own, p.data)
+    if started is .Err(e) { fail Wrong { what: e.why.clone() } }
+    let result: Result<str, Wrong> = try {
+        match at {
+            0 => one_engine(p)?,
+            1 => a_turn(p)?,
+            2 => gathered(p)?,
+            3 => back_again(p)?,
+            4 => two_windows(p)?,
+            5 => stalled(p)?,
+            6 => repeated(p)?,
+            7 => wrong_key(p)?,
+            8 => broken_lines(p)?,
+            9 => agent_dies(p)?,
+            10 => all_gone(p)?,
+            11 => engine_killed(p)?,
+            12 => half_line(p)?,
+            13 => noisy(p)?,
+            14 => clean_env(p)?,
+            15 => scripts(p)?,
+            16 => cant_start(p)?,
+            17 => stops(p)?,
+            19 => new_choices(p)?,
+            20 => changes(p)?,
+            21 => models(p)?,
+            22 => terminal(p)?,
+            23 => shell(p)?,
+            24 => projects(p)?,
+            25 => waits(p)?,
+            26 => past_chats(p)?,
+            27 => accounts(p)?,
+            28 => limit_wait(p)?,
+            29 => one_list(p)?,
+            30 => far_away(p)?,
+            31 => helpers(p)?,
+            32 => helper_limits(p)?,
+            33 => helper_questions(p)?,
+            34 => goes_now(p)?,
+            35 => files(p)?,
+            _ => speed(p)?,
+        }
+    }
+    end_engine(p)
+    match result {
+        .Ok(note) => note.clone(),
+        .Err(e) => fail e,
+    }
+}
+
+// Helpers
+
+fn end_engine(p: Place) needs { Everything } {
+    let c = gush.link.Client.new(p.data) catch { std.sys.IoError { .. } => return }
+    c.ask(.Shutdown)
+    let until = std.sys.Clock.now() + 20 * SECOND
+    while gush.engine.is_running(p.data) && std.sys.Clock.now() < until { let _ = c.wait(SECOND / 20) }
+    c.close()
+}
+
+fn window(p: Place, thread: str, after: u64) -> Window needs { std.sys.Poll } fails { Wrong } {
+    let c = gush.link.Client.new(p.data) catch { std.sys.IoError { .. } => fail Wrong { what: "no poller" } }
+    c.order(.Follow { thread: thread.clone(), after })
+    Window { client: c, entries: [], problems: [] }
+}
+
+fn setup(p: Place, thread: str) -> gush.core.Setup { gush.core.Setup { thread: thread.clone(), agent: .Pi, folder: p.work.clone() } }
+
+/// A window on a new thread.
+fn opened(p: Place, thread: str) -> Window needs { std.sys.Poll } fails { Wrong } {
+    let w = window(p, thread, 0)?
+    w.client.order(.Open(setup(p, thread)))
+    w
+}
+
+fn Window.say(mut w: Window, thread: str, id: str, text: str) { w.client.order(.Send { thread: thread.clone(), id: id.clone(), text: text.clone() }) }
+
+fn Window.look(mut w: Window, wait_ns: u64) needs { Everything } {
+    for m in w.client.wait(wait_ns) {
+        match m {
+            .Entry { entry } => w.entries.push(entry.clone()),
+            .Problem { text, .. } => w.problems.push(text.clone()),
+            .Past { list } => w.past.push(list.clone()),
+            .Files { list } => w.files.push(list.clone()),
+            .Skills { list } => w.skills.push(list.clone()),
+            .Computer { look } => w.looks.push(look.clone()),
+            .Account { .. } | .AccountSays { .. } | .List { .. } => w.news.push(m.clone()),
+            .Term { says, .. } => { w.screen.take(says); w.pictures += 1; if says is .Ended { why } { w.over = .Some(why.clone()) } },
+            _ => {},
+        }
+    }
+}
+
+/// Waits until `n` turns have ended.
+fn Window.ended(mut w: Window, n: u64, seconds: u64) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    while w.count_ended() < n {
+        if std.sys.Clock.now() > until { fail Wrong { what: "only ${w.count_ended()} of $n turns ended in $seconds s; last: ${w.last()}; ${w.problems}" } }
+        w.look(SECOND / 20)
+    }
+}
+
+fn Window.count_ended(w: Window) -> u64 {
+    let n: u64 = 0
+    for e in w.entries { if e.what is .Ended { .. } { n += 1 } }
+    n
+}
+
+fn Window.last(w: Window) -> str {
+    let all = if w.entries.is_empty() { "nothing" } else { "${w.entries[w.entries.len() - 1].what}" }
+    all[0..all.floor_char_boundary(std.num.min(all.len(), 300))].clone()
+}
+
+/// All the agent said, put together.
+fn Window.said(w: Window) -> str {
+    let out = ""
+    for e in w.entries { if e.what is .Said { more, .. } { out.push(more) } }
+    out
+}
+
+fn Window.wait_letters(mut w: Window, n: u64) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while w.said().len() < n {
+        if std.sys.Clock.now() > until { fail Wrong { what: "the agent said too little; last: ${w.last()}; ${w.problems}" } }
+        w.look(SECOND / 20)
+    }
+}
+
+/// Numbers have to go up by one from `from`.
+fn Window.in_order(w: Window, from: u64) fails { Wrong } {
+    for i in 0..w.entries.len() { if w.entries[i].number != from + i { fail Wrong { what: "entry ${w.entries[i].number} came where ${from + i} should be" } } }
+}
+
+fn Window.close(move w: Window) needs { Everything } {
+    let Window { client, .. } = move w
+    client.close()
+}
+
+priv fn words(n: u64) -> str {
+    let out = ""
+    for i in 1..=n { out.push("w$i ") }
+    out
+}
+
+/// The numbers in what the agent said, which are processes.
+priv fn numbers(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for word in text.split(" ") {
+        let n = std.num.parse_u64(word.trim()) ?? 0
+        if n > 0 { out.push(n) }
+    }
+    out
+}
+
+fn make_sure(good: bool, what: str) fails { Wrong } { if !good { fail Wrong { what: what.clone() } } }
+
+priv fn is_alive(pid: u64) -> bool needs { Everything } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("tasklist.exe")
+        cmd.args = ["/NH", "/FI", "PID eq $pid"]
+        return (try std.sys.Process.run_status(cmd)) is .Ok(o) && o.stdout.contains(" $pid ")
+    }
+    // One that ended but wasn't asked about yet by whoever started it still has a number, and shows as Z.
+    let cmd = std.sys.command("ps")
+    cmd.args = ["-o", "stat=", "-p", "$pid"]
+    (try std.sys.Process.run_status(cmd)) is .Ok(o) && !o.stdout.trim().is_empty() && !o.stdout.trim().starts_with("Z")
+}
+
+/// Runs this program with `word` and gives back what it printed. `start` has to run outside a job of ours:
+/// Windows ends everything in a job together, the new engine too.
+fn run_own(p: Place, word: str, extra: Vec<str>) -> str needs { Everything } fails { Wrong } {
+    let cmd = std.sys.command(p.own)
+    cmd.args = word.split(" ")
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        let taken = name == "GUSH_DATA" || extra.any({ e => e.lower().starts_with("${name.lower()}=") })
+        if !taken { env.push("$name=$value") }
+    }
+    for e in extra { env.push(e.clone()) }
+    env.push("GUSH_DATA=${p.data}")
+    cmd.env = .Some(env)
+    cmd.timeout_ns = 30 * SECOND
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: false }
+    let done = try {
+        let c = std.sys.spawn_io(cmd, options)?
+        std.sys.IoChild.close(move c)?
+    }
+    match done {
+        .Ok(o) => o.stdout.clone(),
+        .Err(e) => fail Wrong { what: "$word didn't end by itself: ${e.kind}" },
+    }
+}
+
+/// Ends one process the hard way, without its children.
+priv fn kill_now(pid: u64) needs { Everything } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("taskkill.exe")
+        cmd.args = ["/F", "/PID", "$pid"]
+        // Already gone is fine too.
+        let _ = std.sys.Process.run_status(cmd) ?? return
+        return
+    }
+    std.sys.Process.kill(pid, 9) ?? ()
+}
+
+priv fn wait_gone(pids: Vec<u64>, seconds: u64) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    for pid in pids {
+        while is_alive(pid) {
+            if std.sys.Clock.now() > until { fail Wrong { what: "process $pid is still there" } }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+    }
+}
+
+priv fn engine_pid(p: Place) -> u64 needs { Everything } fails { Wrong } {
+    let .Some(c) = gush.link.read_contact(p.data) else { fail Wrong { what: "the engine left no contact file" } }
+    c.process.to_u64()
+}
+
+/// How much memory a process has in use, in KB.
+priv fn memory_kb(pid: u64) -> u64 needs { Everything } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("tasklist.exe")
+        cmd.args = ["/NH", "/FO", "CSV", "/FI", "PID eq $pid"]
+        let .Ok(o) = (try std.sys.Process.run_status(cmd)) else { return 0 }
+        let parts = o.stdout.trim().split("\"")
+        if parts.len() < 2 { return 0 }
+        let digits = ""
+        for c in parts[parts.len() - 2].chars() { if c >= 48 && c <= 57 { digits.push("${c - 48}") } }
+        return std.num.parse_u64(digits) ?? 0
+    }
+    if std.os.target() is .MacOs {
+        let ps = std.sys.command("ps")
+        ps.args = ["-o", "rss=", "-p", "$pid"]
+        let .Ok(o) = (try std.sys.Process.run_status(ps)) else { return 0 }
+        return std.num.parse_u64(o.stdout.trim()) ?? 0
+    }
+    for l in (std.sys.Fs.read_text("/proc/$pid/status") ?? "").lines() {
+        if l.starts_with("VmRSS:") { return number(l.split(" "), l.split(" ").len() - 2) }
+    }
+    0
+}
+
+/// A connection without any manners, for sending what a window never would.
+priv fn raw(p: Place) -> std.os.Fd needs { Everything } fails { Wrong } {
+    let .Some(c) = gush.link.read_contact(p.data) else { fail Wrong { what: "no contact file" } }
+    let (fd, _) = gush.link.dial(c) catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't connect" } }
+    std.sys.Clock.sleep(std.time.millis(100))
+    move fd
+}
+
+priv fn raw_send(fd: std.os.Fd, bytes: [u8]) needs { Everything } fails { Wrong } {
+    let out = gush.link.Outbox.new()
+    out.add(bytes)
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while out.waiting() > 0 {
+        out.flush(fd) catch { std.sys.IoError { .. } => fail Wrong { what: "the engine hung up" } }
+        if std.sys.Clock.now() > until { fail Wrong { what: "the engine doesn't take anything" } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+/// What arrives within `ms`, and whether the engine hung up.
+priv fn raw_read(fd: std.os.Fd, ms: u64) -> (str, bool) needs { Everything } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    let got = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < until {
+        match try std.sys.Net.recv_upto(fd, mut got, 65_536) {
+            .Ok(n) => if n == 0 { return (std.text.from_utf8_lossy(got.view_of()), true) },
+            .Err(e) => if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(5)) } else { return (std.text.from_utf8_lossy(got.view_of()), true) },
+        }
+    }
+    (std.text.from_utf8_lossy(got.view_of()), false)
+}
+
+priv fn knock(p: Place, fd: std.os.Fd) needs { Everything } fails { Wrong } {
+    let .Some(c) = gush.link.read_contact(p.data) else { fail Wrong { what: "no contact file" } }
+    raw_send(fd, std.bytes.of_str("${c.key}\n${gush.link.write_line(gush.link.Hello { gush: gush.link.VERSION })}\n"))?
+}
+
+// The checks
+
+priv fn one_engine(p: Place) -> str needs { Everything } fails { Wrong } {
+    let first = engine_pid(p)?
+    let again = gush.engine.start_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: why.clone() } }
+    make_sure(!again, "a second engine was started")?
+    make_sure(engine_pid(p)? == first, "the engine changed")?
+    // Also when it's told to be the engine directly, past the first look.
+    let second = run_own(p, "serve", [])?
+    make_sure(second.contains("already running"), "the second one said: $second")?
+    make_sure(is_alive(first), "the first one is gone")?
+    ""
+}
+
+priv fn a_turn(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "hello there")
+    w.ended(1, 10)?
+    w.say("t1", "m2", "count 1000 5")
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while !w.said().contains("w1 ") && std.sys.Clock.now() < until { w.look(SECOND / 20) }
+    w.client.order(.Stop { thread: "t1" })
+    w.ended(2, 5)?
+    w.in_order(1)?
+    make_sure(w.said().starts_with("you said: hello there"), "it said ${w.said()}")?
+    make_sure(w.entries[w.entries.len() - 1].what is .Ended { stopped, .. } && stopped, "the turn wasn't stopped: ${w.last()}")?
+    make_sure(w.entries.any({ e => e.what is .Began { session, .. } && session.starts_with("session-") }), "it never began")?
+    // Junk from an agent is passed over, and the engine goes on.
+    w.say("t1", "m3", "junk")
+    w.ended(3, 5)?
+    ""
+}
+
+priv fn gathered(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    let began = std.sys.Clock.now()
+    w.say("t1", "m1", "count 2000 0")
+    w.ended(1, 20)?
+    make_sure(w.said() == words(2000), "the text isn't whole")?
+    let fast = pieces(w)
+    w.entries = []
+    began = std.sys.Clock.now()
+    w.say("t1", "m2", "count 150 10")
+    w.ended(1, 20)?
+    make_sure(w.said() == words(150), "the slow text isn't whole")?
+    let slow = pieces(w)
+    let tenths = (std.sys.Clock.now() - began) / 100_000_000
+    make_sure(slow > 5 && slow <= tenths + 3, "$slow pieces in $tenths tenths of a second")?
+    "2000 words at once came in $fast pieces, 150 slow ones in $slow over ${tenths / 10}.${tenths % 10} s"
+}
+
+priv fn pieces(w: Window) -> u64 {
+    let n: u64 = 0
+    for e in w.entries { if e.what is .Said { .. } { n += 1 } }
+    n
+}
+
+priv fn back_again(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    w.say("t1", "m1", "count 150 20")
+    let waited = try w.wait_letters(100)
+    let entries = w.entries.clone()
+    let last = entries[entries.len() - 1].number
+    w.close()
+    if waited is .Err(e) { fail e }
+    std.sys.Clock.sleep(std.time.millis(800))
+    let again = window(p, "t1", last)?
+    defer again.close()
+    again.ended(1, 10)?
+    again.in_order(last + 1)?
+    let first = Window { client: again.client_for(p)?, entries, problems: [] }
+    let text = "${first.said()}${again.said()}"
+    first.close()
+    make_sure(text == words(150), "the two halves don't make a whole")?
+    "it left at entry $last and came back to ${again.entries.len()} more"
+}
+
+/// `Window` needs a client even when only its entries matter.
+fn Window.client_for(_w: Window, p: Place) -> gush.link.Client needs { std.sys.Poll } fails { Wrong } {
+    gush.link.Client.new(p.data) catch { std.sys.IoError { .. } => fail Wrong { what: "no poller" } }
+}
+
+priv fn two_windows(p: Place) -> str needs { Everything } fails { Wrong } {
+    let a = opened(p, "t1")?
+    defer a.close()
+    a.say("t1", "m1", "ask")
+    let until = std.sys.Clock.now() + 10 * SECOND
+    // The second window can only follow a thread the engine knows.
+    while std.sys.Clock.now() < until && !asked(a) { a.look(SECOND / 50) }
+    let b = window(p, "t1", 0)?
+    defer b.close()
+    while std.sys.Clock.now() < until && !(asked(a) && asked(b)) {
+        a.look(SECOND / 50)
+        b.look(SECOND / 50)
+    }
+    make_sure(asked(a) && asked(b), "not both saw the question; ${b.problems}")?
+    b.client.order(.Answer { thread: "t1", ask: "q1", reply: .Always })
+    b.look(SECOND / 50)
+    a.client.order(.Answer { thread: "t1", ask: "q1", reply: .No })
+    a.ended(1, 10)?
+    b.ended(1, 10)?
+    a.in_order(1)?
+    make_sure(a.entries == b.entries, "they saw different things")?
+    let answers: u64 = 0
+    for e in a.entries { if e.what is .Answered { .. } { answers += 1 } }
+    make_sure(answers == 1, "$answers answers were written down")?
+    make_sure(a.said().starts_with("got "), "it said ${a.said()}")?
+    ""
+}
+
+priv fn asked(w: Window) -> bool { w.entries.any({ e => e.what is .Asked { .. } }) }
+
+priv fn stalled(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    let fd = raw(p)?
+    defer std.sys.Net.close_quiet(move fd)
+    knock(p, fd)?
+    w.say("t1", "m1", "hi")
+    w.ended(1, 10)?
+    raw_send(fd, std.bytes.of_str("${gush.link.write_line(gush.link.ToEngine.Order { order: .Follow { thread: "t1", after: 0 } })}\n"))?
+    // 60 MB goes by while the raw one reads nothing.
+    let before = memory_kb(engine_pid(p)?)
+    let began = std.sys.Clock.now()
+    w.say("t1", "m2", "big 600 100")
+    w.ended(2, 60)?
+    let took = (std.sys.Clock.now() - began) / 1_000_000
+    make_sure(w.said().len() > 60_000_000, "only ${w.said().len()} bytes came")?
+    std.sys.Clock.sleep(std.time.millis(300))
+    let after = memory_kb(engine_pid(p)?)
+    make_sure(after < before + 40_000, "the engine went from $before KB to $after KB")?
+    // It was only slow. Once it reads, it has everything.
+    let lines = gush.link.LineReader.new(gush.link.MAX_LINE)
+    let next: u64 = 1
+    let want = w.entries[w.entries.len() - 1].number
+    let until = std.sys.Clock.now() + 60 * SECOND
+    let chunk = std.bytes.Bytes.new()
+    while next <= want {
+        make_sure(std.sys.Clock.now() < until, "the stalled window only got to $next of $want")?
+        chunk.clear()
+        match try std.sys.Net.recv_upto(fd, mut chunk, 262_144) {
+            .Ok(n) => make_sure(n > 0, "the stalled window was cut off")?,
+            .Err(e) => {
+                make_sure(e.kind is .WouldBlock, "the stalled window was cut off")?
+                std.sys.Clock.sleep(std.time.millis(2))
+            },
+        }
+        lines.add(chunk.view_of())
+        while lines.next() is .Some(l) {
+            if l is .Whole(text) && gush.link.read_line<gush.link.FromEngine>(text) is .Some(.Entry { entry }) {
+                make_sure(entry.number == next, "the stalled window got ${entry.number} for $next")?
+                next += 1
+            }
+        }
+    }
+    "60 MB in $took ms for the other window; the engine went from $before KB to $after KB"
+}
+
+priv fn repeated(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "same", "hello")
+    w.say("t1", "same", "hello")
+    let other = window(p, "t1", 0)?
+    defer other.close()
+    other.say("t1", "same", "hello")
+    w.ended(1, 10)?
+    std.sys.Clock.sleep(std.time.millis(500))
+    other.ended(1, 10)?
+    // A new engine still knows it.
+    end_engine(p)
+    let _ = gush.engine.start_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: why.clone() } }
+    other.say("t1", "same", "hello")
+    other.say("t1", "new", "bye")
+    other.ended(2, 10)?
+    std.sys.Clock.sleep(std.time.millis(300))
+    other.look(SECOND / 10)
+    let sent: u64 = 0
+    for e in other.entries { if e.what is .Sent { .. } { sent += 1 } }
+    make_sure(other.said() == "you said: helloyou said: bye", "it said ${other.said()}")?
+    make_sure(sent == 2 && other.count_ended() == 2, "$sent messages and ${other.count_ended()} turns")?
+    other.in_order(1)?
+    ""
+}
+
+priv fn wrong_key(p: Place) -> str needs { Everything } fails { Wrong } {
+    let .Some(contact) = gush.link.read_contact(p.data) else { fail Wrong { what: "no contact file" } }
+    let hello = gush.link.write_line(gush.link.Hello { gush: gush.link.VERSION })
+    let almost = "${contact.key[0..63]}${if contact.key.ends_with("0") { "1" } else { "0" }}"
+    for bad in ["${"0".repeat(64)}\n$hello\n", "$almost\n$hello\n", "$hello\n${"x".repeat(200)}\n"] {
+        let fd = raw(p)?
+        defer std.sys.Net.close_quiet(move fd)
+        raw_send(fd, std.bytes.of_str(bad))?
+        let (got, over) = raw_read(fd, 2000)
+        make_sure(over, "a wrong key wasn't cut off")?
+        make_sure(got.is_empty(), "a wrong key was told: $got")?
+    }
+    // One that never says anything is let go too.
+    let quiet = raw(p)?
+    defer std.sys.Net.close_quiet(move quiet)
+    let (_, over) = raw_read(quiet, 7000)
+    make_sure(over, "a silent caller is still connected")?
+    let log = std.sys.Fs.read_text(gush.engine.log_path(p.data)) ?? ""
+    make_sure(!log.contains(contact.key) && !log.contains(almost), "a key is in the log")?
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "hi")
+    w.ended(1, 10)?
+    private_enough(p)?
+}
+
+/// Who may read the contact file, as the system sees it.
+priv fn private_enough(p: Place) -> str needs { Everything } fails { Wrong } {
+    let path = gush.link.contact_path(p.data)
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("icacls.exe")
+        cmd.args = [path.clone()]
+        let .Ok(o) = (try std.sys.Process.run_status(cmd)) else { fail Wrong { what: "icacls didn't run" } }
+        let allowed: u64 = 0
+        for l in o.stdout.lines() { if l.contains(":(") { allowed += 1 } }
+        make_sure(allowed == 1, "icacls names $allowed: ${o.stdout}")?
+        return "one account may read the key file"
+    }
+    let .Ok(folder) = (try std.sys.Fs.stat(gush.link.private_folder(p.data))) else { fail Wrong { what: "no private folder" } }
+    make_sure((folder.mode & 63) == 0, "others may look into the private folder")?
+    "only the owner may open the private folder"
+}
+
+priv fn broken_lines(p: Place) -> str needs { Everything } fails { Wrong } {
+    let fd = raw(p)?
+    defer std.sys.Net.close_quiet(move fd)
+    knock(p, fd)?
+    raw_send(fd, std.bytes.of_str("{\"type\":\"Order\",\"order\n\n[1,2\n{\"type\":\"Order\",\"order\":{\"Send\":{\"thread\":\"../../x\",\"id\":\"1\",\"text\":\"\"}}}\n"))?
+    let huge = "y".repeat(1_048_576)
+    for _ in 0..12 { raw_send(fd, std.bytes.of_str(huge))? }
+    raw_send(fd, std.bytes.of_str("\n${gush.link.write_line(gush.link.ToEngine.Status)}\n"))?
+    let (got, over) = raw_read(fd, 1000)
+    make_sure(!over, "it was cut off")?
+    make_sure(got.contains("didn't understand") && got.contains("too big") && got.contains("doesn't know this thread"), "it said $got")?
+    make_sure(got.contains("\"type\":\"Status\""), "it doesn't answer any more")?
+    // An id that would leave the folder.
+    let w = opened(p, "../../out")?
+    defer w.close()
+    w.look(SECOND / 2)
+    w.look(SECOND / 2)
+    w.look(SECOND / 2)
+    make_sure(w.problems.any({ t => t.contains("small letters") }), "a strange id was let in")?
+    // Another version is told so.
+    let old = raw(p)?
+    defer std.sys.Net.close_quiet(move old)
+    let .Some(c) = gush.link.read_contact(p.data) else { fail Wrong { what: "no contact file" } }
+    raw_send(old, std.bytes.of_str("${c.key}\n{\"gush\":99}\n{\"type\":\"Status\"}\n"))?
+    let (told, _) = raw_read(old, 500)
+    make_sure(told.contains("Refused") && !told.contains("Welcome"), "another version was told $told")?
+    ""
+}
+
+priv fn agent_dies(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "die")
+    w.ended(1, 10)?
+    let why = if w.entries[w.entries.len() - 1].what is .Ended { problem, .. } { problem.clone() } else { "" }
+    make_sure(why.contains("Pi stopped by itself") && why.contains("out of cheese"), "the reason was: ${w.last()}")?
+    make_sure(w.said() == "before ", "what it said before was lost")?
+    // The next message starts it again, in the same conversation.
+    w.say("t1", "m2", "hello")
+    w.ended(2, 10)?
+    let sessions: Vec<str> = []
+    for e in w.entries { if e.what is .Began { session, .. } { sessions.push(session.clone()) } }
+    make_sure(sessions.len() == 2 && sessions[0] == sessions[1], "the conversations were $sessions")?
+    w.in_order(1)?
+    why
+}
+
+priv fn all_gone(p: Place) -> str needs { Everything } fails { Wrong } {
+    let all: u64 = 0
+    for text in ["children", "children stubborn"] {
+        let thread = "t${text.len()}"
+        let w = opened(p, thread)?
+        defer w.close()
+        w.say(thread, "m1", text)
+        w.ended(1, 10)?
+        let pids = numbers(w.said())
+        make_sure(pids.len() == 3, "it said ${w.said()}")?
+        for pid in pids { make_sure(is_alive(pid), "$pid never ran")? }
+        w.client.order(.Close { thread: thread.clone() })
+        w.look(SECOND / 10)
+        wait_gone(pids, 8)?
+        all += pids.len()
+        // The thread is still there.
+        w.say(thread, "m2", "hello again")
+        w.ended(2, 10)?
+    }
+    "$all processes ended"
+}
+
+priv fn engine_killed(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m0", "children")
+    w.ended(1, 10)?
+    let pids = numbers(w.said())
+    w.entries = []
+    let from = w.entries.len()
+    w.say("t1", "m1", "count 500 20")
+    w.wait_letters(60)?
+    let pid = engine_pid(p)?
+    kill_now(pid)
+    wait_gone([pid], 5)?
+    if std.os.target() is .Windows { wait_gone(pids, 5)? } else { for child in pids { kill_now(child) } }
+    let _ = gush.engine.start_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: why.clone() } }
+    // The same window finds the new engine by itself.
+    w.ended(1, 10)?
+    make_sure(w.last().contains("engine stopped"), "the turn ended with ${w.last()}")?
+    make_sure(words(500).starts_with(w.said()), "the text has a hole")?
+    w.in_order(w.entries[from].number)?
+    let all = window(p, "t1", 0)?
+    defer all.close()
+    all.ended(2, 10)?
+    all.in_order(1)?
+    w.say("t1", "m2", "hello")
+    w.ended(2, 10)?
+    "after ${w.said().len()} letters"
+}
+
+priv fn half_line(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "count 200 1")
+    w.ended(1, 10)?
+    let before = w.entries.len()
+    end_engine(p)
+    let path = gush.engine.history_path(gush.engine.thread_folder(p.data, "t1"))
+    let whole = std.sys.Fs.read_text(path) catch { _ => fail Wrong { what: "no history file" } }
+    std.sys.write_text(path, "$whole{\"type\":\"Entry\",\"entry\":{\"thread\":\"t1\",\"numb") catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write" } }
+    let _ = gush.engine.start_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: why.clone() } }
+    w.say("t1", "m2", "hello")
+    w.ended(2, 10)?
+    w.in_order(1)?
+    let all = window(p, "t1", 0)?
+    defer all.close()
+    all.ended(2, 10)?
+    make_sure(all.entries == w.entries && all.entries.len() > before, "the history changed")?
+    ""
+}
+
+priv fn noisy(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "noise 5000")
+    w.ended(1, 20)?
+    make_sure(w.said() == "still here", "it said ${w.said()}")?
+    ""
+}
+
+priv fn clean_env(p: Place) -> str needs { Everything } fails { Wrong } {
+    end_engine(p)
+    let said = run_own(p, "start", ["CLAUDECODE=1", "CLAUDE_CODE_ENTRYPOINT=cli", "CLAUDE_CODE_SESSION_ID=x", "GUSH_CHECK_KEEP=1"])?
+    make_sure(said.contains("started"), "start said $said")?
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "env")
+    w.ended(1, 10)?
+    make_sure(w.said().contains("GUSH_CHECK_KEEP") && w.said().contains("PRETEND_SET") && !w.said().contains("CLAUDE"), "the agent sees ${w.said()}")?
+    ""
+}
+
+/// Every window gets the lists, a new one at once, and a change while someone chooses comes through by itself.
+priv fn models(p: Place) -> str needs { Everything } fails { Wrong } {
+    let a = opened(p, "t1")?
+    defer a.close()
+    let first = list_of(mut a, .None, { l => l.agent == .Codex })?
+    make_sure([m.name.clone() for m in first.models] == ["Pretend One", "Pretend Two"], "the first list was $first")?
+    let long = list_of(mut a, .None, { l => l.agent == .OpenCode })?
+    make_sure(long.models.len() == 450 && long.models[10].free && long.models[1].efforts == ["low", "high"], "the long list has ${long.models.len()} models")?
+    let none = list_of(mut a, .None, { l => l.agent == .OhMyPi })?
+    make_sure(none.models.is_empty() && !none.problem.is_empty(), "an agent that said nothing gave $none")?
+    make_sure((try std.sys.write_text(gush.link.join(p.data, "pretend-models.txt"), "Pretend Three")).is_ok(), "couldn't write the file")?
+    std.sys.Clock.sleep(std.time.millis(3200))
+    let next = list_of(mut a, .Some(.Codex), { l => l.agent == .Codex && l.models.len() == 1 })?
+    make_sure(next.models[0].name == "Pretend Three", "the changed list was $next")?
+    // Changed settings are noticed without anyone asking. This one's own folder is made up, so nothing real is touched.
+    end_engine(p)
+    let home = gush.link.join(p.data, "home")
+    make_sure((try std.sys.Fs.make_dir_all(gush.link.join(home, ".codex"))).is_ok(), "couldn't make a folder")?
+    let _ = run_own(p, "start", ["USERPROFILE=$home", "HOME=$home"])?
+    let _ = list_of(mut a, .None, { l => l.agent == .Codex })?
+    std.sys.Clock.sleep(std.time.millis(2000))
+    make_sure((try std.sys.write_text(gush.link.join(p.data, "pretend-models.txt"), "Pretend Four")).is_ok() && (try std.sys.write_text(gush.link.join(home, ".codex/config.toml"), "x = 1")).is_ok(), "couldn't write the files")?
+    let noticed = list_of(mut a, .None, { l => l.agent == .Codex && l.models[0].name == "Pretend Four" })?
+    make_sure(noticed.models.len() == 1, "after the settings changed: $noticed")?
+    // The next engine knows it before it has asked anyone.
+    end_engine(p)
+    make_sure((std.sys.Fs.read_text(gush.link.join(p.data, "models.json")) ?? "").contains("Pretend Four"), "the list wasn't kept")?
+    ""
+}
+
+const LOOK: gush.core.TermAsk = .Open { rows: 12, cols: 60, ink: 0xe8e8ea, paper: 0x202124 }
+
+fn Window.term(mut w: Window, kind: gush.core.TermKind, ask: gush.core.TermAsk) { w.client.order(.Term { thread: "t1", kind, ask: ask.clone() }) }
+
+/// Typing only goes over a connection that's there.
+fn Window.ready(mut w: Window) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while w.client.engine_level() < 5 { if std.sys.Clock.now() > until { fail Wrong { what: "no connection" } }; w.look(SECOND / 50) }
+}
+
+fn Window.on_screen(w: Window) -> str {
+    let out = ""
+    for l in w.screen.lines {
+        let col: u64 = 0
+        for r in l.runs {
+            if r.text.is_empty() { continue }
+            while col < r.at { out.push(" "); col += 1 }
+            out.push(r.text)
+            col = r.to
+        }
+        out.push("\n")
+    }
+    out
+}
+
+fn Window.sees(mut w: Window, text: str, seconds: u64) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    while !w.on_screen().contains(text) {
+        if std.sys.Clock.now() > until { fail Wrong { what: "no \"$text\" in $seconds s; over: ${w.over}; ${w.problems}; it shows: ${w.on_screen()}" } }
+        w.look(SECOND / 50)
+    }
+}
+
+fn Window.sees_end(mut w: Window) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while w.over is .None {
+        if std.sys.Clock.now() > until { fail Wrong { what: "the terminal never ended; it shows: ${w.on_screen()}" } }
+        w.look(SECOND / 50)
+    }
+}
+
+/// The conversation moves to the agent's own screen and back, and a second window sees the same.
+priv fn terminal(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "hello")
+    w.ended(1, 10)?
+    w.term(.Agent, LOOK)
+    w.sees("né 漢字", 10)?
+    let red = w.screen.lines[0].runs.any({ r => r.text.contains("Pretend") && r.look & gush.core.TERM_BOLD != 0 && r.ink != 0 })
+    let swapped = w.screen.lines[1].runs.any({ r => r.text.contains("swapped") && r.paper == gush.core.TERM_AS_INK && r.ink == gush.core.TERM_AS_PAPER })
+    make_sure(red && swapped, "the colours are wrong: ${w.screen.lines[0]} ${w.screen.lines[1]}")?
+    make_sure(w.on_screen().contains("session-"), "it isn't the same conversation: ${w.on_screen()}")?
+    // Chat has to wait its turn.
+    w.say("t1", "m2", "not now")
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while w.problems.is_empty() && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    make_sure(w.problems.any({ t => t.contains("open in its terminal") }), "a message was taken: ${w.problems} ${w.last()}")?
+    let b = window(p, "t1", 0)?
+    defer b.close()
+    b.term(.Agent, LOOK)
+    b.sees("swapped", 10)?
+    let t0 = std.sys.Clock.now()
+    w.term(.Agent, .Type { text: "tide" })
+    w.sees("> tide", 5)?
+    let echo = std.sys.Clock.now() - t0
+    w.term(.Agent, .Press { key: "Enter" })
+    w.sees("you said tide", 5)?
+    b.sees("you said tide", 5)?
+    let before = w.pictures
+    w.term(.Agent, .Paste { text: "flood" })
+    w.term(.Agent, .Press { key: "Enter" })
+    w.sees("you said flood", 30)?
+    let many = w.pictures - before
+    w.term(.Agent, .Wheel { by: 3, row: 0, col: 0 })
+    let scrolled = std.sys.Clock.now() + 5 * SECOND
+    while w.screen.back != 3 && std.sys.Clock.now() < scrolled { w.look(SECOND / 50) }
+    make_sure(w.screen.back == 3 && w.screen.above > 100, "it's scrolled ${w.screen.back} of ${w.screen.above}")?
+    w.term(.Agent, .Size { rows: 20, cols: 80 })
+    while w.screen.rows != 20 && std.sys.Clock.now() < scrolled { w.look(SECOND / 50) }
+    make_sure(w.screen.rows == 20 && w.screen.cols == 80, "its size is ${w.screen.rows} by ${w.screen.cols}")?
+    w.term(.Agent, .Type { text: "bye" })
+    w.term(.Agent, .Press { key: "Enter" })
+    w.sees_end()?
+    w.say("t1", "m3", "hello again")
+    w.ended(2, 10)?
+    make_sure(w.entries.any({ e => e.what is .Notice { text } && text.contains("open in its terminal") }), "nothing in the chat says so")?
+    "a letter shows after ${echo / 1_000_000} ms; 20,000 lines came in $many pictures"
+}
+
+/// The person's own shell in the project's folder, next to the chat. It goes on without a window.
+priv fn shell(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    let first: Result<(), Wrong> = try {
+        w.ready()?
+        w.term(.Shell, LOOK)
+        w.term(.Shell, .Type { text: "echo tide-$((40+2))" })
+        w.term(.Shell, .Press { key: "Enter" })
+        w.sees("tide-42", 25)?
+    }
+    w.close()
+    if first is .Err(e) { fail e }
+    let b = window(p, "t1", 0)?
+    defer b.close()
+    b.term(.Shell, LOOK)
+    b.sees("tide-42", 10)?
+    b.say("t1", "m1", "hello")
+    b.ended(1, 10)?
+    b.term(.Shell, .Close)
+    b.sees_end()?
+    ""
+}
+
+/// Waits for a list that fits, asking for them again now and then.
+priv fn list_of(mut w: Window, agent: Option<gush.core.Agent>, fits: |gush.core.ModelList| -> bool) -> gush.core.ModelList needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Wrong } {
+    let until = std.sys.Clock.now() + 15 * SECOND
+    let asked: u64 = 0
+    while std.sys.Clock.now() < until {
+        if std.sys.Clock.now() > asked + SECOND { asked = std.sys.Clock.now(); w.client.ask(.Models { agent }) }
+        for m in w.client.wait(50_000_000) { if m is .Models { list } && fits(list) { return list.clone() } }
+    }
+    fail Wrong { what: "the list of models didn't come" }
+}
+
+priv fn project_said(mut w: Window, folder: str, fits: |gush.core.ProjectLook| -> bool, what: str) -> gush.core.ProjectLook needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Wrong } {
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while std.sys.Clock.now() < until {
+        for m in w.client.wait(50_000_000) { if m is .Project { look } && look.folder == folder && fits(look) { return look.clone() } }
+    }
+    fail Wrong { what: "it never said $what" }
+}
+
+priv fn second_window(p: Place) needs { Everything } fails { Wrong } {
+    let b = window(p, "t2", 0)?
+    defer b.close()
+    b.client.ask(.Projects { folders: [p.work.clone()] })
+    let _ = project_said(mut b, p.work, { l => l.branch == "night-boats" && l.counted }, "a second window the same")?
+}
+
+/// A picture someone chose comes instead of the one that was found, letters come as no picture, and then it's the found one again.
+priv fn chosen_picture(mut w: Window, p: Place, found: str) needs { Everything } fails { Wrong } {
+    let own = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><circle cx='4' cy='4' r='4' fill='#654321'/></svg>"
+    make_sure(put(p, "mine.svg", own), "couldn't write the picture")?
+    let mine = std.enc.base64_str(std.bytes.of_str(own).view_of(), .Standard)
+    let first = std.enc.base64_str(std.bytes.of_str(found).view_of(), .Standard)
+    for (picture, wanted) in [(gush.link.join(p.work, "mine.svg"), mine), (gush.core.ITS_LETTERS.clone(), ""), ("", first.clone()), (gush.link.join(p.work, "gone.svg"), first.clone())] {
+        w.client.ask(.List { ask: .Project { project: gush.core.ListedProject { folder: p.work.clone(), name: "work", awake: true, picture: picture.clone() } } })
+        let came = false
+        let until = std.sys.Clock.now() + 15 * SECOND
+        while !came && std.sys.Clock.now() < until { for m in w.client.wait(50_000_000) { if m is .Logo { logo } && logo.folder == p.work { came = logo.data == wanted } } }
+        make_sure(came, "the picture '$picture' never came")?
+    }
+    std.sys.Fs.remove(gush.link.join(p.work, "mine.svg")) ?? ()
+}
+
+/// A project's branch, its changes while its page is open, and its logo. A second window gets the same at once.
+priv fn projects(p: Place) -> str needs { Everything } fails { Wrong } {
+    git_for(p, ["init", "-q", "-b", "main"])?
+    git_for(p, ["config", "user.email", "check@example.com"])?
+    git_for(p, ["config", "user.name", "Check"])?
+    let picture = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><rect width='9' height='9' fill='#123456'/></svg>"
+    make_sure(put(p, "logo.svg", picture), "couldn't write the logo")?
+    let w = window(p, "t1", 0)?
+    defer w.close()
+    let bare = gush.link.join(p.data, "nothing-here")
+    w.client.ask(.Projects { folders: [p.work.clone(), bare.clone()] })
+    let logo: Option<gush.core.Logo> = .None
+    let branch = ""
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while (logo is .None || branch.is_empty()) && std.sys.Clock.now() < until {
+        for m in w.client.wait(50_000_000) {
+            if m is .Logo { logo: l } && l.folder == p.work { logo = .Some(l.clone()) }
+            if m is .Project { look } && look.folder == p.work { branch = look.branch.clone() }
+        }
+    }
+    make_sure(branch == "main", "the branch was '$branch'")?
+    make_sure(logo is .Some(l) && l.from == "logo.svg" && l.data == std.enc.base64_str(std.bytes.of_str(picture).view_of(), .Standard), "the logo was $logo")?
+    chosen_picture(mut w, p, picture)?
+    git_for(p, ["checkout", "-q", "-b", "night-boats"])?
+    let began = std.sys.Clock.now()
+    let _ = project_said(mut w, p.work, { l => l.branch == "night-boats" }, "the new branch")?
+    let took = (std.sys.Clock.now() - began) / 1_000_000
+    w.client.ask(.Projects { folders: [p.work.clone(), bare], open: p.work.clone() })
+    let look = project_said(mut w, p.work, { l => l.counted }, "how much changed")?
+    make_sure(look.changed == 1 && look.pulls.is_empty(), "the look was $look")?
+    second_window(p)?
+    // It gets the place of the one before it, and still has to hear everything.
+    second_window(p)?
+    "a new branch shows after $took ms"
+}
+
+/// Looks at a real git project, commits part of it, and pushes that to a server of its own.
+priv fn changes(p: Place) -> str needs { Everything } fails { Wrong } {
+    let server = gush.link.join(p.data, "server.git")
+    git_for(p, ["init", "-q", "-b", "main"])?
+    git_for(p, ["config", "user.email", "check@example.com"])?
+    git_for(p, ["config", "user.name", "Check"])?
+    git_for(p, ["init", "-q", "--bare", server.clone()])?
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "count 2 5")
+    w.ended(1, 10)?
+    make_sure(put(p, "a.txt", "one\ntwo\n") && put(p, "b ü.txt", "x\n") && put(p, "[c].txt", "c\n"), "couldn't write the files")?
+    let first = looked(mut w)?
+    make_sure(first.git && first.files.len() == 3 && first.files.all({ f => f.fresh && f.added > 0 }) && first.commits.is_empty(), "the first look was $first")?
+    let done = repo_said(mut w, .Commit { says: "- First \"one\"", paths: ["a.txt", "b ü.txt"], fresh: ["a.txt", "b ü.txt"] })?
+    make_sure(done == .Committed { problem: "" }, "committing said $done")?
+    let second = looked(mut w)?
+    make_sure(second.files.len() == 1 && second.files[0].path == "[c].txt" && second.commits.len() == 1 && second.commits[0].says == "- First \"one\"" && !second.can_push, "after the commit: $second")?
+    // Someone made one file ready themselves. A commit of another one leaves that alone.
+    git_for(p, ["add", "[[]c].txt"])?
+    make_sure(put(p, "a.txt", "one\nTWO\n"), "couldn't write the file")?
+    let lines = repo_said(mut w, .Lines { path: "a.txt", fresh: false })?
+    make_sure(lines is .Lines { lines: all, .. } && [l.kind for l in all] == [.Same, .Removed, .Added], "the lines were $lines")?
+    let _ = repo_said(mut w, .Commit { says: "Second", paths: ["a.txt"], fresh: [] })?
+    git_for(p, ["remote", "add", "origin", server])?
+    let third = looked(mut w)?
+    make_sure(third.files.len() == 1 && third.files[0].kind == .New && !third.files[0].fresh && third.can_push && third.unpushed == 2, "before the push: $third")?
+    let sent = repo_said(mut w, .Push)?
+    make_sure(sent == .Pushed { problem: "" }, "pushing said $sent")?
+    let last = looked(mut w)?
+    make_sure(last.unpushed == 0 && last.commits.all({ c => c.pushed }), "after the push: $last")?
+    // A commit the project's own check refuses says why, and new files go back to how they were.
+    let hook = gush.link.join(p.work, ".git/hooks/pre-commit")
+    make_sure((try std.sys.write_text(hook, "#!/bin/sh\necho 'The tests failed' >&2\nexit 1\n")).is_ok() && put(p, "d.txt", "d\n"), "couldn't write the hook")?
+    if !(std.os.target() is .Windows) {
+        let allow = std.sys.command("chmod")
+        allow.args = ["+x", hook.clone()]
+        let _ = std.sys.Process.run_status(allow) catch { std.sys.IoError { .. } => fail Wrong { what: "chmod couldn't be started" } }
+    }
+    let refused = repo_said(mut w, .Commit { says: "No", paths: ["d.txt"], fresh: ["d.txt"] })?
+    make_sure(refused is .Committed { problem } && problem.contains("The tests failed"), "the refused commit said $refused")?
+    let after = looked(mut w)?
+    make_sure(after.files.any({ f => f.path == "d.txt" && f.fresh }), "after the refused commit: $after")?
+    ""
+}
+
+priv fn put(p: Place, name: str, text: str) -> bool needs { std.sys.Fs } { (try std.sys.write_text(gush.link.join(p.work, name), text)).is_ok() }
+
+priv fn git_for(p: Place, args: Vec<str>) needs { std.sys.Process } fails { Wrong } {
+    let cmd = std.sys.command("git")
+    cmd.args = args.clone()
+    cmd.cwd = p.work.clone()
+    cmd.timeout_ns = 20 * SECOND
+    let o = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail Wrong { what: "git couldn't be started" } }
+    if !(o.status is .Code { code } && code == 0) { fail Wrong { what: "git ${std.text.join(args, " ")} said ${o.stderr}" } }
+}
+
+priv fn repo_said(mut w: Window, ask: gush.core.RepoAsk) -> gush.core.RepoSays needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Wrong } {
+    w.client.order(.Repo { thread: "t1", ask: ask.clone() })
+    let until = std.sys.Clock.now() + 20 * SECOND
+    while std.sys.Clock.now() < until {
+        for m in w.client.wait(50_000_000) {
+            let .Repo { says, .. } = m else { continue }
+            // A look that follows a commit by itself can come in between.
+            let same = match ask { .Look => says is .Looked { .. }, .Lines { .. } => says is .Lines { .. }, .Commit { .. } => says is .Committed { .. }, .Push => says is .Pushed { .. } }
+            if same { return says.clone() }
+        }
+    }
+    fail Wrong { what: "no answer to $ask" }
+}
+
+/// Two looks: the first may have begun before whatever was just done.
+priv fn looked(mut w: Window) -> gush.core.RepoLook needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Wrong } {
+    let _ = repo_said(mut w, .Look)?
+    let says = repo_said(mut w, .Look)?
+    let .Looked { look } = says else { fail Wrong { what: "no look" } }
+    look.clone()
+}
+
+/// Choosing another effort in the middle of a thread: the agent ends, and carries on with it.
+priv fn new_choices(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "effort")
+    w.ended(1, 10)?
+    let s = setup(p, "t1")
+    s.effort = "high"
+    w.client.order(.Close { thread: "t1" })
+    w.client.order(.Open(s))
+    w.say("t1", "m2", "effort")
+    w.ended(2, 10)?
+    make_sure(w.said().contains("effort high"), "the agent said ${w.said()}")?
+    ""
+}
+
+/// Agents that npm installed as scripts, the usual kind and one that only `cmd` can run.
+priv fn scripts(p: Place) -> str needs { Everything } fails { Wrong } {
+    if !(std.os.target() is .Windows) { return "only on Windows" }
+    end_engine(p)
+    let bin = gush.link.join(p.data, "bin (1) ü")
+    let inner = gush.link.join(bin, "node_modules/pretend")
+    try {
+        std.sys.Fs.make_dir_all(inner)?
+        let _ = std.sys.Fs.copy_file(p.own, gush.link.join(inner, "pretend.exe"))?
+        let head = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"
+        std.sys.write_text(gush.link.join(bin, "usual.cmd"), "$head\"%dp0%\\node_modules\\pretend\\pretend.exe\"   %*\r\n")?
+        std.sys.write_text(gush.link.join(bin, "strange.cmd"), "$head\"%dp0%\\node_modules\\pretend\\pretend.exe\"   %* & exit /b\r\n")?
+    } catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write the scripts" } }
+    let _ = run_own(p, "start", ["PATH=${std.sys.Env.var("PATH") ?? ""};$bin"])?
+    for name in ["usual", "strange"] {
+        let w = window(p, name, 0)?
+        defer w.close()
+        let s = setup(p, name)
+        s.model = name.clone()
+        w.client.order(.Open(s))
+        w.say(name, "m1", "args")
+        w.ended(1, 10)?
+        let want = std.text.join(ODD_ARGS.to_vec(), "\n")
+        make_sure(w.said() == want, "$name passed on ${w.said()}")?
+        w.say(name, "m2", "children")
+        w.ended(2, 10)?
+        let pids = numbers(w.said()[want.len()..].clone())
+        make_sure(pids.len() == 3, "no children: ${w.last()}")?
+        w.client.order(.Close { thread: name.clone() })
+        w.look(SECOND / 10)
+        wait_gone(pids, 8)?
+    }
+    ""
+}
+
+
+priv fn cant_start(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = window(p, "t1", 0)?
+    defer w.close()
+    let s = setup(p, "t1")
+    s.model = "no-such-agent"
+    w.client.order(.Open(s))
+    w.say("t1", "m1", "hello")
+    w.ended(1, 10)?
+    let missing = if w.entries[w.entries.len() - 1].what is .Ended { problem, .. } { problem.clone() } else { "" }
+    make_sure(missing.contains("isn't installed"), "it said ${w.last()}")?
+    let other = window(p, "t2", 0)?
+    defer other.close()
+    let gone = setup(p, "t2")
+    let unknown = setup(p, "t3")
+    unknown.agent = .Antigravity
+    other.client.order(.Open(unknown))
+    gone.folder = gush.link.join(p.work, "not there")
+    other.client.order(.Open(gone))
+    other.say("t2", "m1", "hello")
+    other.ended(1, 10)?
+    make_sure(other.last().contains("isn't there"), "it said ${other.last()}")?
+    make_sure(other.problems.any({ t => t == "Gush can't run Antigravity yet." }), "an agent that can't be run was let in: ${other.problems}")?
+    missing
+}
+
+priv fn stops(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "children stubborn")
+    w.ended(1, 10)?
+    let pids = numbers(w.said())
+    pids.push(engine_pid(p)?)
+    let said = run_own(p, "engine stop", [])?
+    make_sure(said.contains("stopped"), "stop said $said")?
+    wait_gone(pids, 5)?
+    make_sure(!(std.sys.Fs.exists(gush.link.contact_path(p.data)) ?? true), "the contact file is still there")?
+    ""
+}
+
+/// Not a pass or fail so much as the numbers.
+priv fn speed(p: Place) -> str needs { Everything } fails { Wrong } {
+    std.sys.Clock.sleep(std.time.millis(500))
+    let empty = memory_kb(engine_pid(p)?)
+    let w = opened(p, "t1")?
+    defer w.close()
+    let delays: Vec<u64> = []
+    for i in 0..40 {
+        // Past the gathering of the text before it.
+        std.sys.Clock.sleep(std.time.millis(200))
+        w.entries = []
+        w.say("t1", "m$i", "time")
+        let until = std.sys.Clock.now() + 5 * SECOND
+        while w.said().is_empty() {
+            make_sure(std.sys.Clock.now() < until, "no answer")?
+            w.look(SECOND / 20)
+        }
+        let now = std.sys.Clock.wall().ns
+        let then = std.num.parse_i64(w.said()) ?? now
+        delays.push(((now - then) / 1000).to_u64())
+        w.ended(1, 5)?
+    }
+    delays.sort()
+    let used = memory_kb(engine_pid(p)?)
+    let middle = delays[delays.len() / 2]
+    let slow = delays[delays.len() * 9 / 10]
+    make_sure(slow < 100_000, "a line took $slow µs to arrive")?
+    "an agent's line reaches a window in $middle µs, 9 in 10 within $slow µs; the engine uses $empty KB alone, $used KB with one agent"
+}
+
+/// Messages sent while the agent works: they wait in order, can be taken back, and take new choices with them.
+priv fn waits(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "count 60 20")
+    w.say("t1", "m2", "effort")
+    w.say("t1", "m3", "never this")
+    w.say("t1", "m4", "last one")
+    w.say("t1", "m2", "effort")
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while w.said().is_empty() && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    let s = setup(p, "t1")
+    s.effort = "high"
+    w.client.order(.Open(s))
+    w.client.order(.TakeBack { thread: "t1", id: "m3" })
+    w.ended(3, 15)?
+    w.in_order(1)?
+    let went: Vec<str> = []
+    let waited: Vec<str> = []
+    for e in w.entries { if e.what is .Sent { id, .. } { went.push(id.clone()) }; if e.what is .Waits { id, .. } { waited.push(id.clone()) } }
+    make_sure(went == ["m1", "m2", "m4"] && waited == ["m2", "m3", "m4"], "it sent $went, and $waited waited")?
+    make_sure(w.said().starts_with(words(60)), "the first turn was cut short: ${w.said()}")?
+    make_sure(w.said().contains("effort high") && w.said().contains("you said: last one") && !w.said().contains("never this"), "it said ${w.said()}")?
+    // After something went wrong, what waits stays until someone writes again.
+    w.say("t1", "m5", "die")
+    w.say("t1", "m6", "still here?")
+    w.ended(4, 10)?
+    w.look(SECOND / 2)
+    make_sure(!w.said().contains("still here?"), "it went on by itself after an error")?
+    w.say("t1", "m7", "and this")
+    w.ended(6, 15)?
+    make_sure(w.said().contains("you said: still here?you said: and this"), "the order is wrong: ${w.said()}")?
+    ""
+}
+
+/// One of the messages that wait goes first, and the agent stops for it. The others keep their order.
+priv fn goes_now(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "count 2000 20")
+    for (id, text) in [("m2", "two"), ("m3", "three"), ("m4", "four")] { w.say("t1", id, text) }
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while w.said().is_empty() && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    w.client.order(.SendNow { thread: "t1", id: "m4" })
+    w.client.order(.SendNow { thread: "t1", id: "never" })
+    w.ended(4, 15)?
+    w.in_order(1)?
+    let went: Vec<str> = []
+    for e in w.entries { if e.what is .Sent { id, .. } { went.push(id.clone()) } }
+    make_sure(went == ["m1", "m4", "m2", "m3"], "it sent $went")?
+    make_sure(!w.said().contains(words(2000)), "the first turn wasn't stopped")?
+    ""
+}
+
+/// The files of a folder, without git and with it. What the project leaves out isn't listed.
+priv fn files(p: Place) -> str needs { Everything } fails { Wrong } {
+    try {
+        for f in ["src/deep", "node_modules/x", ".hidden"] { std.sys.Fs.make_dir_all(gush.link.join(p.work, f))? }
+        for f in ["read me.md", "src/deep/boat.ts", "node_modules/x/no.js", ".hidden/no", "left.log"] { std.sys.write_text(gush.link.join(p.work, f), "x")? }
+    } catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write the files" } }
+    let w = window(p, "", 0)?
+    defer w.close()
+    let ready = std.sys.Clock.now() + 5 * SECOND
+    while !(w.client.reach() is .Ready) && std.sys.Clock.now() < ready { w.look(SECOND / 50) }
+    make_sure(listed(mut w, p.work) == ["left.log", "read me.md", "src/deep/boat.ts"], "without git it found ${w.files}")?
+    let git = std.sys.command("git")
+    git.args = ["init", "-q"]
+    git.cwd = p.work.clone()
+    if !((try std.sys.run_bytes(git, 65536)) is .Ok(o) && o.status is .Code { code } && code == 0) { return "no git here" }
+    std.sys.write_text(gush.link.join(p.work, ".gitignore"), "*.log\nnode_modules\n") catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write .gitignore" } }
+    make_sure(listed(mut w, p.work) == [".gitignore", ".hidden/no", "read me.md", "src/deep/boat.ts"], "with git it found ${w.files}")?
+    make_sure(listed(mut w, gush.link.join(p.work, "nowhere")).is_empty(), "it found files in no folder")?
+    // What the computer looks like. A made-up icon and something that isn't a picture change nothing.
+    for ask in [gush.core.ComputerAsk.Show, .Picture { data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGM8YWPDAANMcBZeDgBAEAFIQjWJLAAAAABJRU5ErkJggg==" }, .Icon { name: "pc-rack" }, .Icon { name: "teapot" }, .Picture { data: "aGVsbG8gdGhlcmU=" }, .Show] { w.client.ask(.Computer { ask: ask.clone() }) }
+    let looked = std.sys.Clock.now() + 5 * SECOND
+    while w.looks.len() < 4 && std.sys.Clock.now() < looked { w.look(SECOND / 50) }
+    make_sure(w.looks.len() == 4 && !w.looks[0].system.is_empty() && w.looks[0].icon.is_empty() && w.looks[1].icon == gush.core.OWN_PICTURE && !w.looks[1].picture.is_empty() && w.looks[2].icon == "pc-rack" && w.looks[2].picture.is_empty() && w.looks[3] == w.looks[2], "the computer looks like ${w.looks.len()} things")?
+    // An agent that can be asked, one that can't, and what's kept for the next time.
+    for (a, want) in [(gush.core.Agent.Claude, "/tide /timetable-check"), (.Codex, "$$tide $$timetable-check"), (.OpenCode, "")] {
+        w.skills = []
+        w.client.ask(.Skills { agent: a, folder: p.work.clone() })
+        let until = std.sys.Clock.now() + (if want.is_empty() { SECOND } else { 10 * SECOND })
+        while w.skills.is_empty() && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+        let got = if w.skills.is_empty() { "" } else { std.text.join([k.put.clone() for k in w.skills[0].all], " ") }
+        make_sure(got == want, "${a.title()} has: $got")?
+    }
+    ""
+}
+
+priv fn listed(mut w: Window, folder: str) -> Vec<str> needs { Everything } {
+    w.files = []
+    w.client.ask(.Files { folder: folder.clone() })
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while w.files.is_empty() && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    if w.files.is_empty() { return ["nothing came"] }
+    let all = w.files[0].files.clone()
+    all.sort()
+    all
+}
+
+/// Chats from before: made-up files in a made-up home, and two agents that are asked. None of the files may change.
+priv fn past_chats(p: Place) -> str needs { Everything } fails { Wrong } {
+    end_engine(p)
+    let home = gush.link.join(p.data, "home")
+    let .Some(place) = gush.harness.past_place(.Claude, p.work) else { fail Wrong { what: "no place" } }
+    let claude = gush.link.join(home, place.folder)
+    let pi = gush.link.join(home, ".pi/agent/sessions/--ours--")
+    let other = gush.link.join(home, ".pi/agent/sessions/--theirs--")
+    let file = gush.link.join(claude, "claude-1.jsonl")
+    let cwd = std.json.encode(p.work)
+    let many = ""
+    for i in 0..200 { many.push("{\"type\":\"user\",\"message\":{\"content\":\"question $i\"}}\n{\"type\":\"assistant\",\"message\":{\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"answer $i\"}]}}\n") }
+    try {
+        for f in [claude.clone(), pi.clone(), other.clone()] { std.sys.Fs.make_dir_all(f)? }
+        std.sys.write_text(file, many)?
+        std.sys.write_text(gush.link.join(claude, "broken.jsonl"), "{\"type\":\"us")?
+        std.sys.write_text(gush.link.join(pi, "2026_pi-1.jsonl"), "{\"type\":\"session\",\"id\":\"pi-1\",\"cwd\":$cwd}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"From Pi\"}]}}\n")?
+        std.sys.write_text(gush.link.join(other, "2026_pi-2.jsonl"), "{\"type\":\"session\",\"id\":\"pi-2\",\"cwd\":\"/elsewhere\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Not ours\"}]}}\n")?
+    } catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write the chats" } }
+    let _ = run_own(p, "start", ["USERPROFILE=$home", "HOME=$home"])?
+    let w = window(p, "back", 0)?
+    defer w.close()
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while !(w.client.reach() is .Ready) && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    w.client.ask(.Past { folder: p.work.clone() })
+    until = std.sys.Clock.now() + 20 * SECOND
+    while w.past.len() < 5 && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    let titles: Vec<str> = []
+    for l in w.past { for c in l.chats { titles.push("${c.agent.title()}: ${c.title}") } }
+    make_sure(titles == ["Claude Code: question 0", "Pi: From Pi", "Codex: Look at the harbour lights", "OpenCode: Paint the pier"], "it found $titles")?
+    // One is opened, with a message sent before its words are in. The words still come first.
+    let s = gush.core.Setup { thread: "back", agent: .Claude, folder: p.work.clone(), session: "claude-1" }
+    w.client.order(.BringBack(s))
+    w.client.order(.Follow { thread: "back", after: 0 })
+    w.say("back", "m1", "session")
+    w.ended(1, 15)?
+    let earlier: Vec<str> = []
+    let first_sent: u64 = 0
+    for e in w.entries {
+        if e.what is .Earlier { text, .. } { earlier.push(text.clone()); make_sure(first_sent == 0, "the new message came before the old ones")? }
+        if e.what is .Sent { .. } && first_sent == 0 { first_sent = e.number }
+    }
+    make_sure(earlier.len() == 120 && earlier[119] == "answer 199", "${earlier.len()} pieces came back")?
+    make_sure(w.entries.any({ e => e.what is .Notice { text } && text.contains("last part") }), "it doesn't say that there was more")?
+    make_sure(w.said().contains("claude-1"), "the agent didn't carry on with it: ${w.said()}")?
+    make_sure((std.sys.Fs.read_text(file) ?? "") == many, "the agent's own file changed")?
+    // It's Gush's own now, so it isn't offered any more.
+    w.past = []
+    w.client.ask(.Past { folder: p.work.clone() })
+    until = std.sys.Clock.now() + 20 * SECOND
+    while w.past.len() < 5 && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    make_sure(!w.past.any({ l => l.agent == .Claude && !l.chats.is_empty() }), "it's offered twice")?
+    ""
+}

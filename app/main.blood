@@ -1,0 +1,454 @@
+/// Starts Gush.
+///
+///   gush --sample                               opens it with made-up projects, for checking the look
+///   gush [--theme NAME] [--light] [--idle]      opens the window; --idle has no thread working, for measuring
+///   gush --shot SCREEN [--light] [--small] [--theme NAME] [--at SECONDS] [--point X Y [--after MS] [--left]] --to FILE.png  draws one screen off-screen, for checking the look
+namespace gush
+
+priv struct Ask { shot: str = "", to: str = "", light: bool = false, idle: bool = false, sample: bool = false, theme: str = "", moment: f32 = 3.0, w: f32 = 1440.0, h: f32 = 900.0, x: f32 = -1.0, y: f32 = -1.0, after: f32 = 400.0, left: bool = false }
+
+priv fn read_args(args: [str]) -> Ask {
+    let a = Ask {}
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--shot" && i + 1 < args.len() { i += 1; a.shot = args[i].clone() }
+        else if args[i] == "--to" && i + 1 < args.len() { i += 1; a.to = args[i].clone() }
+        else if args[i] == "--small" { a.w = 860.0; a.h = 560.0 }
+        else if args[i] == "--theme" && i + 1 < args.len() { i += 1; a.theme = args[i].clone() }
+        else if args[i] == "--point" && i + 2 < args.len() { i += 2; a.x = seconds(args[i - 1]); a.y = seconds(args[i]) }
+        else if args[i] == "--at" && i + 1 < args.len() { i += 1; a.moment = seconds(args[i]) }
+        else if args[i] == "--after" && i + 1 < args.len() { i += 1; a.after = seconds(args[i]) }
+        else if args[i] == "--left" { a.left = true }
+        else if args[i] == "--sample" { a.sample = true }
+        else if args[i] == "--idle" { a.idle = true }
+        else if args[i] == "--light" { a.light = true }
+        i += 1
+    }
+    a
+}
+
+priv fn seconds(text: str) -> f32 { (std.num.parse_f64(text) ?? 3.0).to_f32() }
+
+/// Sets the window up the way `screen` should look in a picture.
+priv fn pose(mut s: State, screen: str) {
+    // The settings were read after the sample was made, and the clock was set.
+    s.sample_accounts()
+    match screen {
+        "asks" => s.panes = [1]
+        "project-menu" | "project-menu-more" | "project-menu-name" => {
+            let at: u64 = if screen == "project-menu-more" { s.projects.len() - 1 } else { 0 }
+            update(mut s, .ShowProject(at))
+            s.menu.x = 120.0
+            s.menu.y = 236.0
+            s.menu.placed = true
+            if screen == "project-menu-name" { update(mut s, .ProjectDo(.Rename)) }
+            if screen == "project-menu-more" { s.projects[at].picture = "/a.png"; s.menu.sure = true; s.menu.note = "That file isn't a picture Gush can show. PNG, JPEG, SVG, WebP and ICO work." }
+        }
+        "changes" => s.side_open = true
+        "committed" => { s.side_open = true; s.threads[0].commit() }
+        "shell" => { s.side_open = true; s.tab = .Terminal; s.typing = .Some(.Shell); s.terms.push(sample_shell(0)) }
+        "agent-screen" => { s.panes = [4]; s.typing = .Some(.Agent); s.terms.push(sample_screen(4)) }
+        "leaving" => { s.panes = [4]; let t = sample_screen(4); t.leaving = true; s.terms.push(move t) }
+        "files" => { s.side_open = true; s.tab = .Files; s.open_folders = ["src", "src/booking", "db"] }
+        "reading" => { s.side_open = true; s.tab = .Files; s.reading = "src/booking/seats.ts" }
+        "no-site" => { s.side_open = true; s.tab = .Site; s.panes = [4] }
+        "split" => { s.panes = [0, 1]; s.focus = 1; s.write_in = .Some(1) }
+        "new" => s.page = .New
+        "search" => s.over = .Search
+        "some-agents" => { s.with_agents(3); s.page = .Settings; s.settings_page = .Agents; s.installing = [.Pi]; s.install_said = [(.OhMyPi, "The download didn't work.")]; let c = s.settings.choice(.OpenCode); c.on = false; s.settings.set_choice(move c, AGENTS) }
+        "some-models" => { s.with_agents(3); update(mut s, .NewIn(0)); update(mut s, .Pick(.Model)) }
+        "one-agent" => { s.with_agents(1); update(mut s, .NewIn(0)); update(mut s, .Pick(.Model)) }
+        "no-agents" => { s.with_agents(0); s.page = .Welcome; s.step = 1 }
+        "search-add" => { s.page = .AddProject; update(mut s, .Move { down: true }); s.threads[1].title = "Can you look at the images in this project's theme and tell me what each of them is for"; update(mut s, .ToggleSearch); for _ in 0..4 { update(mut s, .Move { down: true }) } }
+        "computers" => s.page = .Computers
+        "looks" => { s.page = .Computers; s.look_of = .Some("This PC"); s.computers[1].look = gush.core.ComputerLook { system: "ubuntu" } }
+        "site" => { s.side_open = true; s.tab = .Site }
+        "deploy" => { s.side_open = true; s.tab = .Site; s.env = 1; s.asking = .Some(.Deploy) }
+        "deploying" => { s.side_open = true; s.tab = .Site; s.env = 1; s.sample_run(false) }
+        "stopped" => { s.side_open = true; s.tab = .Site; s.env = 1; s.sample_run(true) }
+        "settings" => { s.page = .SiteSettings; s.part = .Environment(1) }
+        "general" => s.page = .Settings
+        "app-icon" => { s.page = .Settings; s.settings_page = .General; s.settings.icon = "Blood" }
+        "agents" => { s.page = .Settings; s.settings_page = .Agents; s.open_agent = .Some(.Codex); s.open_row = "model" }
+        "subagents" => { s.page = .Settings; s.settings_page = .Subagents }
+        "code" => { s.page = .Settings; s.settings_page = .Code }
+        "alerts" => { s.page = .Settings; s.settings_page = .Alerts }
+        "shortcuts" => { s.page = .Settings; s.settings_page = .Shortcuts }
+        "keys" => { s.page = .Settings; s.settings_page = .Shortcuts; s.asked_keys = .Files; s.over = .Keys; s.keys_said = s.settings.set_keys(.Files, gush.core.Keys { key: "k", cmd: true }) }
+        "steps" => { s.page = .SiteSettings; s.part = .Steps }
+        "add" => s.page = .AddProject
+        "add-search" => { s.page = .AddProject; s.adding = "ts" }
+        "projects" => { s.page = .Settings; s.settings_page = .Projects; s.sample_sources() }
+        "projects-open" => { s.page = .Settings; s.settings_page = .Projects; s.sample_sources(); s.open_row = "source-C:\\Sites" }
+        "project-rows" => { s.page = .Settings; s.settings_page = .Projects; s.settings.sources = [] }
+        "asleep" => { s.sample_sources(); s.many_projects() }
+        "peek" => { s.sample_sources(); s.many_projects(); s.peek = .Some("C:\\Sites") }
+        "peek-find" => { s.sample_sources(); s.many_projects(); s.peek = .Some("C:\\Sites"); s.peek_find = "ma" }
+        "holds" => { s.page = .AddProject; s.holds = .Some(("C:\\Sites", 12)) }
+        "size-said" => { s.settings.size = 130; s.size_said_ms = s.now_ms + 60_000 }
+        "many" => { s.many_projects(); s.page = .New; s.over = .Pick; s.picking = .Project }
+        "hover-empty" => { s.projects[0].awake = true; for i in 0..s.threads.len() { if s.threads[i].project == 0 { s.threads[i].closed = true; s.threads[i].status = .Idle } } }
+        "folded" => for i in 0..s.projects.len() { s.projects[i].folded = i != 1 }
+        "small-rows" => { s.settings.rows.small = true; s.projects[1].folded = true }
+        "finished" => s.panes = [4]
+        "failed" => s.panes = [5]
+        "three" => { s.panes = [0, 1, 4]; s.focus = 1 }
+        "model" => { s.page = .New; update(mut s, .Pick(.Model)) }
+        "model-many" => { s.many_models(); s.page = .New; update(mut s, .Pick(.Model)) }
+        "model-find" => { s.many_models(); s.page = .New; update(mut s, .Pick(.Model)); s.menu_query = "gem free" }
+        "model-thread" => update(mut s, .Pick(.Model))
+        "stars" => { s.many_models(); s.page = .New; update(mut s, .Pick(.Model)); update(mut s, .PickModel(3)); for i in [0u64, 4, 6] { let r = s.model_rows()[i].model; let id = s.list_of(s.model_agent()).models[r].id.clone(); update(mut s, .Star(id)) }; let d = s.model_rows()[1].model; let id = s.list_of(s.model_agent()).models[d].id.clone(); update(mut s, .MakeDefault(id)); s.at = 0 }
+        "waiting" => {
+            s.threads[0].next = [("a", "Do the same in the refund code"), ("b", "Write down in the readme how the seat check works now, with a short example, so the next person knows")]
+            s.threads[0].files = ["C:\\Sites\\harbour-booking\\docs\\seats.md", "C:\\Pictures\\the plan of the ferry.png"]
+            s.threads[0].draft = "One more thing. The office also sells seats by phone, and those go through the old page.\n\nPlease check whether that one has the same problem, and tell me before you change anything there."
+        }
+        "pictures" | "picture-open" => {
+            s.threads[4].items.push(.Steps { steps: [picture_step("shots/before.png", "bands", 1440, 700), picture_step("shots/after.png", "bands", 1440, 700)], took: "2s", open: false })
+            s.threads[4].items.push(.Says { text: "The new page lines up. The old one was 8 points too far left." })
+            s.threads[4].items.push(.You { text: gush.core.with_files("Make it look like this one", ["${s.art.folder}/app/mountains.png"]) })
+            s.threads[4].items.push(.Steps { steps: [picture_step("shots/last.png", "one", 1440, 900)], took: "1s", open: false })
+            s.threads[4].files = ["C:\\Sites\\harbour-booking\\docs\\seats.md", "${s.art.folder}/app/mountains.png"]
+            s.panes = [4]
+            if screen == "picture-open" { let all = s.shots_in(4, [picture_step("shots/before.png", "bands", 1440, 700), picture_step("shots/after.png", "bands", 1440, 700)]); update(mut s, .View { all, at: 1 }) }
+        }
+        "names" => { s.write_in = .Some(0); update(mut s, .Write { side: 0, first: 0, ask: .Put("Compare it with @src/booking/refund.ts and #Sync notes") }); update(mut s, .TakeOffer(0)); update(mut s, .Write { side: 0, first: 0, ask: .Put("then look at @se") }) }
+        "writing" => { s.threads[0].items = [gush.core.Item.You { text: "How do the sailings differ?" }, .Says { text: "Here's what each sailing holds, from the [timetable guide](https://example.com/timetable):\n\n| Sailing | Leaves | Seats | Notes |\n|:--|--:|--:|:--|\n| **Morning** | 07:40 | 120 | Runs every day, also in winter |\n| Noon | 12:05 | 80 | Uses `small_boat`, so bikes only when there is room left on the lower deck |\n| Evening | 18:30 | 120 | Weekends only |\n\n1. Check the seats before the payment\n2. Hold them for ten minutes\n   - Longer when the bank is slow\n   - Never past the time it leaves\n\n> A booking that isn't paid lets go of its seats.\n\n```ts\n// Holds seats, or says how many are left.\nexport async function hold(sailing: Sailing, seats: number) {\n  const left = sailing.capacity - sailing.booked\n  if (left < seats) return { ok: false, left, why: \"full\" }\n  return { ok: true, until: Date.now() + 10 * 60_000 }\n}\n```" }]; s.threads[0].status = .Idle; s.threads[0].tokens = 172_000; s.threads[0].room = 200_000 }
+        "skills" => { s.write_in = .Some(0); update(mut s, .Write { side: 0, first: 0, ask: .Put("/co") }) }
+        "names-new" => { s.page = .New; s.write_in = .Some(0); update(mut s, .Write { side: 0, first: 0, ask: .Put("Do what we did in #") }) }
+        "named" => {
+            let t = gush.core.Callable { number: 1, label: s.threads[0].title.clone() }
+            s.threads[4].items.push(.You { text: gush.core.with_threads("Check @src/booking/refund.ts the way you did in #${t.label}, and leave `@media` alone.", [t.clone()]) })
+            s.panes = [4]
+        }
+        "drop" => { s.panes = [0, 1]; s.drop_on = .Some(1); s.drop_n = 3; s.threads[1].files = ["C:\\Sites\\harbour-booking\\docs\\seats.md"] }
+        "drop-new" => { s.page = .New; s.drop_on = .Some(0); s.drop_n = 1 }
+        "prompt" => { s.side_open = true; s.tab = .Terminal; s.typing = .Some(.Shell); let t = sample_shell(0); t.view.lines = [prompt_row()]; s.terms.push(move t) }
+        "long" => { let many: Vec<str> = []; for i in 0..40 { many.push("Line ${i + 1} of the log: seats_left=1 sailing=1840 request=${i * 7919}") }; s.threads[4].items.push(.You { text: gush.core.with_files(std.text.join(many, "\n"), ["C:\\logs\\ferry.log"]) }); s.panes = [4]; s.threads[4].draft = std.text.join(many, "\n") }
+        "past" | "past-find" | "past-all" => {
+            s.page = .New
+            s.sample_past()
+            if screen == "past-all" { s.past_all = true }
+            if screen == "past-find" { s.past_find = .Some("ti") }
+        }
+        "usage-fold" => s.settings.usage_folded = true
+        "usage-hot" => s.settings.use_account(.Claude, "old")
+        "usage-old" => s.accounts[0].at_ms = s.now_ms - 40 * 60_000
+        "accounts" => update(mut s, .ShowAccounts)
+        "accounts-point" => update(mut s, .ShowAccounts)
+        "accounts-out" => { update(mut s, .ShowAccounts); update(mut s, .AccountDo { agent: .Claude, account: "work", what: .TakeOut }) }
+        "accounts-name" => { update(mut s, .ShowAccounts); update(mut s, .AccountDo { agent: .Claude, account: "old", what: .Rename }) }
+        "accounts-sign-in" => { update(mut s, .ShowAccounts); s.signing = .Some(SigningIn { agent: .Claude, account: "x", page: "https://signin.example/" }) }
+        "accounts-failed" => { update(mut s, .ShowAccounts); s.signing = .Some(SigningIn { agent: .Codex, account: "x", why: "Nobody signed in for 15 minutes." }) }
+        "accounts-page" => { s.page = .Settings; s.settings_page = .Agents; s.open_agent = .Some(.Claude) }
+        "limit" => { s.panes = [3]; s.threads[3].status = .Failed; s.accounts[0].limits[0].used = 100.0; s.accounts[0].limits[0].resets_ms = s.now_ms + 130 * 60_000 }
+        "limit-done" => { pose(mut s, "limit"); s.threads[3].status = .Idle; s.settings.drop_account(.Claude, "work") }
+        "limit-week" => { pose(mut s, "limit"); s.accounts[0].limits[1].used = 100.0; s.accounts[0].limits[1].resets_ms = s.now_ms + 54 * 3_600_000 }
+        "signed-out" => { s.panes = [3]; s.threads[3].status = .Failed; s.threads[3].cause = .SignIn; s.accounts[0].signed_out = true; s.accounts[0].limits = []; s.threads[3].items.push(.Note { text: "Not logged in. Please run /login", bad: true }) }
+        "signed-out-page" => { pose(mut s, "signed-out"); s.signing = .Some(SigningIn { agent: .Claude, account: "", page: "https://signin.example/" }) }
+        "signed-out-menu" => { pose(mut s, "signed-out"); s.accounts[1].signed_in = false; s.accounts[1].limits = []; update(mut s, .ShowAccounts) }
+        "no-plan" => { s.panes = [3]; s.threads[3].status = .Failed; s.threads[3].cause = .Plan; s.accounts[0].plan = ""; s.accounts[0].limits = [] }
+        "limit-wait" => { pose(mut s, "limit"); update(mut s, .WaitForLimit(3)) }
+        "effort" => { s.page = .New; update(mut s, .Pick(.Model)); update(mut s, .OpenHow(.Effort)) }
+        "may" => { update(mut s, .Pick(.Model)); update(mut s, .OpenHow(.May)) }
+        "runs-on" => { s.page = .New; update(mut s, .Pick(.Model)); update(mut s, .OpenHow(.Computer)) }
+        "free" => { s.panes = [1]; s.threads[1].permission = "Full access"; s.threads[1].items.push(.Ask { title: "Change jobs/refunds.py?", command: "", why: "", id: "x" }) }
+        "project" => { s.page = .New; s.over = .Pick; s.picking = .Project }
+        "many-find" => { s.many_projects(); s.page = .New; s.over = .Pick; s.picking = .Project; s.menu_query = "ta" }
+        "bare" => s.bare = true
+        "welcome" => s.page = .Welcome
+        "welcome-agent" => { s.page = .Welcome; s.step = 1 }
+        "find" => { s.over = .Search; s.query = "re"; s.at = 1 }
+        _ => {}
+    }
+}
+
+/// The saved settings. A file that can't be read is kept beside the new one, never overwritten.
+priv fn load_settings(folder: str) -> gush.core.Settings needs { std.sys.Fs, std.sys.Stdio } {
+    let path = "$folder/settings.json"
+    if !(std.sys.Fs.exists(path) ?? false) { return gush.core.Settings {} }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => { std.sys.Stdio.eprintln("Gush couldn't read $path, so it uses the usual settings."); return gush.core.Settings {} } }
+    gush.core.read_settings(text) catch { std.json.Bad { .. } => {
+        let aside = "$folder/settings-unreadable.json"
+        let kept = if write(aside, text) { "It's kept as $aside." } else { "A copy couldn't be kept." }
+        std.sys.Stdio.eprintln("Gush couldn't understand $path, so it uses the usual settings. $kept")
+        gush.core.Settings {}
+    } }
+}
+
+priv fn save_settings(folder: str, s: gush.core.Settings) needs { std.sys.Fs, std.sys.Stdio } {
+    let ready = std.sys.Fs.exists(folder) ?? false
+    if !ready { ready = make_folder(folder) }
+    if !ready || !write("$folder/settings.json", s.text()) { std.sys.Stdio.eprintln("Gush couldn't save your settings in $folder.") }
+}
+
+priv fn changed_at(folder: str) -> i64 needs { std.sys.Fs } { if (try std.sys.Fs.stat("$folder/settings.json")) is .Ok(i) { i.modified.ns } else { 0 } }
+
+/// `gush` can change the settings too. This runs before anything here changes them, so nothing it wrote is lost.
+priv fn reread(mut s: State, folder: str) needs { std.sys.Fs } {
+    let at = changed_at(folder)
+    if at == s.settings_at || at == 0 { return }
+    s.settings_at = at
+    let .Ok(now) = (try gush.core.read_settings(std.sys.Fs.read_text("$folder/settings.json") ?? "")) else { return }
+    if now == s.settings { return }
+    s.settings = move now
+    s.obey()
+}
+
+fn make_folder(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Replaces a file in one go, so a crash can't leave half of it. Says whether it worked.
+fn write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of()) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Where the fonts and icons are: beside the program once installed, or in the source while building.
+priv fn assets() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("GUSH_ASSETS") is .Some(folder) { return folder }
+    let own = program_folder()
+    for place in ["${own}assets", "${own}../assets", "${own}../Resources/assets", "assets"] { if std.sys.Fs.exists("$place/fonts") ?? false { return place.clone() } }
+    "assets"
+}
+
+priv fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> { if a is .Some(x) && b is .Some(y) { .Some(std.num.min(x, y)) } else if a is .None { b } else { a } }
+
+priv fn clock_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+priv fn minutes_in(d: std.time.DateTime) -> i64 { d.time.hour.to_i64() * 60 + d.time.minute.to_i64() }
+
+/// How far the clock on the wall here is ahead of UTC at `ms`.
+priv fn zone_ms(ms: u64) -> i64 needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: ms.to_i64() * 1_000_000 }
+    let here = std.time.local(t) catch { std.sys.IoError { .. } => return 0 }
+    let there = std.time.utc(t)
+    // Less than a day apart, so the dates only say which way.
+    let days: i64 = if here.date > there.date { 1 } else if here.date < there.date { -1 } else { 0 }
+    (days * 1440 + minutes_in(here) - minutes_in(there)) * 60_000
+}
+
+priv fn this_computer() -> gush.core.Computer {
+    match std.os.target() {
+        .Windows => gush.core.Computer { name: "This PC", system: .Windows, here: true }
+        .MacOs => gush.core.Computer { name: "This Mac", system: .Mac, here: true }
+        _ => gush.core.Computer { name: "This computer", system: .Linux, here: true }
+    }
+}
+
+/// Sends everything that piled up to the engine it's for.
+priv fn send_all(mut s: State, orders: std.sync.Channel<gush.link.ToEngine>, far: std.sync.Channel<FarAsk>, commands: std.sync.Channel<Vec<str>>) {
+    for a in std.mem.take(mut s.asks) { let _ = orders.send(a.clone()) }
+    for c in 1..s.computers.len() { for a in std.mem.take(mut s.far[c - 1].asks) { let _ = far.send(.Say { on: s.computers[c].name.clone(), message: a.clone() }) } }
+    for o in std.mem.take(mut s.orders) {
+        let c = s.order_goes(o)
+        if c == 0 { let _ = orders.send(.Order { order: o.clone() }) } else { let _ = far.send(.Say { on: s.computers[c].name.clone(), message: .Order { order: o.clone() } }) }
+    }
+    if !s.again.is_empty() { let _ = far.send(.Again(std.mem.take(mut s.again))) }
+    for w in std.mem.take(mut s.commands) { let _ = commands.send(w.clone()) }
+}
+
+/// The engine's line runs beside the window, and is started out here because a second task may not come
+/// near the window's own system calls.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let ask = read_args(args.view_of())
+        let hidden = !ask.shot.is_empty()
+        let data = gush.engine.data_folder() catch { gush.engine.Trouble { why } => { std.sys.Stdio.eprintln("Gush can't start: $why."); return 2 } }
+        let live = !hidden && !ask.sample
+        let orders = std.sync.Channel.new<gush.link.ToEngine>(0)
+        let news = std.sync.Channel.new<News>(0)
+        let folders = std.sync.Channel.new<Vec<str>>(0)
+        let far = std.sync.Channel.new<FarAsk>(0)
+        let commands = std.sync.Channel.new<Vec<str>>(0)
+        let shots = std.sync.Channel.new<ShotAsk>(0)
+        // Only drawing knows the window's size, and only a change can use it.
+        let sizes = std.sync.Channel.new<(f32, f32, f32)>(0)
+        let env = engine_env(data)
+        let ssh = gush.link.ssh_program()
+        let code: u8 = 0
+        scope {
+            let line = fork { if live { hold_line(data, env, orders, news) } }
+            let watch = fork { if live { watch_folders(folders, news) } }
+            let links = fork { if live { hold_links(data, ssh, far, news) } }
+            let draws = fork { if live { draw_shots(shots, news) } }
+            let runs = fork { if live { run_commands(env, commands, news) } }
+            provide { ui.WindowHost, TitleBar, Watch } {
+                let settings = if hidden { gush.core.Settings { colours: .Dark } } else { load_settings(data) }
+                if ask.light { settings.colours = .Light }
+                let dark = system_dark()
+                let light = settings.colours == .Light || (settings.colours == .System && !dark)
+                let look = if light { Look.paper() } else { Look.graphite() }
+                let mode: ui.SurfaceMode = if hidden { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 860.0, min_h_pt: 560.0, unified_toolbar: true } }
+                if !hidden { before_window() }
+                let sh = ui.Window.open(ask.w, ask.h, "Gush", if light { .Light } else { .Dark }, mode)
+                if !sh.is_open() { std.sys.Stdio.eprintln("Gush couldn't open a window."); code = 2 } else {
+                    defer sh.close()
+                    let folder = assets()
+                    for (slot, name) in FONT_FILES {
+                        if !sh.font(slot, "$folder/fonts/$name.ttf", 0) { std.sys.Stdio.eprintln("The font $name is missing from $folder.") }
+                    }
+                    let s = if live { begin(look, read_kept(data), this_computer()) } else { sample(look) }
+                    if live { read_looks(mut s, data) }
+                    s.now_ms = clock_ms()
+                    s.zone_ms = zone_ms(s.now_ms)
+                    if !ask.theme.is_empty() { settings.theme = ask.theme.clone() }
+                    s.settings = move settings
+                    s.system_dark = dark
+                    s.chooses = can_choose()
+                    s.settings_at = changed_at(data)
+                    s.obey()
+                    if ask.idle { for i in 0..s.threads.len() { if s.threads[i].status == .Working { s.threads[i].status = .Idle } } }
+                    for name in s.art.load(folder, 2.0) { std.sys.Stdio.eprintln("The icon $name couldn't be drawn from $folder.") }
+                    s.moment = ask.moment
+                    s.dress(sh.host_handle())
+                    let scene = ui.Scene.open<Msg>(2048, ask.w, ask.h)
+                    defer scene.close()
+                    if hidden {
+                        s.picture = true
+                        pose(mut s, ask.shot)
+                        if s.shows_themes() { s.art.small_scenes(sh.host_handle()); s.art.app_tiles(sh.host_handle()) }
+                        s.draw_logos(sh.host_handle(), 100)
+                        s.sample_shots(sh.host_handle(), folder)
+                        s.art.tint_agents(sh.host_handle(), s.look)
+                        let _ = scene.eph.focus_to(s.field_id())
+                        let kind = scene.step_host_with(s, mut sh, draw)
+                        // Pointing at the project's name, at a thread, and pressing the thread's x.
+                        let at: Option<(f32, f32)> = match ask.shot { "hover" => .Some((60.0, 152.0)), "hover-empty" => .Some((60.0, 80.0)), "accounts-point" => .Some((120.0, ask.h - 330.0)), "point" | "press" => .Some((266.0, 255.0)), _ => if ask.x >= 0.0 { .Some((ask.x, ask.y)) } else { .None } }
+                        if at is .Some((x, y)) {
+                            let now: u64 = 1_000_000_000
+                            scene.input_with(mut s, .Tick { now_ns: now }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+                            scene.input_with(mut s, .Move { x, y }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+                            // What moves needs a while: until it's there, or as long as asked to see it on the way. The same for leaving again.
+                            for leaving in [false, true] {
+                                if leaving {
+                                    if !ask.left { break }
+                                    scene.input_with(mut s, .Move { x: 700.0, y: 500.0 }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+                                }
+                                // Off-screen the time stands still, so it's moved on by hand: the same picture every time.
+                                kind = scene.step_host_with(s, mut sh, draw)
+                                for _ in 0..((if leaving || !ask.left { ask.after } else { 500.0 }) / 10.0).to_u64() {
+                                    now += 10_000_000
+                                    scene.input_with(mut s, .Tick { now_ns: now }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+                                    kind = scene.step_host_with(s, mut sh, draw)
+                                }
+                            }
+                            if ask.shot == "press" {
+                                scene.input_with(mut s, .Down { x, y }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+                                scene.input_with(mut s, .Up { x, y }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+                                kind = scene.step_host_with(s, mut sh, draw)
+                            }
+                        }
+                        let _ = sh.present_offscreen(mut scene, kind, false)
+                        code = if sh.screenshot(ask.to) { 0 } else { 1 }
+                    } else {
+                        if s.settings.opens == .NewThread { s.page = .New }
+                        if !s.settings.welcomed { s.page = .Welcome; s.art.small_scenes(sh.host_handle()) }
+                        if s.live { s.usual = usual_places(); s.settle(); s.watched = s.wanted(); let _ = folders.send(s.watched.clone()) }
+                        let _ = scene.eph.focus_to(s.field_id())
+                        let host = sh.host_handle()
+                        if s.live { wear_icon(mut s, host); wear_size(mut s, host) }
+                        scene.later.push(ui.engine.Later<Msg> { due_ns: 0, msg: .Beat(0) })
+                        run_window(mut sh, mut scene, mut s, { s, mut v =>
+                            draw(s, mut v)
+                            let size = (v.width(), v.height(), v.measure_text("0000000000", ui.Font.sized(TERM_SIZE, CODE)) / 10.0)
+                            if size.0 != s.win_w || size.1 != s.win_h || size.2 != s.cell_w { let _ = sizes.send(size) }
+                            sync_titlebar(host, s, v.width())
+                        }, { mut s, move msg, move cmds =>
+                            s.now_ms = clock_ms()
+                    s.zone_ms = zone_ms(s.now_ms)
+                            while sizes.try_recv() is .Ok(size) { s.win_w = size.0; s.win_h = size.1; if size.2 > 1.0 { s.cell_w = size.2 } }
+                            let was = s.look
+                            let worn = s.theme
+                            if s.live { reread(mut s, data) }
+                            let had = s.settings.clone()
+                            let busy = s.any_working()
+                            let due: Option<u64> = .None
+                            if msg is .Beat(n) && n == s.beats { due = s.beat(host); s.resting = due is .None }
+                            // One that was replaced by a sooner beat. It mustn't start another.
+                            let late = msg is .Beat(_) && due is .None && !s.resting
+                            update(mut s, move msg)
+                            if !s.copied.is_empty() { hand_out(host, std.mem.take(mut s.copied)) }
+                            if std.mem.take(mut s.paste_to) is .Some((thread, kind)) && ui.engine.host_clipboard_read(host) is .Some(text) && !text.is_empty() { s.term_ask(thread, kind, .Paste { text }) }
+                            if std.mem.take(mut s.paste_in) is .Some((side, as_text)) { paste_into(mut s, host, data, side, as_text) }
+                            let shots_wait = false
+                            if s.live {
+                                if !s.open_link.is_empty() {
+                                    if std.sys.Env.var_non_empty("GUSH_OPEN_TO") is .Some(path) { std.sys.write_text(path, std.mem.take(mut s.open_link)) ?? () } else { open_page(mut s) }
+                                }
+                                choose_folder(mut s, host)
+                                check_folder(mut s)
+                                keep_picture(mut s, data)
+                                if s.joining.step == .Typing && !s.joining.read { s.joining.read = true; s.joining.offers = gush.link.hosts_in(std.sys.Fs.read_text(gush.link.join(std.sys.home_dir() ?? "", ".ssh/config")) ?? "") }
+                                s.settle()
+                                // Which account to use has to be known before a message that should go out with it.
+                                send_all(mut s, orders, far, commands)
+                                while news.try_recv() is .Ok(n) { s.take_news(n) }
+                                s.settle()
+                                send_all(mut s, orders, far, commands)
+                                let wanted = s.wanted()
+                                if wanted != s.watched { let _ = folders.send(wanted.clone()); s.watched = move wanted }
+                                shots_wait = s.look_after_shots(host, shots)
+                                send_all(mut s, orders, far, commands)
+                                keep(mut s, data)
+                                keep_looks(mut s, data)
+                            }
+                            let git = sooner(sooner(sooner(s.git_wait(), s.names_wait()), s.term_wait()), if shots_wait { .Some(40) } else { .None })
+                            follow(mut s, mut cmds)
+                            s.draw_logos(host, 2)
+                            s.art.tint_agents(host, s.look)
+                            if s.settings != had { save_settings(data, s.settings); s.settings_at = changed_at(data) }
+                            if s.shows_themes() { s.art.small_scenes(host); s.art.app_tiles(host) }
+                            if s.live { wear_icon(mut s, host); wear_size(mut s, host) }
+                            // The scene, the pictures and the window's own buttons have to change colour too.
+                            if s.theme != worn || s.look.dark != was.dark {
+                                s.start_blend(host, was)
+                                let _ = ui.WindowHost.set_theme(host, if s.look.dark { 0 } else { 1 })
+                                s.beats += 1
+                                due = .Some(1)
+                            } else if (s.resting && s.has_beat()) || (!busy && s.any_working()) {
+                                s.beats += 1
+                                due = .Some(1)
+                            }
+                            if s.live && !late && git is .Some(soon) {
+                                // A new number, so the slower beat that was already on its way doesn't count twice.
+                                if due is .None { s.beats += 1 }
+                                due = .Some(std.num.min(due ?? soon, soon))
+                            }
+                            if !(due is .None) { s.resting = false }
+                            if due is .Some(ms) { cmds.after(std.time.millis(ms.to_i64()), .Beat(s.beats)) }
+                            move cmds
+                        })
+                    }
+                }
+            }
+            std.sync.Channel.close(orders)
+            std.sync.Channel.close(folders)
+            std.sync.Channel.close(far)
+            std.sync.Channel.close(commands)
+            std.sync.Channel.close(shots)
+            line.join_ok()
+            watch.join_ok()
+            links.join_ok()
+            runs.join_ok()
+            draws.join_ok()
+        }
+        std.sync.Channel.release(move orders)
+        std.sync.Channel.release(move news)
+        std.sync.Channel.release(move folders)
+        std.sync.Channel.release(move far)
+        std.sync.Channel.release(move commands)
+        std.sync.Channel.release(move shots)
+        std.sync.Channel.release(move sizes)
+        code
+    }
+}
+
+/// Puts text on the clipboard. The checks name a file for it instead: the clipboard belongs to whoever uses this computer.
+priv fn hand_out(host: u64, text: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var_non_empty("GUSH_COPY_TO") is .Some(path) { std.sys.write_text(path, text) ?? (); return }
+    let _ = ui.engine.host_clipboard_write(host, text)
+}

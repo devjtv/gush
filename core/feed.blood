@@ -1,0 +1,224 @@
+/// Turning what the engine reports into the conversation you see.
+namespace gush.core
+
+/// Takes in one entry of the thread's history. They come in order, each once.
+pub fn Thread.hear(mut t: Thread, e: Entry) {
+    t.last = e.number
+    t.at_ms = e.at_ms
+    match e.what {
+        .Began { session, model } => {
+            t.session = session.clone()
+            // Nobody chose one, so say which one the agent took.
+            if t.model.is_empty() || t.model == OWN_MODEL { t.model = model.clone() }
+        }
+        .Sent { id, text } => {
+            // Your own message is on screen from the moment you send it.
+            if t.sending.contains(id) { t.sending.retain({ x => x != id }) } else { t.items.push(if sent_by(id) is .Some(from) { .FromAgent { from, text: text.clone() } } else { .You { text: text.clone() } }) }
+            t.forget_next(id)
+            t.begin_turn(e.at_ms)
+        }
+        .Waits { id, text } => {
+            // The window thought the agent was free, so the message is in the conversation already. It isn't yet.
+            if t.sending.contains(id) {
+                t.sending.retain({ x => x != id })
+                for i in 0..t.items.len() { let at = t.items.len() - 1 - i; if t.items[at] is .You { text: theirs } && theirs == text { t.drop_item(at); break } }
+            }
+            if !t.next.any({ n => n.0 == id }) { t.next.push((id.clone(), text.clone())) }
+        }
+        .TakenBack { id } => t.forget_next(id)
+        .First { id } => {
+            let first = [n.clone() for n in t.next if n.0 == id]
+            for n in t.next { if n.0 != id { first.push(n.clone()) } }
+            t.next = first
+        }
+        .Paused { until_ms } => t.paused_ms = until_ms
+        .Earlier { mine, text } => t.items.push(if mine { .You { text: text.clone() } } else { .Says { text: text.clone() } })
+        .Said { id, more } => {
+            t.keep_going(e.at_ms)
+            if t.place_of(id) is .Some(at) && t.items[at] is .Says { text } {
+                let whole = text.clone()
+                whole.push(more)
+                t.items[at] = .Says { text: move whole }
+            } else if !more.trim().is_empty() {
+                t.places.push((id.clone(), t.items.len()))
+                t.items.push(.Says { text: more.clone() })
+            }
+        }
+        .Thought { .. } => t.keep_going(e.at_ms)
+        // It may still have to ask, so it isn't in the conversation before it's done.
+        .StepBegan { id, step } => {
+            t.keep_going(e.at_ms)
+            let going = t.doing.len() > 0 || (t.items.len() > 0 && t.items[t.items.len() - 1] is .Steps { .. })
+            if !going { t.group_ms = e.at_ms }
+            t.doing.push((id.clone(), step.clone()))
+        }
+        .StepEnded { id, step } => t.end_step(id, step, e.at_ms)
+        .HelperBegan { id, helper } => {
+            t.keep_going(e.at_ms)
+            if t.helper_at(id) is .Some(at) && t.items[at] is .Helper(c) {
+                let card = c.clone()
+                card.helper = helper.clone()
+                t.items[at] = .Helper(card)
+            } else { t.items.push(.Helper(HelperCard { id: id.clone(), helper: helper.clone(), began_ms: e.at_ms })) }
+        }
+        // These can come long after the turn, so they don't begin one.
+        .HelperDoes { id, doing } => if t.helper_at(id) is .Some(at) && t.items[at] is .Helper(c) {
+            let card = c.clone()
+            card.doing = doing.clone()
+            t.items[at] = .Helper(card)
+        }
+        .HelperEnded { id, answer, problem, stopped } => if t.helper_at(id) is .Some(at) && t.items[at] is .Helper(c) {
+            let card = c.clone()
+            if card.status == .Working { card.took = span(e.at_ms - std.num.min(e.at_ms, card.began_ms)) }
+            card.status = if !problem.is_empty() { .Failed } else if stopped { .Idle } else { .Finished }
+            card.doing = ""
+            if !answer.is_empty() { card.answer = answer.clone() }
+            card.problem = problem.clone()
+            t.items[at] = .Helper(card)
+        }
+        .Asked { id, title, command, why, can_always } => {
+            if !id.starts_with("gush-") { t.keep_going(e.at_ms) }
+            t.items.push(.Ask { title: title.clone(), command: command.clone(), why: why.clone(), id: id.clone(), can_always })
+            t.status = .NeedsYou
+        }
+        .Answered { id, reply, by_person } => {
+            if by_person && t.ask_called(id) is .Some(what) {
+                let step = Step { kind: .Answer, what, note: match reply { .Once => "You allowed it", .Always => "You allowed it for this thread", .No => "You said no" } }
+                t.drop_asks(id)
+                t.add_step(step, e.at_ms)
+            } else { t.drop_asks(id) }
+            if t.status == .NeedsYou && !t.is_asking() { t.status = if t.turn_ms > 0 { .Working } else { .Finished } }
+        }
+        .Ended { stopped, problem, cause, limit } => {
+            t.cause = cause
+            t.ended_by = limit
+            t.drop_asks("")
+            t.stopped = stopped
+            t.ran = if t.turn_ms > 0 { span(e.at_ms - std.num.min(e.at_ms, t.turn_ms)) } else { "" }
+            t.turn_ms = 0
+            // An agent may use the same names again in its next turn.
+            t.places = []
+            t.doing = []
+            // The agent's own words are about a command for its terminal, which does nothing here.
+            if !problem.is_empty() { t.items.push(.Note { text: if cause == .SignIn { "The account was signed out." } else { problem.clone() }, bad: true }) }
+            t.status = if t.is_asking() { .NeedsYou } else if !problem.is_empty() { .Failed } else if stopped { .Idle } else { .Finished }
+        }
+        .Notice { text } => t.items.push(.Note { text: text.clone(), bad: false })
+        .Used { tokens, limit, .. } => { t.tokens = tokens; if limit > 0 { t.room = limit } }
+    }
+}
+
+priv fn Thread.begin_turn(mut t: Thread, now: u64) {
+    t.turn_ms = now
+    t.ran = ""
+    t.stopped = false
+    t.cause = .Other
+    t.ended_by = .None
+    if t.status != .NeedsYou { t.status = .Working }
+}
+
+/// An agent can also start talking by itself, or after a window came back in the middle of a turn.
+priv fn Thread.keep_going(mut t: Thread, now: u64) { if t.turn_ms == 0 { t.begin_turn(now) } }
+
+priv fn Thread.place_of(t: Thread, id: str) -> Option<u64> {
+    for p in t.places { if p.0 == id { return .Some(p.1) } }
+    .None
+}
+
+/// The newest card of the helper called `id`.
+pub fn Thread.helper_at(t: Thread, id: str) -> Option<u64> {
+    for i in 0..t.items.len() { let at = t.items.len() - 1 - i; if t.items[at] is .Helper(c) && c.id == id { return .Some(at) } }
+    .None
+}
+
+/// How many of its helpers are at work.
+pub fn Thread.helpers_working(t: Thread) -> u64 {
+    let n: u64 = 0
+    for i in t.items { if i is .Helper(c) && c.status == .Working { n += 1 } }
+    n
+}
+
+pub fn Thread.is_asking(t: Thread) -> bool { t.items.any({ i => i is .Ask { .. } }) }
+
+/// A finished step joins the group at the end of the conversation, or starts one.
+priv fn Thread.end_step(mut t: Thread, id: str, step: Step, now: u64) {
+    t.doing = [(d.0.clone(), d.1.clone()) for d in t.doing if d.0 != id]
+    t.add_step(step, now)
+}
+
+priv fn Thread.add_step(mut t: Thread, step: Step, now: u64) {
+    let end = t.items.len()
+    if t.doing.is_empty() && !(end > 0 && t.items[end - 1] is .Steps { .. }) && step.kind == .Answer { t.group_ms = now }
+    let long = if t.group_ms > 0 { span(now - std.num.min(now, t.group_ms)) } else { "" }
+    if end > 0 && t.items[end - 1] is .Steps { steps, open, .. } {
+        let all = steps.clone()
+        all.push(step.clone())
+        t.items[end - 1] = .Steps { steps: move all, took: move long, open }
+    } else { t.items.push(.Steps { steps: [step.clone()], took: move long, open: false }) }
+}
+
+/// What the agent is doing right now: "Running npm test". Empty when it's thinking or writing.
+pub fn Thread.doing_said(t: Thread) -> str {
+    if t.doing.is_empty() { return "" }
+    let step = t.doing[t.doing.len() - 1].1
+    step_doing(step)
+}
+
+/// Such as "Running npm test".
+pub fn step_doing(step: Step) -> str {
+    let how = match step.kind { .Read => "Reading", .Search => "Searching for", .Edit => "Changing", .Run => "Running", .Web => "Opening", .Tool | .Answer => "Using" }
+    "$how ${step.what.trim().split("\n")[0]}"
+}
+
+/// Takes away the question called `id`, or when it's empty every question of the agent's own. Those from Gush outlast a turn.
+priv fn Thread.drop_asks(mut t: Thread, id: str) {
+    let at: u64 = 0
+    while at < t.items.len() {
+        let goes = if t.items[at] is .Ask { id: theirs, .. } { theirs == id || (id.is_empty() && !theirs.starts_with("gush-")) } else { false }
+        if !goes { at += 1; continue }
+        t.drop_item(at)
+    }
+}
+
+priv fn Thread.drop_item(mut t: Thread, at: u64) {
+    t.items = [t.items[i].clone() for i in 0..t.items.len() if i != at]
+    t.places = [(p.0.clone(), if p.1 > at { p.1 - 1 } else { p.1 }) for p in t.places if p.1 != at]
+}
+
+pub fn Thread.forget_next(mut t: Thread, id: str) { t.next = [(n.0.clone(), n.1.clone()) for n in t.next if n.0 != id] }
+
+/// What the question called `id` was about.
+priv fn Thread.ask_called(t: Thread, id: str) -> Option<str> {
+    for i in t.items { if i is .Ask { id: theirs, title, command, .. } && theirs == id { return .Some(if command.is_empty() { title.clone() } else { command.clone() }) } }
+    .None
+}
+
+/// How long something took: "8 s", "1 min 9 s", "2 h 5 min".
+pub fn span(ms: u64) -> str {
+    let s = ms / 1000
+    if s < 60 { return "${std.num.max(1, s)} s" }
+    if s < 3600 { return if s % 60 == 0 { "${s / 60} min" } else { "${s / 60} min ${s % 60} s" } }
+    if s / 60 % 60 == 0 { "${s / 3600} h" } else { "${s / 3600} h ${s / 60 % 60} min" }
+}
+
+/// How long ago, short enough for the end of a row: "now", "2m", "3h", "4d".
+pub fn ago(ms: u64) -> str {
+    let m = ms / 60000
+    if m < 1 { "now" } else if m < 60 { "${m}m" } else if m < 1440 { "${m / 60}h" } else { "${m / 1440}d" }
+}
+
+/// How full the model's context is, in percent, when that's known.
+pub fn Thread.full(t: Thread) -> Option<u64> { if t.room == 0 || t.tokens == 0 { .None } else { .Some(std.num.min(100, (t.tokens * 100 + t.room / 2) / t.room)) } }
+
+/// A thread's name, from its first message: the first line, up to a length that's still a name.
+pub fn title_from(text: str) -> str {
+    let line = text.trim().split("\n")[0].trim().clone()
+    if line.len() <= 80 { return line }
+    let out = ""
+    for word in line.split(" ") {
+        if out.len() + word.len() > 78 { break }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    if out.is_empty() { "${line[0..line.floor_char_boundary(78)]}…" } else { "$out…" }
+}

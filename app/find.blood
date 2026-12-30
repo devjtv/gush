@@ -1,0 +1,126 @@
+/// Finding words in a chat. What's found is selected, so it shows the same way and can be copied. It begins at the newest and
+/// goes back from there.
+namespace gush
+
+pub struct Find {
+    pub thread: str
+    pub text: str = ""
+    /// Everything that was found, the newest first, and which one is shown.
+    pub hits: Vec<(Place, Place)> = []
+    pub at: u64 = 0
+    /// It still has to be scrolled to.
+    pub moves: bool = false
+}
+
+@derive(Copy)
+pub enum FindDo { Open, Older, Newer, Shut }
+
+/// Where `what` is in `text`. Capitals don't matter, as far as they're plain letters.
+priv fn found_in(text: str, what: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let a = std.bytes.of_str(text)
+    let b = std.bytes.of_str(what)
+    if b.is_empty() { return out }
+    let i: u64 = 0
+    while i + b.len() <= a.len() {
+        let n: u64 = 0
+        while n < b.len() && small_letter(a[i + n]) == small_letter(b[n]) { n += 1 }
+        if n == b.len() { out.push((i, i + n)); i += n } else { i += 1 }
+    }
+    out
+}
+
+priv fn small_letter(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+fn State.found(s: State, at: u64, what: str) -> Vec<(Place, Place)> {
+    let out: Vec<(Place, Place)> = []
+    for i in 0..s.threads[at].items.len() {
+        let parts = parts_of(s.threads[at].items[i])
+        for n in 0..parts.len() { for (a, b) in found_in(parts[n].shown(), what) { out.push((Place { item: i, part: n, at: a }, Place { item: i, part: n, at: b })) } }
+    }
+    out.reverse()
+    out
+}
+
+pub fn State.find_do(mut s: State, what: FindDo) {
+    if s.page != .Threads || s.panes.is_empty() { return }
+    s.to_field = true
+    let id = s.threads[s.shown()].id.clone()
+    let had = s.find.clone()
+    match what {
+        .Open => {
+            // A few selected words are what someone wants to find.
+            let said = if s.pick is .Some(p) && p.thread == id && !p.held { s.picked_text() } else { "" }
+            let again = if had is .Some(f) && f.thread == id { f.text.clone() } else { "" }
+            s.find = .Some(Find { thread: id, text: "" })
+            s.find_text(if said.is_empty() || said.contains("\n") || said.len() > 80 { again } else { said })
+        }
+        .Shut => s.find = .None
+        .Older | .Newer => if had is .Some(f) {
+            // More may have been said since.
+            let hits = s.found(s.shown(), f.text)
+            let gone = std.num.max(hits.len(), f.hits.len()) - f.hits.len()
+            let n = hits.len()
+            if n == 0 { return }
+            let to = if what is .Older { (f.at + gone + 1) % n } else { (f.at + gone + n - 1) % n }
+            s.show_hit(Find { thread: f.thread.clone(), text: f.text.clone(), hits: move hits, at: to, moves: true })
+        }
+    }
+}
+
+pub fn State.find_text(mut s: State, text: str) {
+    let .Some(f) = s.find.clone() else { return }
+    s.show_hit(Find { thread: f.thread.clone(), text: text.clone(), hits: s.found(s.shown(), text), at: 0, moves: true })
+}
+
+priv fn State.show_hit(mut s: State, move f: Find) {
+    s.pick = if f.at < f.hits.len() { .Some(Pick { thread: f.thread.clone(), from: f.hits[f.at].0, to: f.hits[f.at].1 }) } else { .None }
+    s.find = .Some(f)
+}
+
+/// Another chat has other words.
+pub fn State.fit_find(mut s: State) {
+    let .Some(f) = s.find.clone() else { return }
+    if s.page != .Threads || s.focus >= s.panes.len() || s.threads[s.shown()].id != f.thread || s.in_terminal(s.shown()) { s.find = .None }
+}
+
+pub fn State.find_id(s: State) -> ui.Id { ui.Id.root().child("window").child("parts").child("panes").child("pane${s.focus}").child("body").child("find").child("box").child("q") }
+
+/// The part of the chat that the marked one is in.
+pub fn State.hit_at(s: State, pane: u64, f: Find) -> Option<ui.Id> {
+    if f.at >= f.hits.len() { return .None }
+    let at = f.hits[f.at].0
+    let parts = parts_of(s.threads[s.panes[pane]].items[at.item])
+    if at.part >= parts.len() { return .None }
+    .Some(part_id(s.lines_id(pane).child("i${at.item}"), parts[at.part]))
+}
+
+priv const FIND_W: f32 = 320.0
+priv const FIND_TALL: f32 = 40.0
+
+/// Above the chat, so it never covers what it finds.
+pub fn find_box(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, pane: u64) {
+    let mine = s.find is .Some(f) && f.thread == t.id && pane == s.focus
+    if !mine { return }
+    let Some(f) = s.find.clone() else { return }
+    let l = s.look
+    let st = v.style(arrives(ui.Style { bg: .Some(l.raised), radius: 11.0, border_w: 1.0, border: .Some(l.line) }))
+    let field = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if f.text.is_empty() { l.faint } else { l.ink }), bg: .Some(l.raised), pad: ui.Insets.xy(1.0, 0.0) })
+    let count = if f.text.is_empty() { "" } else if f.hits.is_empty() { "None" } else { "${f.at + 1} of ${f.hits.len()}" }
+    v.row("find", ui.Box { w: .Fill, h: .Fixed { pt: FIND_TALL + 10.0 }, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+        v.row("box", ui.Box { w: .Fixed { pt: FIND_W }, h: .Fixed { pt: FIND_TALL }, align: .Center, gap: 4.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: st }) { mut v =>
+            icon(s, mut v, "i", "search", .Faint)
+            v.spacer("g", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            v.field("q", "Find in this chat", f.text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move text => .FindText(move text) }
+            v.on_key(.Enter, ui.Mods {}, .Find(.Older))
+            v.on_key(.Enter, ui.Mods { shift: true }, .Find(.Newer))
+            v.on_key(.Up, ui.Mods {}, .Find(.Older))
+            v.on_key(.Down, ui.Mods {}, .Find(.Newer))
+            v.on_key(.Escape, ui.Mods {}, .Find(.Shut))
+            if !count.is_empty() { v.text_box("n", count, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))); v.spacer("g2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }) }
+            small(s, mut v, "up", "arrow-up", "The one before", l.raised, .Find(.Older))
+            small(s, mut v, "down", "arrow-down", "The next one", l.raised, .Find(.Newer))
+            small(s, mut v, "x", "x", "Close", l.raised, .Find(.Shut))
+        }
+    }
+}

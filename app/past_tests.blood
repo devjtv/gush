@@ -1,0 +1,91 @@
+namespace gush
+
+test "earlier chats: closed ones and those from outside, newest first" {
+    let s = sample(Look.graphite())
+    update(mut s, .ShowPage(.New))
+    assert s.past_rows().is_empty()
+    s.sample_past()
+    let rows = s.past_rows()
+    assert rows.len() == 7 && rows[0].title == "Fix the timetable page" && rows[0].outside is .None && rows[1].title == "Check the refund emails"
+    for i in 1..rows.len() { assert rows[i - 1].at_ms >= rows[i].at_ms }
+    // Another project has none of them.
+    s.fresh.project = 1
+    assert s.past_rows().is_empty()
+}
+
+test "searching earlier chats finds titles and agents, and stops with the page" {
+    let s = sample(Look.graphite())
+    update(mut s, .ShowPage(.New))
+    s.sample_past()
+    update(mut s, .FindPast(.Some("")))
+    assert s.to_field && s.field_id() == ui.Id.root().child("window").child("parts").child("fresh").child("past").child("head").child("q")
+    update(mut s, .FindPast(.Some("codex")))
+    assert s.past_rows().len() == 2
+    update(mut s, .FindPast(.Some("seat map")))
+    assert s.past_rows().len() == 1
+    update(mut s, .FindPast(.Some("codex emails")))
+    assert s.past_rows().len() == 1
+    update(mut s, .FindPast(.Some("tmtbl")))
+    assert s.past_rows().is_empty()
+    update(mut s, .Open(0))
+    assert s.past_find is .None
+}
+
+test "a closed thread opens again, and a chat from outside becomes a thread that carries on" {
+    let s = sample(Look.graphite())
+    update(mut s, .ShowPage(.New))
+    s.sample_past()
+    s.live = true
+    s.fresh.draft = "half a thought"
+    let before = s.threads.len()
+    update(mut s, .BringBack(0))
+    assert s.page == .Threads && s.threads.len() == before && !s.threads[s.shown()].closed
+    update(mut s, .ShowPage(.New))
+    s.orders = []
+    let rows = s.past_rows()
+    assert rows[0].title == "Check the refund emails"
+    update(mut s, .BringBack(0))
+    let t = s.threads[s.shown()]
+    assert s.threads.len() == before + 1 && t.session == "s0" && t.agent == .Codex && t.model == "GPT-6.1" && t.draft.is_empty() && s.fresh.draft == "half a thought"
+    assert s.orders.len() == 1 && s.orders[0] is .BringBack(setup) && setup.session == "s0" && setup.thread == t.id
+    // It's a thread now, so it isn't offered twice.
+    update(mut s, .ShowPage(.New))
+    assert !s.past_rows().any({ r => r.title == "Check the refund emails" })
+}
+
+test "past chats are asked for once per project, and again later" {
+    let s = sample(Look.graphite())
+    s.live = true
+    s.now_ms = 1_000_000
+    update(mut s, .ShowPage(.New))
+    s.asks = []
+    s.look_for_past()
+    s.look_for_past()
+    assert s.asks.len() == 1
+    s.now_ms += PAST_AGAIN_MS
+    s.look_for_past()
+    assert s.asks.len() == 2
+}
+
+test "when it was" {
+    let now: u64 = 1_798_600_000_000
+    assert past_when(now, now - 3 * 3_600_000) == "3h" && past_when(now, now - 6 * 86_400_000) == "6d"
+    assert past_when(now, now - 20 * 86_400_000) == "10 Dec" && past_when(now, now - 400 * 86_400_000) == "Nov 2025"
+    // A clock that was wrong.
+    assert past_when(now, now + 5000) == "now"
+}
+
+test "the small lists of the menu open one at a time, and Escape closes them first" {
+    let s = sample(Look.graphite())
+    update(mut s, .Pick(.Model))
+    update(mut s, .OpenHow(.May))
+    update(mut s, .OpenHow(.Effort))
+    assert s.how_open == .Some(.Effort)
+    update(mut s, .CloseOver)
+    assert s.how_open is .None && s.over == .Pick
+    update(mut s, .OpenHow(.May))
+    update(mut s, .UsePermission(3))
+    assert s.how_open is .None && s.over == .Pick && s.target().permission == "Full access"
+    update(mut s, .CloseOver)
+    assert s.over == .None
+}

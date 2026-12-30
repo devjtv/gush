@@ -1,0 +1,368 @@
+/// Choosing a model and how hard it thinks, in one panel. It's used in the menu under the message box and in Settings.
+namespace gush
+
+pub const MODELS_W: f32 = 446.0
+const MODEL_H: f32 = 32.0
+priv const HEAD_H: f32 = 28.0
+priv const ASK_H: f32 = 42.0
+priv const FOOT_H: f32 = 45.0
+/// A list longer than this shows the ones you used last on top.
+priv const MANY: u64 = 12
+const RECENT: u64 = 4
+
+pub fn State.list_of(s: State, a: gush.core.Agent) -> gush.core.ModelList {
+    for l in s.lists_on(s.list_from()) { if l.agent == a { return l.clone() } }
+    gush.core.ModelList { agent: a }
+}
+
+/// Not on this computer.
+pub fn State.missing_here(s: State, a: gush.core.Agent) -> bool { s.lists.any({ l => l.agent == a && l.missing() }) }
+
+/// The computer whose models count: the thread's, and in Settings this one.
+fn State.list_from(s: State) -> u64 { if s.page == .Settings || s.page == .Welcome { 0 } else { s.now_on() } }
+
+pub fn State.model_of(s: State, a: gush.core.Agent, word: str) -> Option<gush.core.Model> { s.model_on(s.list_from(), a, word) }
+
+pub fn State.model_on(s: State, computer: u64, a: gush.core.Agent, word: str) -> Option<gush.core.Model> {
+    for l in s.lists_on(computer) { if l.agent == a { return if l.find(word) is .Some(i) { .Some(l.models[i].clone()) } else { .None } } }
+    .None
+}
+
+/// What the button says for a model.
+pub fn State.model_said(s: State, a: gush.core.Agent, word: str) -> str {
+    if s.model_of(a, word) is .Some(m) { return m.name }
+    if !word.is_empty() && word != gush.core.OWN_MODEL {
+        // One the agent no longer has, or that hasn't been heard of yet: the last part says the most.
+        let parts = word.split("/")
+        return parts[parts.len() - 1].clone()
+    }
+    let l = s.list_of(a)
+    if !l.models.is_empty() { "Choose a model" } else if l.problem.is_empty() { "Finding models…" } else { "No models" }
+}
+
+/// The effort a model really gets, in words. Empty when it has none.
+pub fn State.effort_said(s: State, a: gush.core.Agent, word: str, effort: str) -> str {
+    match s.model_of(a, word) { .Some(m) => gush.core.effort_name(m.effort_for(effort)), .None => if word.is_empty() || word == gush.core.OWN_MODEL { "" } else { gush.core.effort_name(effort) } }
+}
+
+/// The model and effort an agent starts with.
+pub fn State.start_model(s: State, a: gush.core.Agent) -> (str, str) {
+    s.settings.choice(a).start_model(s.list_of(a))
+}
+
+/// The model you made an agent's default, or "".
+pub fn State.default_of(s: State, a: gush.core.Agent) -> str { let c = s.settings.choice(a); if c.model == gush.core.OWN_MODEL { "" } else { c.model } }
+
+/// Gives a model a star, or takes it away.
+pub fn State.star(mut s: State, id: str) {
+    let a = s.model_agent()
+    let c = s.settings.choice(a)
+    if c.stars.contains(id) { c.stars = [x.clone() for x in c.stars if x != id] } else { c.stars.push(id.clone()) }
+    // The rows moved, and the light stays on the same model.
+    let rows = s.model_rows()
+    let lit: Option<u64> = if s.at < rows.len() { .Some(rows[s.at].model) } else { .None }
+    s.settings.set_choice(move c, AGENTS)
+    if lit is .Some(m) { let now = s.model_rows(); for i in 0..now.len() { if now[i].model == m { s.at = i; break } } }
+}
+
+/// The agent starts with this model from now on, at the effort that's chosen. Once more undoes it.
+pub fn State.make_default(mut s: State, id: str) {
+    let a = s.model_agent()
+    let c = s.settings.choice(a)
+    let (_, effort) = s.model_now()
+    if s.default_of(a) == id { c.model = "" } else { c.model = id.clone(); if s.model_of(a, id) is .Some(m) && !m.efforts.is_empty() { c.effort = m.effort_for(effort) } }
+    s.settings.set_choice(move c, AGENTS)
+}
+
+/// A list came in. A new thread that was waiting for it gets its model now.
+pub fn State.take_models(mut s: State, list: gush.core.ModelList) {
+    let a = list.agent
+    s.lists = [l.clone() for l in s.lists if l.agent != a]
+    s.lists.push(list.clone())
+    if s.fresh.computer == 0 && s.fresh.agent == a && (s.fresh.model.is_empty() || s.fresh.model == gush.core.OWN_MODEL) { let (m, _) = s.start_model(a); s.fresh.model = m }
+    // The highlighted row may have moved, so it goes back to the one that's chosen.
+    if s.choosing_model() && s.model_agent() == a && s.menu_query.is_empty() { s.at = s.model_at() }
+}
+
+pub fn State.choosing_model(s: State) -> bool { (s.over == .Pick && s.picking == .Model) || (s.page == .Settings && s.open_row == "model" && s.open_agent is .Some(_)) }
+
+/// Whose models are on show: the thread's, or in Settings those of the agent that's opened up.
+pub fn State.model_agent(s: State) -> gush.core.Agent { if s.page == .Settings { s.open_agent ?? s.settings.agent } else { s.target().agent } }
+
+/// The model and effort that are chosen where the panel is open.
+pub fn State.model_now(s: State) -> (str, str) {
+    if s.page == .Settings { return s.start_model(s.model_agent()) }
+    let t = s.target()
+    (t.model.clone(), t.effort.clone())
+}
+
+pub fn State.open_models(mut s: State) {
+    s.menu_query = ""
+    s.at = s.model_at()
+    s.to_row = true
+    // Someone is about to choose, so ask the agent again. What's known already shows meanwhile.
+    s.ask_on(s.list_from(), .Models { agent: .Some(s.model_agent()) })
+}
+
+/// One row of the list. `head` is the heading above it, for the first of a group.
+pub struct ModelRow { pub model: u64, pub head: str, recent: bool }
+
+priv fn State.starred(s: State, a: gush.core.Agent) -> Vec<u64> {
+    let l = s.list_of(a)
+    let out: Vec<u64> = []
+    for f in s.settings.choice(a).stars { if l.find(f) is .Some(i) && !out.contains(i) { out.push(i) } }
+    out
+}
+
+pub fn State.model_rows(s: State) -> Vec<ModelRow> { s.rows_for(s.menu_query) }
+
+priv fn State.rows_for(s: State, q: str) -> Vec<ModelRow> {
+    let a = s.model_agent()
+    let l = s.list_of(a)
+    let out: Vec<ModelRow> = []
+    if !q.trim().is_empty() { return [ModelRow { model: i, head: "", recent: false } for i in l.search(q)] }
+    // In a short list the starred ones only move up. In a long one they get a part of their own.
+    let stars = s.starred(a)
+    if l.models.len() <= MANY { for i in stars { out.push(ModelRow { model: i, head: "", recent: false }) } } else {
+        for i in stars { out.push(ModelRow { model: i, head: if out.is_empty() { "Favourites" } else { "" }, recent: true }) }
+        for r in s.settings.choice(a).recent { if l.find(r) is .Some(i) && !stars.contains(i) { let first = out.len() == stars.len(); out.push(ModelRow { model: i, head: if first { "Used last" } else { "" }, recent: true }) } }
+    }
+    let few = l.models.len() <= MANY
+    let used = !few && !out.is_empty()
+    // The smallest groups first. One maker can have hundreds, and nobody should have to scroll past those.
+    let makers: Vec<str> = []
+    for m in l.models { if !m.older && !makers.contains(m.maker) { makers.push(m.maker.clone()) } }
+    let order: Vec<(u64, u64)> = []
+    for i in 0..makers.len() { let n: u64 = 0; for m in l.models { if m.maker == makers[i] { n += 1 } }; order.push((n, i)) }
+    order.sort()
+    for o in order {
+        let first = true
+        for i in 0..l.models.len() {
+            if l.models[i].older || l.models[i].maker != makers[o.1] || (few && stars.contains(i)) { continue }
+            let head = if !first { "" } else if !makers[o.1].is_empty() && (makers.len() > 1 || used) { makers[o.1].clone() } else if used { "All" } else { "" }
+            out.push(ModelRow { model: i, head, recent: false })
+            first = false
+        }
+    }
+    let first = true
+    for i in 0..l.models.len() { if l.models[i].older && !(few && stars.contains(i)) { out.push(ModelRow { model: i, head: if first { "Older" } else { "" }, recent: false }); first = false } }
+    out
+}
+
+/// Where the chosen model is in the list.
+fn State.model_at(s: State) -> u64 {
+    let (word, _) = s.model_now()
+    let .Some(now) = s.list_of(s.model_agent()).find(word) else { return 0 }
+    let rows = s.model_rows()
+    for i in 0..rows.len() { if rows[i].model == now { return i } }
+    0
+}
+
+pub fn State.pick_model(mut s: State, row: u64) {
+    let rows = s.model_rows()
+    if row >= rows.len() { return }
+    let a = s.model_agent()
+    let m = s.list_of(a).models[rows[row].model].clone()
+    let c = s.settings.choice(a)
+    let recent: Vec<str> = [m.id.clone()]
+    for r in c.recent { if r != m.id { recent.push(r.clone()) } }
+    c.recent = move recent
+    c.recent.truncate(RECENT)
+    if s.page == .Settings { c.model = m.id.clone() }
+    s.settings.set_choice(move c, AGENTS)
+    s.set_model(m.id, .None)
+    // The list with the ones used last has a new order now, so the light follows the model.
+    if s.menu_query.is_empty() { s.at = s.model_at() } else { s.at = row }
+}
+
+pub fn State.pick_effort(mut s: State, effort: str) {
+    if s.page == .Settings { let c = s.settings.choice(s.model_agent()); c.effort = effort.clone(); s.settings.set_choice(move c, AGENTS); return }
+    let (word, _) = s.model_now()
+    s.set_model(word, .Some(effort.clone()))
+}
+
+priv fn State.set_model(mut s: State, word: str, effort: Option<str>) {
+    if s.page == .Settings { return }
+    let t = s.target()
+    if t.model == word && (effort is .None || effort == .Some(t.effort.clone())) { return }
+    t.model = word.clone()
+    if effort is .Some(e) { t.effort = e.clone() }
+    if s.page == .New { s.fresh = move t } else { t.changed_setup = true; let at = s.shown(); s.threads[at] = move t }
+}
+
+/// One effort more or less, with the arrow keys.
+pub fn State.nudge_effort(mut s: State, up: bool) {
+    let (word, effort) = s.model_now()
+    let .Some(m) = s.model_of(s.model_agent(), word) else { return }
+    let now = m.effort_for(effort)
+    for i in 0..m.efforts.len() {
+        if m.efforts[i] != now { continue }
+        if up && i + 1 < m.efforts.len() { s.pick_effort(m.efforts[i + 1]) } else if !up && i > 0 { s.pick_effort(m.efforts[i - 1]) }
+        return
+    }
+}
+
+/// How far down a row is, and how high all of them are together.
+priv fn rows_h(rows: Vec<ModelRow>, until: u64) -> f32 {
+    let y: f32 = 0.0
+    for i in 0..until { y += MODEL_H + (if rows[i].head.is_empty() { 0.0 } else { HEAD_H }) }
+    y
+}
+
+/// The model `down` a list, if there's one and not a heading.
+pub fn State.model_under(s: State, down: f32) -> Option<u64> {
+    let y: f32 = 0.0
+    let rows = s.model_rows()
+    for i in 0..rows.len() {
+        let top = y + if rows[i].head.is_empty() { 0.0 } else { HEAD_H }
+        y = top + MODEL_H
+        if down < y { return if down >= top { .Some(i) } else { .None } }
+    }
+    .None
+}
+
+/// How far down its list the marked model is.
+pub fn State.model_top(s: State) -> f32 {
+    let rows = s.model_rows()
+    rows_h(rows, std.num.min(s.at, rows.len()))
+}
+
+/// How high the list part is when there's `room` for the whole panel.
+pub fn State.models_h(s: State, room: f32) -> f32 {
+    // Every model counts, also while someone types: it keeps its height instead of jumping with every letter.
+    let rows = s.rows_for("")
+    let whole = if rows.is_empty() { 3.0 * MODEL_H } else { rows_h(rows, rows.len()) + 4.0 }
+    std.num.min(whole, std.num.min(10.5 * MODEL_H, room - ASK_H - FOOT_H))
+}
+
+pub fn models_panel_h(list_h: f32) -> f32 { models_top_h(list_h) + FOOT_H }
+
+/// The search line and the list under it.
+pub fn models_top_h(list_h: f32) -> f32 { list_h + ASK_H }
+
+/// Models and effort, for Settings.
+pub fn model_panel(s: State, mut v: ui.View<Msg>, wide: f32, list_h: f32, under: ui.Color) {
+    v.col("models-in", ui.Box { w: .Fixed { pt: wide } }) { mut v =>
+        model_list(s, mut v, wide, list_h, under, false)
+        v.rect("line2", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(s.look.line) }) })
+        v.spacer("g", .Fill, .Fixed { pt: 4.0 })
+        effort_row(s, mut v, wide, under, false)
+    }
+}
+
+/// The search line and the models under it. `over` when it floats above the window.
+pub fn model_list(s: State, mut v: ui.View<Msg>, wide: f32, list_h: f32, under: ui.Color, over: bool) {
+    let l = s.look
+    let a = s.model_agent()
+    let list = s.list_of(a)
+    let (word, _) = s.model_now()
+    let now = list.find(word)
+    let rows = s.model_rows()
+    let usual = s.default_of(a)
+    let stars = s.starred(a)
+    let field = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if s.menu_query.is_empty() { l.faint } else { l.ink }), bg: .Some(under), pad: ui.Insets.xy(1.0, 0.0), overlay: over })
+    let line = v.style(ui.Style { bg: .Some(l.line), overlay: over })
+    let quiet = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(l.quiet), pad: ui.Insets.xy(9.0, 8.0), overlay: over })
+    v.col("models", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: models_top_h(list_h) }, gap: 1.0 }) { mut v =>
+        v.row("ask", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            icon(s, mut v, "i", "search", .Faint)
+            v.field("q", if list.models.len() > MANY { "Find one of ${list.models.len()} models" } else { "Find a model" }, s.menu_query, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move text => .MenuQuery(move text) }
+            v.on_key(.Down, ui.Mods {}, .Move { down: true })
+            v.on_key(.Up, ui.Mods {}, .Move { down: false })
+            if s.menu_query.is_empty() { v.on_key(.Right, ui.Mods {}, .NudgeEffort(true)); v.on_key(.Left, ui.Mods {}, .NudgeEffort(false)) }
+            v.on_key(.Enter, ui.Mods {}, .ChooseModel)
+            v.on_key(.Escape, ui.Mods {}, .CloseOver)
+        }
+        v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
+        v.spacer("under", .Fill, .Fixed { pt: 4.0 })
+        // Another agent's list takes this one's place. Nothing in it may block what's behind it, or the wheel never
+        // reaches the list itself.
+        v.scroll("list", ui.Box { h: .Fixed { pt: list_h }, style: v.style(ui.Style { overlay: over }) }) { mut v =>
+            v.col("of-${a.title()}", ui.Box { style: v.style(arrives(ui.Style { overlay: over, blocks_input: false })) }) { mut v =>
+                if rows.is_empty() {
+                    let why = if !list.models.is_empty() { "No model fits that" } else if !list.problem.is_empty() { list.problem.clone() } else { "Asking ${a.title()} which models it has…" }
+                    v.text("none", why, quiet)
+                }
+                for i in 0..rows.len() {
+                    if !rows[i].head.is_empty() {
+                        v.row("h$i", ui.Box { h: .Fixed { pt: HEAD_H }, align: .End, pad: ui.Insets { left: 9.0, top: 0.0, right: 9.0, bottom: 5.0 } }) { mut v =>
+                            v.text_box("t", rows[i].head, .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, TEXT), color: .Some(l.faint), overlay: over }))
+                        }
+                    }
+                    let m = list.models[rows[i].model]
+                    let is = Standing { on: now == .Some(rows[i].model), star: stars.contains(rows[i].model), usual: m.id == usual || m.name == usual, says_maker: rows[i].recent || !s.menu_query.is_empty() }
+                    model_row(s, mut v, i, m, is, wide, under, over)
+                }
+            }
+        }
+    }
+}
+
+/// How one model stands: chosen here, a favourite, the agent's default, and whether its maker has to be said.
+@derive(Copy)
+priv struct Standing { on: bool, star: bool, usual: bool, says_maker: bool }
+
+priv fn model_row(s: State, mut v: ui.View<Msg>, at: u64, m: gush.core.Model, is: Standing, wide: f32, under: ui.Color, over: bool) {
+    let l = s.look
+    let pointed = v.hover_within(v.scope_id().child("m$at"))
+    let row = v.style(ui.Style { radius: 7.0, bg: if at == (if over { s.at } else { s.page_at() }) { .Some(l.tint(under, 0.08)) } else { .None }, overlay: over, blocks_input: false })
+    let font = ui.Font.sized(13.0, TEXT_MEDIUM)
+    let title = v.style(ui.Style { font, color: .Some(if m.older && !is.on { l.quiet } else { l.ink }), overlay: over })
+    let small = v.style(ui.Style { font: ui.Font.sized(12.5, TEXT), color: .Some(l.faint), overlay: over })
+    v.row("m$at", ui.Box { h: .Fixed { pt: MODEL_H }, align: .Center, gap: 9.0, pad: ui.Insets { left: 3.0, top: 0.0, right: 9.0, bottom: 0.0 }, style: row }) { mut v =>
+        if !over || s.over == .Pick { v.on_click(.PickModel(at)) }
+        v.row("star", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.tint(under, 0.10)), overlay: over, blocks_input: false }) }) { mut v =>
+            v.on_click(.Star(m.id.clone()))
+            v.describe_label(if is.star { "${m.name} is a favourite. Take the star away" } else { "Make ${m.name} a favourite" })
+            star(mut v, "s", is.star, if is.star { l.ink } else if pointed { l.quiet } else { l.tint(under, 0.26) }, over)
+        }
+        v.text_box("t", fit(mut v, m.name, font, wide - 210.0), .Hug, .Hug, title)
+        if is.says_maker && !m.maker.is_empty() { v.text_box("n", m.maker, .Hug, .Hug, small) }
+        v.space()
+        if m.free && !pointed { v.text_box("f", "Free", .Hug, .Hug, small) }
+        if pointed || is.usual {
+            v.row("usual", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.tint(under, 0.10)), overlay: over, blocks_input: false }) }) { mut v =>
+                v.on_click(.MakeDefault(m.id.clone()))
+                v.describe_label(if is.usual { "New threads start with this. Click to undo that" } else { "Start new threads with this" })
+                v.text_box("t", if is.usual { "Default" } else { "Make default" }, .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(12.5, TEXT), color: .Some(l.quiet), overlay: over }))
+            }
+        }
+        if is.on { icon(s, mut v, "on", "check", .Quiet) }
+    }
+}
+
+/// A star, drawn as lines so it needs no picture of its own. Filled when `on`.
+priv fn star(mut v: ui.View<Msg>, key: str, on: bool, color: ui.Color, over: bool) {
+    v.canvas(key, ui.Size { w: ICON_PT, h: ICON_PT }) { mut p, _ =>
+        p.set_overlay(over)
+        let mid = ICON_PT / 2.0
+        let at: Vec<ui.canvas.Pt> = []
+        for i in 0..10 {
+            let turned = i.to_f32() * 0.62831853
+            let far: f32 = if i % 2 == 0 { 6.4 } else { 2.9 }
+            at.push(spot(mid + std.f32.sin(turned) * far, mid + 0.4 - std.f32.cos(turned) * far))
+        }
+        if on { for i in 0..10 { p.tri_solid(spot(mid, mid + 0.4), at[i], at[(i + 1) % 10], color, 0) } }
+        for i in 0..10 { p.line(at[i], at[(i + 1) % 10], ui.canvas.StrokeStyle { width: 1.2, ink: color, caps: ui.CAP_ROUND }) }
+    }
+    v.decorative()
+}
+
+/// The words before a row of choices.
+pub const LABEL_W: f32 = 62.0
+
+/// Always there and always as high, so nothing jumps while you go through the models.
+pub fn effort_row(s: State, mut v: ui.View<Msg>, wide: f32, under: ui.Color, over: bool) {
+    let l = s.look
+    let (word, effort) = s.model_now()
+    let small = v.style(ui.Style { font: ui.Font.sized(12.5, TEXT), color: .Some(l.faint), overlay: over })
+    v.row("effort", ui.Box { h: .Fixed { pt: FOOT_H - 5.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.text_box("t", "Effort", .Fixed { pt: LABEL_W }, .Hug, small)
+        let .Some(m) = s.model_of(s.model_agent(), word) else { v.text_box("none", "Pick a model to see its effort levels", .Hug, .Hug, small); return }
+        if m.efforts.is_empty() { v.text_box("none", "${m.name} has no effort levels", .Hug, .Hug, small); return }
+        let now = m.effort_for(effort)
+        let at: Option<u64> = .None
+        for i in 0..m.efforts.len() { if m.efforts[i] == now { at = .Some(i) } }
+        segments(l, mut v, "all", [gush.core.effort_name(e) for e in m.efforts], at, wide - 18.0 - LABEL_W, under, over, |i: u64| -> Msg { .PickEffort(m.efforts[i].clone()) })
+    }
+}

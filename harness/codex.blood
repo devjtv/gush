@@ -1,0 +1,423 @@
+/// Codex, through `codex app-server`. Checked against real sessions with 0.180.0, kept in `recordings/`; parts
+/// that no session showed follow its published schema.
+namespace gush.harness
+
+// How each permission reads to Codex: when it asks, and what it may touch without asking.
+
+priv fn codex_policy(p: gush.core.Permission) -> str {
+    match p { .AskFirst => "untrusted", .EditFreely => "on-request", .PlanOnly | .FullAccess => "never" }
+}
+
+priv fn codex_sandbox(p: gush.core.Permission) -> str {
+    // What a person allows has to work, so the folder is writable while asking first too. "untrusted" is what
+    // makes it ask: before every command that isn't only reading, and before every edit.
+    match p { .PlanOnly => "read-only", .AskFirst | .EditFreely => "workspace-write", .FullAccess => "danger-full-access" }
+}
+
+priv fn codex_terminal(setup: gush.core.Setup) -> Launch {
+    // Its terminal has no "untrusted". With nothing writable, "on-request" asks for the same things.
+    let asks = setup.permission == .AskFirst
+    let policy = if asks { "on-request" } else { codex_policy(setup.permission) }
+    let args: Vec<str> = ["resume", "--ask-for-approval", policy, "--sandbox", if asks { "read-only" } else { codex_sandbox(setup.permission) }]
+    if !setup.model.is_empty() { args.push("--model"); args.push(setup.model.clone()) }
+    args.push(setup.session.clone())
+    Launch { program: "codex", args }
+}
+
+priv fn codex_request(mut t: Talk, what: CallKind, method: str, params: str) -> str {
+    let id = number_call(mut t, what)
+    "{\"id\":$id,\"method\":${quoted(method)},\"params\":$params}"
+}
+
+priv fn codex_hello(mut t: Talk) -> Vec<str> {
+    [codex_request(mut t, .Hello, "initialize", "{\"clientInfo\":{\"name\":\"gush\",\"title\":\"Gush\",\"version\":\"${gush.core.VERSION}\"}}")]
+}
+
+/// Opens the conversation, or carries on an earlier one.
+priv fn codex_start(mut t: Talk, mut h: Heard) {
+    let p = t.setup.permission
+    let params = "\"cwd\":${quoted(t.setup.folder)},\"approvalPolicy\":\"${codex_policy(p)}\",\"sandbox\":\"${codex_sandbox(p)}\""
+    if !t.setup.model.is_empty() { params.push(",\"model\":${quoted(t.setup.model)}") }
+    if t.tools.any() {
+        // It gives up on a tool after a minute, and waiting for a helper can take longer.
+        params.push(",\"config\":{\"mcp_servers\":{\"gush\":{${mcp_entry(t.tools.program, t.tools.data, t.tools.key)},\"tool_timeout_sec\":90,\"default_tools_approval_mode\":\"approve\"}}},\"developerInstructions\":${quoted(INSIDE)}")
+    }
+    let line = if t.session.is_empty() {
+        codex_request(mut t, .Start, "thread/start", "{$params}")
+    } else {
+        let session = quoted(t.session)
+        codex_request(mut t, .Start, "thread/resume", "{\"threadId\":$session,\"excludeTurns\":true,$params}")
+    }
+    h.replies.push(line)
+}
+
+priv fn codex_send(mut t: Talk, text: str, mut h: Heard) {
+    let effort = if t.setup.effort.is_empty() { "" } else { ",\"effort\":${quoted(t.setup.effort)}" }
+    let params = "{\"threadId\":${quoted(t.session)},\"input\":[{\"type\":\"text\",\"text\":${quoted(text)}}]$effort}"
+    h.replies.push(codex_request(mut t, .Turn, "turn/start", params))
+}
+
+/// A turn can only be stopped by its name. If Codex hasn't named it yet, this waits until it has.
+priv fn codex_stop(mut t: Talk) -> Vec<str> {
+    if t.turn.is_empty() { return [] }
+    let params = "{\"threadId\":${quoted(t.session)},\"turnId\":${quoted(t.turn)}}"
+    [codex_request(mut t, .Stop, "turn/interrupt", params)]
+}
+
+priv fn codex_named(mut t: Talk, turn: str, mut h: Heard) {
+    if turn.is_empty() || !t.turn.is_empty() || !t.working { return }
+    t.turn = turn.clone()
+    if t.stopping { for line in codex_stop(mut t) { h.replies.push(line.clone()) } }
+}
+
+priv fn codex_take(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let method = text_at(v, ["method"])
+    let id = json_at(v, ["id"])
+    if method.is_empty() {
+        if !id.is_empty() { codex_answered(mut t, v, mut h) }
+    } else if id.is_empty() {
+        codex_news(mut t, v, method, mut h)
+    } else {
+        codex_asks(mut t, v, method, id, mut h)
+    }
+}
+
+priv fn codex_answered(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let what = answered_call(mut t, number_at(v, ["id"])) ?? return
+    let failed = v.get_view("error").is_some()
+    let problem = if failed { plain_problem(t, text_at(v, ["error", "message"])) } else { "" }
+    match what {
+        .Hello => {
+            if failed { cannot_start(mut t, mut h, problem); return }
+            h.replies.push("{\"method\":\"initialized\"}")
+            codex_start(mut t, mut h)
+        }
+        .Start => {
+            if failed { cannot_start(mut t, mut h, problem); return }
+            t.session = text_at(v, ["result", "thread", "id"])
+            t.model = text_at(v, ["result", "model"])
+            t.ready = true
+            h.happenings.push(.Began { session: t.session.clone(), model: t.model.clone() })
+            give_next(mut t, mut h)
+        }
+        .Turn => if failed { end_turn(mut t, mut h, false, problem) } else { codex_named(mut t, text_at(v, ["result", "turn", "id"]), mut h) }
+        .Stop | .Setting { .. } => ()
+    }
+}
+
+priv fn codex_news(mut t: Talk, v: std.json.Value, method: str, mut h: Heard) {
+    if method == "configWarning" {
+        // About its settings file, not this conversation. The same words follow as a `warning`.
+        t.told.push(text_at(v, ["params", "summary"]))
+        return
+    }
+    if method == "account/rateLimits/updated" { codex_limits(mut t, v, mut h); return }
+    // Helpers that Codex starts have conversations of their own.
+    let thread = text_at(v, ["params", "threadId"])
+    if !thread.is_empty() && thread != t.session { codex_helper_news(mut t, v, method, thread, mut h); return }
+    match method {
+        "turn/started" => codex_named(mut t, text_at(v, ["params", "turn", "id"]), mut h)
+        "item/agentMessage/delta" => {
+            let id = text_at(v, ["params", "itemId"])
+            let more = text_at(v, ["params", "delta"])
+            if more.is_empty() { return }
+            if !t.said.contains(id) { t.said.push(id.clone()) }
+            h.happenings.push(.Said { id, more })
+        }
+        "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
+            let id = text_at(v, ["params", "itemId"])
+            let more = text_at(v, ["params", "delta"])
+            if v.get_view("params") is .Some(p) && p.get_view("summaryIndex") is .Some(n) { id = "$id/${n.encode()}" }
+            if !more.is_empty() { h.happenings.push(.Thought { id, more }) }
+        }
+        "item/started" => codex_item(mut t, v, false, mut h)
+        "item/completed" => codex_item(mut t, v, true, mut h)
+        "serverRequest/resolved" => withdraw_ask(mut t, mut h, json_at(v, ["params", "requestId"]))
+        "thread/tokenUsage/updated" => {
+            let tokens = number_at(v, ["params", "tokenUsage", "last", "totalTokens"])
+            let limit = number_at(v, ["params", "tokenUsage", "modelContextWindow"])
+            if tokens == 0 || (tokens == t.tokens && limit == t.limit) { return }
+            t.tokens = tokens
+            t.limit = limit
+            h.happenings.push(.Used { tokens, limit, cost_usd: 0.0 })
+        }
+        "warning" => {
+            let text = text_at(v, ["params", "message"])
+            if !text.is_empty() { tell_once(mut t, mut h, text, "Codex: $text") }
+        }
+        "error" => {
+            let problem = plain_problem(t, text_at(v, ["params", "error", "message"]))
+            if !true_at(v, ["params", "willRetry"]) { t.cause = codex_cause(text_at(v, ["params", "error", "codexErrorInfo"])) }
+            if true_at(v, ["params", "willRetry"]) { tell_once(mut t, mut h, problem, "Codex is trying again: $problem") } else { t.problem = problem }
+        }
+        "turn/completed" => {
+            let turn = text_at(v, ["params", "turn", "id"])
+            if !t.working || (!t.turn.is_empty() && turn != t.turn) { return }
+            let status = text_at(v, ["params", "turn", "status"])
+            let problem = t.problem.clone()
+            let said = text_at(v, ["params", "turn", "error", "message"])
+            if !said.is_empty() { problem = plain_problem(t, said); t.cause = codex_cause(text_at(v, ["params", "turn", "error", "codexErrorInfo"])) }
+            if status == "failed" && problem.is_empty() { problem = plain_problem(t, "") }
+            end_turn(mut t, mut h, status == "interrupted", if status == "failed" { problem } else { "" })
+        }
+        _ => ()
+    }
+}
+
+priv fn codex_cause(info: str) -> gush.core.Cause {
+    match info {
+        "usageLimitExceeded" => .Limit
+        "unauthorized" => .SignIn
+        "apiKeySpendLimitExceeded" | "projectSpendLimitExceeded" | "organizationSpendLimitExceeded" | "gatewaySpendLimitExceeded" => .Plan
+        _ => .Other
+    }
+}
+
+priv fn codex_limits(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    for which in ["primary", "secondary"] {
+        let used = number_at(v, ["params", "rateLimits", which.clone(), "usedPercent"])
+        let minutes = number_at(v, ["params", "rateLimits", which.clone(), "windowDurationMins"])
+        if used >= 100 { t.used_up = .Some(gush.core.Limit { span: if minutes > 1440 { .Week } else { .Hours }, used: 100.0, resets_ms: number_at(v, ["params", "rateLimits", which.clone(), "resetsAt"]) * 1000 }) }
+        if used < 80 { continue }
+        let span = if minutes == 0 { "plan" } else if minutes >= 10_000 { "weekly" } else { "${minutes / 60}-hour" }
+        tell_once(mut t, mut h, "limit $which ${used / 10}", if used >= 100 { "Codex's $span limit is used up." } else { "$used% of Codex's $span limit is used." })
+    }
+}
+
+/// Something Codex did or is doing. A change to several files becomes a step for each.
+priv fn codex_item(mut t: Talk, v: std.json.Value, done: bool, mut h: Heard) {
+    let item = part_at(v, ["params", "item"])
+    let id = text_at(item, ["id"])
+    let status = text_at(item, ["status"])
+    let step = gush.core.Step { kind: .Tool, what: "" }
+    match text_at(item, ["type"]) {
+        "agentMessage" => {
+            let more = text_at(item, ["text"])
+            if done && !more.is_empty() && !t.said.contains(id) { h.happenings.push(.Said { id, more }) }
+            return
+        }
+        "fileChange" => { codex_files(mut t, item, id, status, done, mut h); return }
+        "contextCompaction" => {
+            if done { h.happenings.push(.Notice { text: "Codex summed up the earlier conversation to make room." }) }
+            return
+        }
+        "commandExecution" => {
+            step = codex_command_step(t.setup.folder, item)
+            let code = number_at(item, ["exitCode"])
+            step.note = if code > 0 { "Exit code $code" } else if status == "failed" { first_line(text_at(item, ["aggregatedOutput"])) } else { "" }
+        }
+        "mcpToolCall" => {
+            step.what = "${text_at(item, ["server"])}: ${text_at(item, ["tool"])}"
+            step.note = first_line(text_at(item, ["error", "message"]))
+        }
+        "dynamicToolCall" => step.what = text_at(item, ["tool"])
+        "subAgentActivity" => { codex_helper(mut t, item, mut h); return }
+        "collabAgentToolCall" => { codex_collab(mut t, item, mut h); return }
+        "webSearch" => { step.kind = .Web; step.what = both(text_at(item, ["query"]), text_at(item, ["action", "url"])) }
+        "imageView" => { step.kind = .Read; step.what = near(t.setup.folder, text_at(item, ["path"])) }
+        _ => return
+    }
+    if done {
+        codex_settle(t, id, status, mut step)
+        end_step(mut t, mut h, id, step)
+    } else {
+        step.note = ""
+        begin_step(mut t, mut h, id, step)
+    }
+}
+
+/// A helper starts, gets more to do, or is done.
+priv fn codex_helper(mut t: Talk, item: std.json.Value, mut h: Heard) {
+    let id = text_at(item, ["agentThreadId"])
+    if id.is_empty() { return }
+    let model = text_at(item, ["model"])
+    match text_at(item, ["kind"]) {
+        "started" => {
+            let parts = text_at(item, ["agentPath"]).split("/")
+            begin_helper(mut t, mut h, id, gush.core.Helper { agent: .Codex, name: plain_name(parts[parts.len() - 1]), model, effort: text_at(item, ["reasoningEffort"]) })
+        }
+        "interacted" => wake_helper(mut t, mut h, id)
+        "interrupted" => end_helper(mut t, mut h, id, "", "", true)
+        "completed" => end_helper(mut t, mut h, id, "", "", false)
+        _ => ()
+    }
+}
+
+/// What it asked of its helpers, and how it knows them to be.
+priv fn codex_collab(mut t: Talk, item: std.json.Value, mut h: Heard) {
+    let prompt = text_at(item, ["prompt"])
+    for r in list_at(item, ["receiverThreadIds"]) {
+        let id = r.as_str() ?? continue
+        if text_at(item, ["tool"]) == "spawnAgent" {
+            let known = helper_of(t, id) ?? gush.core.Helper { agent: .Codex, name: if prompt.is_empty() { "Helper" } else { start_of(first_line(prompt), 60) } }
+            let model = text_at(item, ["model"])
+            if !prompt.is_empty() { known.task = prompt.clone() }
+            if !model.is_empty() { known.model = model; known.effort = text_at(item, ["reasoningEffort"]) }
+            begin_helper(mut t, mut h, id, known)
+        }
+        let said = text_at(item, ["agentsStates", id.clone(), "message"])
+        match text_at(item, ["agentsStates", id.clone(), "status"]) {
+            "completed" => end_helper(mut t, mut h, id, said, "", false)
+            "errored" | "notFound" => end_helper(mut t, mut h, id, "", if said.is_empty() { "It didn't say what went wrong." } else { said }, false)
+            "interrupted" | "shutdown" => end_helper(mut t, mut h, id, "", "", true)
+            _ => ()
+        }
+    }
+}
+
+/// A helper has a conversation of its own, and Codex tells about it as well.
+priv fn codex_helper_news(mut t: Talk, v: std.json.Value, method: str, thread: str, mut h: Heard) {
+    let item = part_at(v, ["params", "item"])
+    let kind = text_at(item, ["type"])
+    match method {
+        "item/started" => {
+            let step = match kind {
+                "commandExecution" => codex_command_step(t.setup.folder, item)
+                "fileChange" => { let changes = list_at(item, ["changes"]); gush.core.Step { kind: .Edit, what: if changes.is_empty() { "" } else { near(t.setup.folder, text_at(changes[0], ["path"])) } } }
+                "mcpToolCall" => gush.core.Step { kind: .Tool, what: "${text_at(item, ["server"])}: ${text_at(item, ["tool"])}" }
+                "webSearch" => gush.core.Step { kind: .Web, what: text_at(item, ["query"]) }
+                _ => return
+            }
+            if !step.what.is_empty() { helper_does(mut t, mut h, thread, gush.core.step_doing(step)) }
+        }
+        "item/completed" => if kind == "agentMessage" { helper_said(mut t, thread, text_at(item, ["text"])) }
+        "turn/completed" => {
+            let problem = text_at(v, ["params", "turn", "error", "message"])
+            end_helper(mut t, mut h, thread, "", problem, text_at(v, ["params", "turn", "status"]) == "interrupted")
+        }
+        _ => ()
+    }
+}
+
+priv fn codex_settle(t: Talk, id: str, status: str, mut step: gush.core.Step) {
+    step.failed = status == "failed" || status == "declined"
+    if status == "declined" { step.note = if t.stopping && !was_refused(t, id) { "Stopped" } else { "Refused" } }
+}
+
+/// Codex wraps each command for a shell and says what's inside. The step shows the inside; a question always
+/// shows the whole.
+priv fn codex_command_step(folder: str, item: std.json.Value) -> gush.core.Step {
+    let whole = text_at(item, ["command"])
+    let parts = list_at(item, ["commandActions"])
+    if parts.len() != 1 { return gush.core.Step { kind: .Run, what: whole } }
+    let inside = text_at(parts[0], ["command"])
+    if inside.is_empty() { inside = whole }
+    match text_at(parts[0], ["type"]) {
+        "read" => gush.core.Step { kind: .Read, what: near(folder, any_text(parts[0], ["path", "name"])) }
+        "search" => gush.core.Step { kind: .Search, what: if text_at(parts[0], ["query"]).is_empty() { inside } else { text_at(parts[0], ["query"]) } }
+        _ => gush.core.Step { kind: .Run, what: inside }
+    }
+}
+
+priv fn codex_files(mut t: Talk, item: std.json.Value, id: str, status: str, done: bool, mut h: Heard) {
+    let refused = was_refused(t, id)
+    let n: u64 = 0
+    let exact = ""
+    for c in list_at(item, ["changes"]) {
+        let path = text_at(c, ["path"])
+        let diff = text_at(c, ["diff"])
+        let kind = text_at(c, ["kind", "type"])
+        let step = gush.core.Step { kind: .Edit, what: near(t.setup.folder, path) }
+        let own = nth_id(id, n)
+        exact = both(exact, codex_change(c))
+        n += 1
+        if !done { begin_step(mut t, mut h, own, step); continue }
+        // A new or deleted file comes as its plain text.
+        let (added, removed) = if kind == "add" { (count_lines(diff), 0u64) } else if kind == "delete" { (0u64, count_lines(diff)) } else { count_changes(diff) }
+        codex_settle(t, id, status, mut step)
+        if refused { step.note = "Refused" }
+        if !step.failed { step.added = added; step.removed = removed }
+        end_step(mut t, mut h, own, step)
+    }
+    if t.steps.find_index({ s => s.id == id }) is .Some(at) { t.steps[at].exact = exact }
+}
+
+priv fn nth_id(id: str, n: u64) -> str { if n == 0 { id.clone() } else { "$id/$n" } }
+
+/// One file's change, whole.
+priv fn codex_change(c: std.json.Value) -> str {
+    let path = text_at(c, ["path"])
+    let to = text_at(c, ["kind", "move_path"])
+    let diff = text_at(c, ["diff"])
+    match text_at(c, ["kind", "type"]) {
+        "add" => change_said("New file: $path", "", diff)
+        "delete" => change_said("Delete: $path", diff, "")
+        _ => both(if to.is_empty() { path } else { "$path, moved to $to" }, diff)
+    }
+}
+
+priv fn codex_reply(id: str, result: str) -> str { "{\"id\":$id,\"result\":$result}" }
+
+priv fn codex_asks(mut t: Talk, v: std.json.Value, method: str, id: str, mut h: Heard) {
+    let item = text_at(v, ["params", "itemId"])
+    // Codex numbers its questions from 0 every time it starts, so the step's name keeps them apart.
+    let ask = "$item/$id"
+    let title = ""
+    let command = ""
+    let why = text_at(v, ["params", "reason"])
+    let yes = "{\"decision\":\"accept\"}"
+    let always = "{\"decision\":\"acceptForSession\"}"
+    let no = "{\"decision\":\"decline\"}"
+    match method {
+        "item/commandExecution/requestApproval" => {
+            title = if text_at(v, ["params", "kind"]) == "writeStdin" { "Type this into a running command?" } else { "Run this command?" }
+            command = text_at(v, ["params", "command"])
+            let host = text_at(v, ["params", "networkApprovalContext", "host"])
+            if !host.is_empty() {
+                title = "Let this reach $host?"
+                command = both(command, "${text_at(v, ["params", "networkApprovalContext", "protocol"])} $host")
+            }
+            if command.is_empty() {
+                for s in t.steps { if s.id == item { command = s.step.what.clone() } }
+            }
+            let folder = text_at(v, ["params", "cwd"])
+            if !folder.is_empty() && !is_same_folder(folder, t.setup.folder) { why = both(why, "It would run in $folder") }
+        }
+        "item/fileChange/requestApproval" => {
+            title = "Make this change?"
+            for s in t.steps {
+                if s.id != item { continue }
+                command = s.exact.clone()
+                if !s.step.what.is_empty() { title = "Change ${s.step.what}?" }
+            }
+            let root = text_at(v, ["params", "grantRoot"])
+            if !root.is_empty() { why = both(why, "A yes also covers every later change in $root") }
+        }
+        "item/permissions/requestApproval" => {
+            title = "Allow more access?"
+            command = json_at(v, ["params", "permissions"])
+            yes = "{\"permissions\":$command,\"scope\":\"turn\"}"
+            always = "{\"permissions\":$command,\"scope\":\"session\"}"
+            no = "{\"permissions\":{},\"scope\":\"turn\"}"
+        }
+        "mcpServer/elicitation/request" => {
+            if !list_at(v, ["params", "requestedSchema", "required"]).is_empty() || !text_at(v, ["params", "url"]).is_empty() {
+                h.replies.push(codex_reply(id, "{\"action\":\"decline\"}"))
+                h.happenings.push(.Notice { text: "${text_at(v, ["params", "serverName"])} asked for something Gush can't show yet: ${text_at(v, ["params", "message"])}" })
+                return
+            }
+            title = "Let Codex use ${text_at(v, ["params", "serverName"])}?"
+            command = both(text_at(v, ["params", "message"]), json_at(v, ["params", "_meta"]))
+            yes = "{\"action\":\"accept\",\"content\":{}}"
+            always = ""
+            no = "{\"action\":\"decline\"}"
+        }
+        "item/tool/requestUserInput" => {
+            let asked: Vec<str> = []
+            for q in list_at(v, ["params", "questions"]) { asked.push(text_at(q, ["question"])) }
+            h.replies.push(codex_reply(id, "{\"answers\":{}}"))
+            h.happenings.push(.Notice { text: "Codex asked something Gush can't show yet: ${std.text.join(asked, " ")}" })
+            return
+        }
+        _ => {
+            h.replies.push("{\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Gush doesn't offer this\"}}")
+            return
+        }
+    }
+    if command.is_empty() { command = "Codex didn't say exactly what: ${json_at(v, ["params"])}" }
+    h.happenings.push(.Asked { id: ask.clone(), title, command, why, can_always: !always.is_empty() })
+    t.asks.push(OpenAsk {
+        id: ask, call: id.clone(), step: item, once: codex_reply(id, yes)
+        always: if always.is_empty() { "" } else { codex_reply(id, always) }, no: codex_reply(id, no)
+    })
+}

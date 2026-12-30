@@ -1,0 +1,40 @@
+namespace gush.core
+
+priv fn asked(text: str) -> str { if asking(text, text.len()) is .Some(a) { "${std.text.from_scalar(a.sign.to_u32())}|${a.from}|${a.query}" } else { "" } }
+
+priv fn some_threads() -> Vec<Callable> { callable([(3, "Fix the login test"), (4, "Fix the login"), (9, "Fix the login")]) }
+
+priv fn found(text: str) -> Vec<str> { [text[n.from..n.upto].clone() for n in named(text, some_threads().view_of(), { p => p == "src/main.ts" || p == "a b.md" })] }
+
+test "a name is asked for right after its sign" {
+    assert asked("@") == "@|0|" && asked("look at @src/ma") == "@|8|src/ma" && asked("(see #log") == "#|5|log"
+    assert asked("me@home.nl") == "" && asked("@ home") == "" && asked("fixes #12") == "" && asked("# Notes") == "" && asked("## No") == ""
+    assert asked("one @a\ntwo") == "" && asked("#fix the lo") == "#|0|fix the lo"
+}
+
+test "what's named is found again in the text" {
+    assert found("Read @src/main.ts, then @\"a b.md\".") == ["@src/main.ts", "@\"a b.md\""]
+    assert found("@src/main.tsx and @types/node and x@src/main.ts") == []
+    assert found("As in #Fix the login test. Not #Fix the loginx") == ["#Fix the login test"]
+    assert found("#Fix the login (t9) or #Fix the login?") == ["#Fix the login (t9)", "#Fix the login"]
+    let n = named("#Fix the login (t9) or #Fix the login?", some_threads().view_of(), { p => p.is_empty() })
+    assert n[0].what == .Thread(9) && n[1].what == .Thread(4)
+}
+
+test "threads go along by their number and come off again" {
+    let t = some_threads()
+    let sent = with_files(with_threads("As in #Fix the login test", [t[0].clone()]), ["/tmp/a.png"])
+    assert sent.contains("- t3: Fix the login test") && without_files(sent) == ("As in #Fix the login test", ["/tmp/a.png"])
+    assert threads_in(sent) == [t[0].clone()] && threads_in("nothing") == [] && with_threads("x", []) == "x"
+}
+
+test "long titles are cut at a word" {
+    let c = callable([(1, "Make the timetable show the next sailing in the traveller's own time zone")])
+    assert c[0].label.ends_with("…") && c[0].label.len() < 50 && callable([(0, "Not there yet"), (2, " ")]).is_empty()
+}
+
+test "a file's own name counts most" {
+    assert (file_fits("src/app/main.ts", "main") ?? 0) > (file_fits("main/other/thing.ts", "main") ?? 0)
+    assert file_fits("src/app/main.ts", "zz") is .None && file_fits("src/app/main.ts", "app/ma") is .Some(_)
+    assert title_fits("Fix the login test", 3, "login fix") && !title_fits("Fix the login test", 3, "logout") && title_fits("Fix", 3, "t3")
+}

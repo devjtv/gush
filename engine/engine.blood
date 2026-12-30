@@ -1,0 +1,737 @@
+/// The engine itself: one loop that owns every thread and every connection. Agents have tasks of their own
+/// and only ever hand it finished happenings, so it never waits for an agent, and never for a window.
+namespace gush.engine
+
+/// One thread that has been used since the engine started.
+linear struct Thread {
+    setup: gush.core.Setup
+    history: History
+    turn: Turn
+    /// The way to the running agent's task. `None` while there is no agent.
+    agent: Option<std.sync.Sink<ToAgent>>
+    /// Which of the agents this thread has had is the running one.
+    run: u64
+    /// It has been told to end, and nothing more is heard from it.
+    closing: bool
+    /// Came in while the last agent was still ending. The next one gets it.
+    waiting: Vec<ToAgent>
+    /// Chosen while it worked: the next message starts the agent again with this.
+    later: Option<gush.core.Setup>
+    /// What was said before is still being read, so nothing goes to the agent yet.
+    bringing: bool
+    /// The account its agent was started with.
+    account: str
+}
+
+linear struct Hub {
+    data: str
+    env: Vec<str>
+    contact: gush.link.Contact
+    poller: std.sys.Poller
+    conns: Vec<Conn>
+    threads: Vec<Thread>
+    places: Map<str, u64>
+    /// Agents to start. Only the main loop can do that.
+    starting: Vec<Start>
+    runs: u64
+    /// Git work that's waiting, and the threads some is going on for: one thing at a time in each.
+    jobs: Vec<RepoJob>
+    busy: Vec<u64>
+    job_count: u64
+    known: Vec<Known>
+    /// When places for programs were last looked for.
+    places_ns: u64 = 0
+    terms: Vec<Term>
+    /// Terminals to start as soon as nothing is in the way.
+    wanted: Vec<Wanted>
+    projects: Projects
+    digs: Vec<PastJob>
+    digging: u64
+    /// Folders whose files someone asked for, and by which connection.
+    finds: Vec<FilesJob>
+    finding: u64
+    /// The newest first.
+    skills: Vec<gush.core.SkillList>
+    accounts: Accounts
+    computer: gush.core.ComputerLook
+    lists: Lists
+    helpers: Helpers
+    /// Gush's own program, for the tools agents get.
+    program: str
+    stopping: bool
+}
+
+const LISTENER: std.sys.Token = std.sys.Token { raw: 1 }
+const WAKE: std.sys.Token = std.sys.Token { raw: 2 }
+const FIRST_CONN: u64 = 16
+/// Reports agents may have waiting before they have to pause.
+const REPORTS: u64 = 256
+/// How long agents get to end when the engine stops.
+const STOP_NS: u64 = 5_000_000_000
+
+/// Runs until it's told to stop. Fails at once when another engine already uses this data folder.
+pub fn serve<T: Speaks + std.Storable>(data: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.tasks.Tasks, pty.PtySys, std.os.Libc } fails { Trouble } {
+    prepare_folders(data)?
+    let lock = std.sys.Fs.try_lock_path(gush.link.contact_path(data)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't lock $data" } }
+    let .Some(held) = move lock else { fail Trouble { why: "Gush's engine is already running" } }
+    defer std.sys.Fs.Lock.release(move held)
+    let (listener, contact) = open_door(data)?
+    defer {
+        std.sys.Net.close_quiet(move listener)
+        std.sys.Fs.remove(gush.link.contact_path(data)) ?? ()
+        if !contact.socket.is_empty() { std.sys.Fs.remove(contact.socket) ?? () }
+    }
+    run_hub<T>(data, listener, contact) catch { e => fail Trouble { why: "the engine had to stop: $e" } }
+}
+
+/// Starts listening and writes down where, for windows to find.
+priv fn open_door(data: str) -> (std.os.Fd, gush.link.Contact)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Process, std.sys.Random } fails { Trouble } {
+    try {
+        let contact = gush.link.Contact {
+            process: std.sys.Process.pid(), key: std.enc.hex_str(std.sys.Random.bytes(32)?), proof: std.enc.hex_str(std.sys.Random.bytes(32)?),
+        }
+        let listener = if on_windows() {
+            let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            errdefer std.sys.Net.close_quiet(move l)
+            contact.port = std.sys.Net.local_port(l)?
+            move l
+        } else {
+            contact.socket = socket_path(data)?
+            std.sys.Fs.remove(contact.socket) ?? ()
+            std.sys.Unix.listen_with_mode(contact.socket, 64, 384)?   // rw for the user, nothing for anyone else
+        }
+        errdefer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        std.sys.Fs.write_atomic(gush.link.contact_path(data), std.bytes.of_str(gush.link.write_line(contact)))?
+        (move listener, contact)
+    } catch {
+        std.sys.IoError { kind, .. } => fail Trouble { why: "couldn't open a way in for windows: ${std.sys.IoKind.message(kind)}" },
+        std.os.Errno { code } => fail Trouble { why: "couldn't open a way in for windows: error $code" },
+    }
+}
+
+/// A socket's path can't be long. When the data folder's is, a new folder in the temporary one holds it.
+priv fn socket_path(data: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let usual = gush.link.join(gush.link.private_folder(data), "engine.sock")
+    if usual.len() < 100 { return usual }
+    let folder = "/tmp/gush-${std.enc.hex_str(std.sys.Random.bytes(8)?)}"
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    "$folder/engine.sock"
+}
+
+priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contact: gush.link.Contact)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), LISTENER, std.sys.Interest.of(.Readable))?
+    let waker = poller.waker(WAKE)?
+    defer std.sys.Waker.release(move waker)
+    let starts = std.sync.Channel.new<Start>(0)
+    let up = std.sync.Channel.new<FromAgent>(REPORTS)
+    let jobs = std.sync.Channel.new<RepoJob>(0)
+    let looked = std.sync.Channel.new<RepoDone>(0)
+    let looks = std.sync.Channel.new<ModelsJob>(0)
+    let lists = std.sync.Channel.new<ModelsDone>(0)
+    let visits = std.sync.Channel.new<ProjectJob>(0)
+    let visited = std.sync.Channel.new<ProjectDone>(0)
+    let screens = std.sync.Channel.new<TermStart>(0)
+    let pictures = std.sync.Channel.new<FromTerm>(2 * PICTURES)
+    let digs = std.sync.Channel.new<PastJob>(0)
+    let dug = std.sync.Channel.new<PastDone>(0)
+    let finds = std.sync.Channel.new<FilesJob>(0)
+    let found = std.sync.Channel.new<FilesDone>(0)
+    let counts = std.sync.Channel.new<CountJob>(0)
+    let counted = std.sync.Channel.new<CountDone>(0)
+    let sign_ins = std.sync.Channel.new<SignInStart>(0)
+    let signed = std.sync.Channel.new<FromSignIn>(0)
+    let h = Hub {
+        data: data.clone(), env: agent_env(), contact: contact.clone(), poller, conns: Vec.new_linear<Conn>(),
+        threads: Vec.new_linear<Thread>(), places: Map.new<str, u64>(), starting: Vec.new_linear<Start>(), runs: 0, jobs: [], busy: [], job_count: 0, accounts: read_accounts(data), computer: read_computer(data), lists: read_list(data), known: read_lists(data), terms: Vec.new_linear<Term>(), wanted: [], projects: Projects {}, digs: [], digging: 0, finds: [], finding: 0, skills: read_kept_skills(data), helpers: no_helpers(), program: std.sys.Process.self_path() ?? "", stopping: false,
+    }
+    for id in (try std.json.decode<Vec<str>>(std.sys.Fs.read_text(paused_path(data)) ?? "[]")).ok() ?? [] { let _ = h.find(id) }
+    h.list_begin()
+    let outcome: Option<std.sys.IoError> = .None
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let events: Vec<std.sys.PollEvent> = []
+        let stop_at: u64 = 0
+        loop {
+            while (try h.starting.pop_linear()) is .Ok(start) {
+                match starts.send(move start) {
+                    .Ok(_) => tasks.push_linear(fork { agent_task<T>(starts, up, waker) }),
+                    .Err(.Full { item }) | .Err(.Closed { item }) => drop_start(move item),
+                }
+            }
+            while h.next_job() is .Some(job) {
+                if jobs.send(job).is_ok() { tasks.push_linear(fork { repo_task(jobs, looked, waker) }) }
+            }
+            while h.next_term() is .Some(start) {
+                match screens.send(move start) {
+                    .Ok(_) => tasks.push_linear(fork { term_task(screens, pictures, waker) }),
+                    .Err(.Full { item }) | .Err(.Closed { item }) => drop_term_start(move item),
+                }
+            }
+            reap(mut tasks)
+            let now = std.sys.Clock.now()
+            while h.next_look<T>(now) is .Some(job) {
+                if looks.send(job).is_ok() { tasks.push_linear(fork { models_task(looks, lists, waker) }) }
+            }
+            while h.next_dig() is .Some(job) {
+                if digs.send(job).is_ok() { tasks.push_linear(fork { past_task(digs, dug, waker) }) }
+            }
+            while h.next_find() is .Some(job) {
+                if finds.send(job).is_ok() { tasks.push_linear(fork { files_task(finds, found, waker) }) }
+            }
+            while h.next_count<T>(now) is .Some(job) {
+                if counts.send(job).is_ok() { tasks.push_linear(fork { count_task(counts, counted, waker) }) }
+            }
+            while (try h.accounts.starting.pop_linear()) is .Ok(start) {
+                match sign_ins.send(move start) {
+                    .Ok(_) => tasks.push_linear(fork { sign_in_task(sign_ins, signed, waker) }),
+                    .Err(.Full { item }) | .Err(.Closed { item }) => drop_sign_in(move item),
+                }
+            }
+            while h.next_visit(now) is .Some(job) {
+                if visits.send(job).is_ok() { tasks.push_linear(fork { project_task(visits, visited, waker) }) }
+            }
+            if h.stopping {
+                if stop_at == 0 { stop_at = now + STOP_NS }
+                if (h.agents() == 0 && h.terms.len_linear() == 0) || now > stop_at { break }
+            }
+            match try std.sys.Poll.wait(mut h.poller, mut events, .Some(h.nap(now))) {
+                .Ok(_) => {},
+                .Err(e) => {
+                    outcome = .Some(e)
+                    break
+                },
+            }
+            for e in events { if e.token.raw >= FIRST_CONN { h.serve_conn<T>(e.token.raw - FIRST_CONN, e) } }
+            for e in events { if e.token == LISTENER { h.let_in(listener) } }
+            for _ in 0..REPORTS {
+                let .Ok(report) = up.try_recv() else { break }
+                h.take_report(report)
+            }
+            while lists.try_recv() is .Ok(d) { h.look_done(d, std.sys.Clock.now()) }
+            while looked.try_recv() is .Ok(d) { h.job_done(d) }
+            while visited.try_recv() is .Ok(d) { h.visit_done(d, std.sys.Clock.now()) }
+            while dug.try_recv() is .Ok(d) { h.past_done(d) }
+            while found.try_recv() is .Ok(d) { h.find_done(move d) }
+            while counted.try_recv() is .Ok(d) { h.count_done(d, std.sys.Clock.now()) }
+            while signed.try_recv() is .Ok(r) { h.sign_in_said(r) }
+            for _ in 0..2 * PICTURES {
+                let .Ok(p) = pictures.try_recv() else { break }
+                h.take_picture(p)
+            }
+            h.catch_up()
+            h.write_ripe()
+            h.do_waiting<T>()
+            h.tell_done<T>()
+            if !h.stopping { h.go_on_paused() }
+            h.tell_list(false)
+            h.send_news()
+        }
+        // Ends what's left. A task that's still handing something over is let go by the closed channel.
+        h.let_go()
+        h.tell_list(true)
+        std.sync.Channel.close(up)
+        std.sync.Channel.close(pictures)
+        for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+    }
+    h.close()
+    std.sync.Channel.release(move up)
+    std.sync.Channel.release(move pictures)
+    std.sync.Channel.close_drain(move screens, { move left => drop_term_start(move left) })
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move looks)
+    std.sync.Channel.release(move visits)
+    std.sync.Channel.release(move visited)
+    std.sync.Channel.release(move digs)
+    std.sync.Channel.release(move dug)
+    std.sync.Channel.release(move finds)
+    std.sync.Channel.release(move found)
+    std.sync.Channel.release(move counts)
+    std.sync.Channel.release(move counted)
+    std.sync.Channel.release(move signed)
+    std.sync.Channel.close_drain(move sign_ins, { move left => drop_sign_in(move left) })
+    std.sync.Channel.release(move lists)
+    std.sync.Channel.release(move looked)
+    std.sync.Channel.close_drain(move starts, { move left => drop_start(move left) })
+    if outcome is .Some(e) { fail e }
+}
+
+priv fn reap(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks, pty.PtySys, std.os.Libc } {
+    let i: u64 = 0
+    while i < tasks.len_linear() {
+        if !std.tasks.Task.is_finished(tasks[i]) {
+            i += 1
+            continue
+        }
+        match try tasks.swap_remove(i) {
+            .Ok(done) => std.tasks.Task.join_ok<()>(move done),
+            .Err(_) => return,
+        }
+    }
+}
+
+priv fn Hub.agents(h: Hub) -> u64 {
+    let n: u64 = 0
+    for i in 0..h.threads.len_linear() { if h.threads[i].agent is .Some(_) { n += 1 } }
+    n
+}
+
+/// How long nothing has to be done for, if nothing comes in.
+priv fn Hub.nap(h: Hub, now: u64) -> u64 needs { std.sys.Clock } {
+    let until = now + if h.stopping { 100_000_000 } else { 60_000_000_000 }
+    let wall = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    for i in 0..h.threads.len_linear() { let p = h.threads[i].turn.paused_ms; if p > 0 { until = std.num.min(until, now + std.num.min(p - std.num.min(p, wall), 60_000) * 1_000_000) } }
+    for i in 0..h.threads.len_linear() { if h.threads[i].turn.due() is .Some(at) { until = std.num.min(until, at) } }
+    for i in 0..h.conns.len_linear() { if h.conns[i].deadline() is .Some(at) { until = std.num.min(until, at) } }
+    if h.tools_due() is .Some(at) { until = std.num.min(until, at) }
+    if h.list_due() is .Some(at) { until = std.num.min(until, at) }
+    if !h.stopping && h.look_due() is .Some(at) { until = std.num.min(until, at) }
+    if !h.stopping && h.count_due() is .Some(at) { until = std.num.min(until, at) }
+    if !h.stopping && h.visit_due(now) is .Some(at) { until = std.num.min(until, at) }
+    if until > now { until - now } else { 0 }
+}
+
+priv fn Hub.let_go(mut h: Hub) {
+    for i in 0..h.threads.len_linear() {
+        h.drop_agent(i)
+    }
+    while (try h.terms.pop_linear()) is .Ok(t) { drop_term(move t) }
+    while (try h.accounts.signing.pop_linear()) is .Ok(s) { drop_signing(move s) }
+}
+
+/// Forgets the thread's agent. If its task still runs, this ends it.
+priv fn Hub.drop_agent(mut h: Hub, at: u64) {
+    let had = std.mem.replace<Option<std.sync.Sink<ToAgent>>>(mut h.threads[at].agent, .None)
+    if move had is .Some(orders) { drop_orders(move orders) }
+}
+
+priv fn drop_orders(move orders: std.sync.Sink<ToAgent>) {
+    std.sync.Sink.close(orders)
+    std.sync.Sink.release(move orders)
+}
+
+priv fn Hub.close(move h: Hub) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let Hub { poller, conns, threads, starting, terms, accounts, .. } = move h
+    drop_accounts(move accounts)
+    for t in move terms { drop_term(move t) }
+    for c in move conns { c.close() }
+    for t in move threads {
+        let Thread { history, agent, .. } = move t
+        history.close()
+        if move agent is .Some(orders) { drop_orders(move orders) }
+    }
+    for s in move starting { drop_start(move s) }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+// What agents report
+
+priv fn Hub.take_report(mut h: Hub, r: FromAgent) needs { std.sys.Fs, std.sys.Clock } {
+    let at = r.thread
+    if h.threads[at].agent is .None || h.threads[at].run != r.run { return }
+    let closing = h.threads[at].closing
+    let now = std.sys.Clock.now()
+    let free = false
+    if r.skills is .Some(all) { let s = h.threads[at].setup.clone(); h.keep_skills(gush.core.SkillList { agent: s.agent, folder: s.folder.clone(), all: all.clone() }) }
+    if !closing {
+        for what in r.happenings {
+            // After something went wrong, what waits stays: it would most likely go wrong too.
+            if what is .Ended { problem, .. } { free = problem.is_empty(); h.used_some(at, now); let folder = h.threads[at].setup.folder.clone(); h.look_at_logo(folder) }
+            for keep in h.threads[at].turn.hear(what, now) { h.write_down(at, keep) }
+        }
+    }
+    let .Some(why) = r.gone else {
+        if free { h.send_next(at) }
+        return
+    }
+    h.drop_agent(at)
+    // The harness ends an open turn itself. This is for an agent that never got that far, or that was idle.
+    let told = r.happenings.any({ h => h is .Ended { .. } })
+    if !closing && !told && !why.is_empty() {
+        let last: gush.core.Happening = if h.threads[at].turn.working { .Ended { stopped: false, problem: why.clone() } } else { .Notice { text: why.clone() } }
+        for keep in h.threads[at].turn.hear(last, now) { h.write_down(at, keep) }
+    }
+    if !h.threads[at].waiting.is_empty() && !h.stopping {
+        let orders = std.mem.take(mut h.threads[at].waiting)
+        for o in move orders { h.tell(at, move o) }
+    }
+}
+
+priv fn Hub.write_ripe(mut h: Hub) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for i in 0..h.threads.len_linear() { for keep in h.threads[i].turn.ripe(now) { h.write_down(i, keep) } }
+}
+
+/// Puts one happening in the thread's history. Windows get it from there. False when it couldn't be kept.
+fn Hub.write_down(mut h: Hub, at: u64, what: gush.core.Happening) -> bool needs { std.sys.Fs, std.sys.Clock } { h.write_at(at, what, (std.sys.Clock.wall().ns / 1_000_000).to_u64()) }
+
+fn Hub.write_at(mut h: Hub, at: u64, what: gush.core.Happening, ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let id = h.threads[at].setup.thread.clone()
+    if (try h.threads[at].history.add(id, ms, what)) is .Ok(_) { h.list_heard(at, what, ms); h.helper_heard(at, what); return true }
+    for i in 0..h.conns.len_linear() {
+        if h.conns[i].follows_thread(at) { h.say(i, .Problem { thread: id.clone(), text: "Something couldn't be saved. The disk may be full." }) }
+    }
+    false
+}
+
+// Threads
+
+/// The thread called `id`, read from disk when it hasn't been used yet.
+fn Hub.find(mut h: Hub, id: str) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } {
+    if h.places.lookup(id) is .Some(at) { return .Some(at) }
+    if !is_plain_id(id) { return .None }
+    let .Some(setup) = read_setup(h.data, id) else { return .None }
+    h.load(setup)
+}
+
+fn Hub.load(mut h: Hub, setup: gush.core.Setup) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } {
+    let turn = Turn {}
+    match move (try History.open(thread_folder(h.data, setup.thread), mut turn)) {
+        .Err(_) => .None,
+        .Ok(history) => {
+            let at = h.threads.len_linear()
+            let cut_short = turn.working
+            h.threads.push_linear(Thread { setup: setup.clone(), history: move history, turn, agent: .None, run: 0, closing: false, waiting: [], later: .None, bringing: false, account: "" })
+            h.places.insert(setup.thread.clone(), at)
+            if cut_short {
+                let why: gush.core.Happening = .Ended { stopped: false, problem: "Gush's engine stopped while this was going on. Send a message to carry on." }
+                for keep in h.threads[at].turn.hear(why, std.sys.Clock.now()) { h.write_down(at, keep) }
+            }
+            h.end_own_helpers(at)
+            // Nobody waits for the answer to these any more.
+            for ask in h.threads[at].turn.asks.clone() { for keep in h.threads[at].turn.hear(.Answered { id: ask.clone(), reply: .No, by_person: false }, std.sys.Clock.now()) { h.write_down(at, keep) } }
+            .Some(at)
+        },
+    }
+}
+
+fn setup_path(data: str, id: str) -> str { gush.link.join(thread_folder(data, id), "setup.json") }
+
+fn read_setup(data: str, id: str) -> Option<gush.core.Setup> needs { std.sys.Fs } {
+    let .Ok(bytes) = (try std.sys.Fs.read_regular_bounded(setup_path(data, id), 1_048_576)) else { return .None }
+    match gush.link.read_line<gush.core.Setup>(std.text.from_utf8_lossy(bytes.view_of())) {
+        .Some(s) if s.thread == id => .Some(s),
+        _ => .None,
+    }
+}
+
+/// Hands `order` to the thread's agent, starting one when there is none.
+fn Hub.tell(mut h: Hub, at: u64, move order: ToAgent) {
+    if h.threads[at].agent is .None { h.start_agent(at) }
+    let closing = h.threads[at].closing
+    let left: Option<ToAgent> = match h.threads[at].agent {
+        .Some(orders) if !closing => match orders.try_send(move order) {
+            .Ok(_) => .None,
+            .Err(.Full { item }) | .Err(.Closed { item }) => .Some(item),
+        },
+        _ => .Some(move order),
+    }
+    if move left is .Some(o) { h.threads[at].waiting.push(o) }
+}
+
+priv fn Hub.start_agent(mut h: Hub, at: u64) {
+    h.runs += 1
+    let setup = h.threads[at].setup.clone()
+    // Carry on with the conversation the agent had here before.
+    if !h.threads[at].turn.session.is_empty() { setup.session = h.threads[at].turn.session.clone() }
+    let orders = std.sync.Channel.new<ToAgent>(0)
+    let none = std.mem.replace<Option<std.sync.Sink<ToAgent>>>(mut h.threads[at].agent, .Some(orders.sink()))
+    if move none is .Some(old) { drop_orders(move old) }
+    h.threads[at].run = h.runs
+    h.threads[at].closing = false
+    h.threads[at].account = h.account_of(setup.agent)
+    let tools = gush.harness.Tools { program: h.program.clone(), data: h.data.clone(), key: thread_key(h.contact, h.threads[at].setup.thread) }
+    h.starting.push_linear(Start { orders: move orders, setup, account: h.threads[at].account.clone(), env: h.env.clone(), data: h.data.clone(), tools, thread: at, run: h.runs })
+}
+
+// What windows ask
+
+fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) needs { std.sys.Fs, std.sys.Clock } {
+    let asker = h.conns[conn].asker.clone()
+    if !asker.is_empty() && message is .Shutdown | .Account { ask: .SignIn { .. } | .Cancel { .. } | .Remove { .. } } {
+        h.say(conn, .Problem { thread: "", text: "You're an agent running inside Gush. Only a person can do that." })
+        return
+    }
+    match message {
+        .Order { order } => if asker.is_empty() { h.carry_out<T>(conn, order) } else { h.carry_out_for<T>(conn, asker, order) },
+        .Status => {
+            let status = h.status()
+            h.say(conn, .Status { status })
+        },
+        .Models { agent } => h.tell_models(conn, agent, std.sys.Clock.now()),
+        .Projects { folders, open } => h.want_projects(conn, folders, open),
+        .Past { folder } => h.want_past<T>(folder),
+        .Files { folder } => h.want_files(conn, folder),
+        .Skills { agent, folder } => h.want_skills<T>(conn, agent, folder),
+        .List { ask, change } => h.ask_list(conn, ask, change),
+        .Picture { thread, name } => {
+            // Only threads the engine knows, so an id can't lead to another folder.
+            let data = if h.find(thread) is .Some(_) { picture_for(h.data, thread, name) } else { "" }
+            h.say(conn, .Picture { thread: thread.clone(), name: name.clone(), data })
+        },
+        .Computer { ask } => h.ask_computer(conn, ask),
+        .Account { ask } => h.ask_account<T>(conn, ask, std.sys.Clock.now()),
+        .Shutdown => {
+            h.stopping = true
+            for i in 0..h.threads.len_linear() { h.close_agent(i) }
+            for i in 0..h.terms.len_linear() { let _ = h.terms[i].orders.try_send(.Ask { ask: .Close }) }
+        },
+    }
+}
+
+priv fn Hub.carry_out<T: Speaks>(mut h: Hub, conn: u64, order: gush.core.Order) needs { std.sys.Fs, std.sys.Clock } {
+    if h.stopping { return }
+    if order is .Open(setup) {
+        h.open<T>(conn, setup)
+        return
+    }
+    if order is .BringBack(setup) {
+        h.bring_back<T>(conn, setup)
+        return
+    }
+    let id = thread_of(order)
+    let .Some(at) = h.find(id) else {
+        let about = if order is .Send { id: message, .. } { message.clone() } else { "" }
+        h.say(conn, .Problem { thread: id, about, text: "The engine doesn't know this thread." })
+        return
+    }
+    match order {
+        .Send { id: message, text, .. } => {
+            // Only the engine and agents say so, and an agent was already checked.
+            if gush.core.sent_by(message) is .Some(_) && h.conns[conn].asker.is_empty() { h.say(conn, .Problem { thread: id.clone(), about: message.clone(), text: "The engine didn't understand that." }); return }
+            let problem = h.take_message<T>(id, message, text)
+            if !problem.is_empty() { h.say(conn, .Problem { thread: id.clone(), about: message.clone(), text: problem }) }
+        },
+        .TakeBack { id: message, .. } => for keep in h.threads[at].turn.hear(.TakenBack { id: message.clone() }, std.sys.Clock.now()) { h.write_down(at, keep) },
+        .SendNow { id: message, .. } => h.send_now(at, message),
+        .Pause { until_ms, .. } => { h.pause(at, until_ms); if until_ms == 0 && !h.threads[at].turn.working { h.send_next(at) } },
+        .Answer { ask, reply, .. } => {
+            // With two windows open, only the first answer counts.
+            if !h.threads[at].turn.asks.contains(ask) { return }
+            for keep in h.threads[at].turn.hear(.Answered { id: ask.clone(), reply, by_person: true }, std.sys.Clock.now()) { h.write_down(at, keep) }
+            if ask.starts_with(OWN_ASK) { h.person_said<T>(ask, reply); return }
+            h.tell(at, .Answer { ask: ask.clone(), reply })
+        },
+        .Stop { .. } => { let _ = h.stop_under(id); if h.threads[at].turn.working && h.threads[at].agent is .Some(_) { h.tell(at, .Stop) } },
+        .Close { .. } => { let _ = h.stop_under(id); h.close_agent(at) },
+        .Follow { after, .. } => h.follow(conn, at, after),
+        .Unfollow { .. } => h.unfollow(conn, at),
+        .Repo { ask, .. } => h.add_job(at, ask),
+        .Term { kind, ask, .. } => h.ask_term<T>(conn, at, kind, ask),
+        .Open(_) | .BringBack(_) => {},
+    }
+}
+
+/// A message for a thread, from a person, another agent or Gush. Returns what went wrong, or nothing.
+fn Hub.take_message<T: Speaks>(mut h: Hub, id: str, message: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = h.find(id) else { return "The engine doesn't know this thread." }
+    if h.threads[at].turn.was_sent(message) || h.threads[at].turn.waits(message) { return "" }
+    if h.in_terminal(at) { return "This conversation is open in its terminal. Go back to the chat first." }
+    // One at a time, in order. What waits can still be taken back.
+    let waits = h.threads[at].turn.working || h.threads[at].bringing || h.threads[at].turn.paused_ms > 0 || !h.threads[at].turn.next.is_empty()
+    let sent: gush.core.Happening = if waits { .Waits { id: message.clone(), text: text.clone() } } else { .Sent { id: message.clone(), text: text.clone() } }
+    for keep in h.threads[at].turn.hear(sent, std.sys.Clock.now()) { if !h.write_down(at, keep) { return "Your message couldn't be saved, so it wasn't sent." } }
+    h.message_came(at, message, text)
+    if waits { if !h.threads[at].turn.working && !h.threads[at].bringing { h.send_next(at) } } else { h.hand_over(at, message, text) }
+    ""
+}
+
+/// The same as `carry_out`, for an agent that uses the command line in its own thread.
+priv fn Hub.carry_out_for<T: Speaks>(mut h: Hub, conn: u64, asker: str, order: gush.core.Order) needs { std.sys.Fs, std.sys.Clock } {
+    let id = thread_of(order)
+    let about = if order is .Send { id: message, .. } { message.clone() } else { "" }
+    let why = if h.find(asker) is .None { "Gush doesn't know the thread you're in any more." } else { h.agent_may(asker, order) }
+    if order is .Send { id: message, .. } && gush.core.sent_by(message) != .Some(asker.clone()) { why = "This gush is another version than the engine. Restart the engine when its agents are done." }
+    if !why.is_empty() { h.say(conn, .Problem { thread: id, about, text: why }); return }
+    if order is .Open(setup) {
+        let own = setup.clone()
+        // Never more than whoever asks has.
+        if h.places.lookup(asker) is .Some(at) { own.permission = gush.toolbox.at_most(own.permission, h.threads[at].setup.permission) }
+        let known = h.lists.list.thread_at(own.thread) is .Some(_)
+        let problem = if known { h.try_open<T>(own) } else { h.open_helper<T>(asker, own, "") }
+        if !problem.is_empty() { h.say(conn, .Problem { thread: own.thread.clone(), text: problem }) }
+        return
+    }
+    h.carry_out<T>(conn, order)
+}
+
+/// What an agent reads says who it's from, when that isn't a person.
+priv fn Hub.labelled(h: Hub, id: str, text: str) -> str {
+    let .Some(from) = gush.core.sent_by(id) else { return text.clone() }
+    if from == "gush" { return gush.toolbox.from_gush(text) }
+    if h.lists.list.thread_at(from) is .Some(i) { let t = h.lists.list.threads[i].clone(); return gush.toolbox.from_agent(gush.toolbox.Sender { thread: "t${t.number}", title: t.title, agent: t.agent }, text) }
+    gush.toolbox.from_agent(gush.toolbox.Sender { thread: from.clone(), title: "", agent: .Claude }, text)
+}
+
+/// Holds a thread's messages until a time, or lets them go. Which threads wait is also kept beside them, because nobody
+/// may have opened one yet when its time comes.
+priv fn Hub.pause(mut h: Hub, at: u64, until_ms: u64) needs { std.sys.Fs, std.sys.Clock } {
+    for keep in h.threads[at].turn.hear(.Paused { until_ms }, std.sys.Clock.now()) { h.write_down(at, keep) }
+    let waiting = [h.threads[i].setup.thread.clone() for i in 0..h.threads.len_linear() if h.threads[i].turn.paused_ms > 0]
+    std.sys.Fs.write_atomic(paused_path(h.data), std.bytes.of_str(std.json.encode(waiting))) ?? ()
+}
+
+priv fn paused_path(data: str) -> str { gush.link.join(data, "paused.json") }
+
+/// Lets go what has waited long enough.
+priv fn Hub.go_on_paused(mut h: Hub) needs { std.sys.Fs, std.sys.Clock } {
+    let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    for i in 0..h.threads.len_linear() {
+        let until = h.threads[i].turn.paused_ms
+        if until == 0 || until > now { continue }
+        h.pause(i, 0)
+        if !h.threads[i].turn.working { h.send_next(i) }
+    }
+}
+
+/// The agent is free: the oldest message that waits goes to it.
+fn Hub.send_next(mut h: Hub, at: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if h.stopping || h.threads[at].turn.paused_ms > 0 || h.threads[at].turn.next.is_empty() { return }
+    let (id, text) = (h.threads[at].turn.next[0].0.clone(), h.threads[at].turn.next[0].1.clone())
+    for keep in h.threads[at].turn.hear(.Sent { id: id.clone(), text: text.clone() }, std.sys.Clock.now()) { if !h.write_down(at, keep) { return } }
+    h.hand_over(at, id, text)
+}
+
+/// Puts one message in front of the others that wait, and stops the agent for it. Its helpers go on with their work.
+priv fn Hub.send_now(mut h: Hub, at: u64, message: str) needs { std.sys.Fs, std.sys.Clock } {
+    if !h.threads[at].turn.waits(message) { return }
+    for keep in h.threads[at].turn.hear(.First { id: message.clone() }, std.sys.Clock.now()) { if !h.write_down(at, keep) { return } }
+    if h.threads[at].turn.paused_ms > 0 { h.pause(at, 0) }
+    if !h.threads[at].turn.working { h.send_next(at) } else if h.threads[at].agent is .Some(_) { h.tell(at, .Stop) }
+}
+
+/// Gives the agent a message, starting it again first when something else was chosen meanwhile, or another account.
+priv fn Hub.hand_over(mut h: Hub, at: u64, id: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    let later = std.mem.replace<Option<gush.core.Setup>>(mut h.threads[at].later, .None)
+    if later is .Some(setup) { h.threads[at].setup = setup.clone() }
+    if later is .Some(_) || h.threads[at].account != h.account_of(h.threads[at].setup.agent) { h.end_idle(at) }
+    h.tell(at, .Say { id: id.clone(), text: h.labelled(id, text) })
+}
+
+priv fn thread_of(order: gush.core.Order) -> str {
+    match order {
+        .Open(setup) | .BringBack(setup) => setup.thread.clone(),
+        .Send { thread, .. } | .SendNow { thread, .. } | .TakeBack { thread, .. } | .Pause { thread, .. } | .Answer { thread, .. } | .Stop { thread } | .Close { thread } | .Follow { thread, .. } | .Unfollow { thread } | .Repo { thread, .. } | .Term { thread, .. } => thread.clone(),
+    }
+}
+
+/// Starts the agent of a new or known thread. When it's running already there's nothing to do.
+priv fn Hub.open<T: Speaks>(mut h: Hub, conn: u64, setup: gush.core.Setup) needs { std.sys.Fs, std.sys.Clock } {
+    let problem = h.try_open<T>(setup)
+    if !problem.is_empty() { h.say(conn, .Problem { thread: setup.thread.clone(), text: problem }) }
+}
+
+/// Returns what went wrong, or nothing.
+fn Hub.try_open<T: Speaks>(mut h: Hub, setup: gush.core.Setup) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if !is_plain_id(setup.thread) { return "A thread's id can only have small letters, digits and dashes." }
+    if !T.works_with(setup.agent) { return "Gush can't run ${setup.agent.title()} yet." }
+    let found = h.find(setup.thread)
+    let ending = found is .Some(at) && h.threads[at].agent is .Some(_) && h.threads[at].closing
+    let busy = found is .Some(at) && h.threads[at].agent is .Some(_) && !ending
+    if busy && found is .Some(at) && same_choices(h.threads[at].setup, setup) { h.threads[at].later = .None; return "" }
+    let folder = thread_folder(h.data, setup.thread)
+    let saved = try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(setup_path(h.data, setup.thread), std.bytes.of_str(gush.link.write_line(setup)))?
+    }
+    let at: Option<u64> = if saved is .Err(_) { .None } else if found is .Some(known) { .Some(known) } else { h.load(setup) }
+    let .Some(place) = at else { return "The thread couldn't be saved in ${h.data}." }
+    h.list_opened(setup)
+    // Something else was chosen while it runs. That's for the next message.
+    if busy { h.threads[place].later = .Some(setup.clone()); return "" }
+    h.threads[place].setup = setup.clone()
+    h.threads[place].later = .None
+    // The old one is still going. What's sent from now on waits for it, and starts the agent with these choices.
+    if ending || h.in_terminal(place) { return "" }
+    h.start_agent(place)
+    ""
+}
+
+/// A window repeats what it opened when it's back, and that alone mustn't start anything again.
+priv fn same_choices(a: gush.core.Setup, b: gush.core.Setup) -> bool { a.agent == b.agent && a.folder == b.folder && a.model == b.model && a.effort == b.effort && a.permission == b.permission }
+
+/// Ends an agent that has nothing to do. The next message starts it again.
+fn Hub.end_idle(mut h: Hub, at: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if h.threads[at].closing { return }
+    if h.threads[at].agent is .Some(orders) {
+        let _ = orders.try_send(.Close)
+        h.threads[at].closing = true
+        h.threads[at].waiting = []
+    }
+    h.end_own_helpers(at)
+}
+
+fn Hub.close_agent(mut h: Hub, at: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if h.threads[at].agent is .None || h.threads[at].closing { return }
+    if h.threads[at].agent is .Some(orders) { let _ = orders.try_send(.Close) }
+    h.threads[at].closing = true
+    h.threads[at].waiting = []
+    if h.threads[at].turn.working {
+        for keep in h.threads[at].turn.hear(.Ended { stopped: true, problem: "" }, std.sys.Clock.now()) { h.write_down(at, keep) }
+    }
+    h.end_own_helpers(at)
+}
+
+/// Helpers the agent ran by itself went with it.
+priv fn Hub.end_own_helpers(mut h: Hub, at: u64) needs { std.sys.Fs, std.sys.Clock } {
+    for id in h.threads[at].turn.helpers.clone() { for keep in h.threads[at].turn.hear(.HelperEnded { id: id.clone(), answer: "", stopped: true }, std.sys.Clock.now()) { h.write_down(at, keep) } }
+}
+
+// Git
+
+priv fn Hub.add_job(mut h: Hub, at: u64, ask: gush.core.RepoAsk) {
+    // One more look at the same folder wouldn't show anything else.
+    if ask is .Look && h.jobs.any({ j => j.thread == at && j.ask is .Look }) { return }
+    h.job_count += 1
+    h.jobs.push(RepoJob { thread: at, folder: h.threads[at].setup.folder.clone(), ask: ask.clone(), env: h.env.clone(), data: h.data.clone(), number: h.job_count })
+}
+
+/// The first job whose thread has nothing else going on. A few threads can be busy at once.
+priv fn Hub.next_job(mut h: Hub) -> Option<RepoJob> {
+    if h.busy.len() >= 4 || h.stopping { return .None }
+    for i in 0..h.jobs.len() {
+        if h.busy.contains(h.jobs[i].thread) { continue }
+        let job = h.jobs[i].clone()
+        h.jobs = [h.jobs[k].clone() for k in 0..h.jobs.len() if k != i]
+        h.busy.push(job.thread)
+        return .Some(job)
+    }
+    .None
+}
+
+priv fn Hub.job_done(mut h: Hub, d: RepoDone) {
+    h.busy.retain({ t => t != d.thread })
+    let id = h.threads[d.thread].setup.thread.clone()
+    for i in 0..h.conns.len_linear() {
+        if h.conns[i].is_open() && h.conns[i].follows_thread(d.thread) { h.say(i, .Repo { thread: id.clone(), says: d.says.clone() }) }
+    }
+    if d.says is .Committed { .. } | .Pushed { .. } {
+        h.add_job(d.thread, .Look)
+        let folder = h.threads[d.thread].setup.folder.clone()
+        h.something_changed(folder, d.says is .Pushed { .. })
+    }
+}
+
+priv fn Hub.status(h: Hub) -> gush.link.Status needs { std.sys.Fs } {
+    let windows: u64 = 0
+    for i in 0..h.conns.len_linear() { if h.conns[i].is_open() { windows += 1 } }
+    let threads: Vec<gush.link.ThreadStatus> = []
+    for entry in std.sys.Fs.list(gush.link.join(h.data, "threads")) ?? [] {
+        if !entry.name.starts_with("thread-") { continue }
+        let id = entry.name["thread-".len()..].clone()
+        if h.places.lookup(id) is .Some(at) {
+            threads.push(gush.link.ThreadStatus {
+                setup: h.threads[at].setup.clone(), running: h.threads[at].agent is .Some(_),
+                working: h.threads[at].turn.working, last: h.threads[at].history.last, terminal: h.in_terminal(at),
+            })
+        } else if read_setup(h.data, id) is .Some(setup) {
+            let last = count_entries(thread_folder(h.data, id)) ?? 0
+            threads.push(gush.link.ThreadStatus { setup, running: false, working: false, last })
+        }
+    }
+    gush.link.Status { process: h.contact.process, windows, threads }
+}

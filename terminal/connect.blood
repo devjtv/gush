@@ -1,0 +1,65 @@
+/// `gush connect`: passes lines between whoever started it, mostly `ssh`, and the engine on this computer.
+namespace gush.terminal
+
+fn connect() -> u8 needs { Everything, std.tasks.Tasks } fails { Wrong } {
+    let data = data_folder()?
+    let own = std.sys.Process.self_path() catch { _ => fail Wrong { why: "Gush can't find its own program." } }
+    let _ = gush.engine.start_engine(own, data) catch { gush.engine.Trouble { why } => fail Wrong { why: "The engine couldn't be started: $why." } }
+    let .Some(contact) = gush.link.read_contact(data) else { fail Wrong { why: "The engine isn't there." } }
+    let fd = knock(contact) catch { std.sys.IoError { .. } => fail Wrong { why: "The engine doesn't answer." } }
+    say(gush.link.CONNECTED)
+    pass_lines(move fd)
+    DONE
+}
+
+/// Passes everything on both ways until one side is gone.
+priv fn pass_lines(move fd: std.os.Fd) needs { Everything, std.tasks.Tasks } {
+    scope {
+        let inward = fork {
+            let chunk = std.bytes.Bytes.new()
+            loop {
+                chunk.clear()
+                let n = std.sys.Stdio.read_in(mut chunk) ?? 0
+                if n == 0 || (try std.sys.Net.send(fd, chunk.view_of())).is_err() { break }
+            }
+            // Whoever asked has gone. The other direction may be waiting for the engine, so end everything here.
+            std.sys.Process.exit(0)
+        }
+        let chunk = std.bytes.Bytes.new()
+        loop {
+            chunk.clear()
+            let n = std.sys.Net.recv_upto(fd, mut chunk, 65_536) ?? 0
+            if n == 0 || !(std.sys.Stdio.write_out_or_broken_pipe(chunk.view_of()) ?? false) { break }
+        }
+        std.sys.Process.exit(0)
+        inward.join_ok()
+    }
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// `gush tools`: started by an agent inside Gush, and speaks MCP with it for the engine. Nothing else may be written to its
+/// output, and it never starts an engine: the one that started the agent is there, or the agent has no use for this.
+fn tools() -> u8 needs { Everything, std.tasks.Tasks } fails { Wrong } {
+    let key = std.sys.Env.var_non_empty(gush.core.THREAD_ENV) ?? fail Wrong { why: "This is for agents that Gush started itself. It gives them Gush's tools." }
+    let data = data_folder()?
+    let .Some(contact) = gush.link.read_contact(data) else { fail Wrong { why: "The engine isn't there." } }
+    let fd = knock(contact) catch { std.sys.IoError { .. } => fail Wrong { why: "The engine doesn't answer." } }
+    let hello = gush.link.write_line(gush.link.Hello { gush: gush.link.VERSION, key, tools: true })
+    if (try std.sys.Net.send(fd, std.bytes.of_str("$hello\n"))).is_err() { std.sys.Net.close_quiet(move fd); fail Wrong { why: "The engine doesn't answer." } }
+    pass_lines(move fd)
+    DONE
+}
+
+/// Gets in, and makes sure it's really the engine before anything is passed on.
+priv fn knock(contact: gush.link.Contact) -> std.os.Fd needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let fd = if contact.socket.is_empty() { std.sys.Net.connect(std.sys.SocketAddr.localhost(contact.port), .None)? } else { gush.link.dial(contact)?.0 }
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, false)?
+    std.sys.Net.send(fd, std.bytes.of_str("${contact.key}\n"))?
+    let want = std.bytes.of_str("${contact.proof}\n")
+    let got = std.bytes.Bytes.new()
+    // Not a byte more: what comes after belongs to the other side.
+    while got.len() < want.len() { if std.sys.Net.recv_upto(fd, mut got, want.len() - got.len())? == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: "engine" } } }
+    if !std.crypto.ct_eq(got.view_of(), want) { fail std.sys.IoError { kind: .Denied, path: "engine" } }
+    move fd
+}

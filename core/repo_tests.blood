@@ -1,0 +1,35 @@
+namespace gush.core
+
+test "git's list of files is read with kinds and counts" {
+    let all = read_changed(":100644 000000 286c5f5 0000000 D\u{0}gone.txt\u{0}:100644 100644 422c2b7 0000000 M\u{0}två file.txt\u{0}:000000 100644 0000000 19d9cc8 A\u{0}pic.png\u{0}0\t1\tgone.txt\u{0}2\t1\ttvå file.txt\u{0}-\t-\tpic.png\u{0}")
+    assert all.len() == 3
+    assert all[0] == Changed { path: "gone.txt", kind: .Deleted, removed: 1 }
+    assert all[1] == Changed { path: "två file.txt", added: 2, removed: 1 }
+    assert all[2].kind == .New && !all[2].note.is_empty()
+    assert read_changed("").is_empty()
+}
+
+test "the branch, new files and an empty start are read" {
+    let s = read_standing("# branch.oid (initial)\u{0}# branch.head main\u{0}1 A. N... 000000 100644 100644 0 1 a.txt\u{0}? new file.txt\u{0}? sub/b\u{0}")
+    assert s == Standing { branch: "main", empty: true, fresh: ["new file.txt", "sub/b"] }
+}
+
+test "a patch becomes numbered lines, with gaps between the parts" {
+    let p = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n a\n-b\n+B\r\n+\tc\n@@ -10 +11 @@ fn x\n-- old\n+++ new\n\\ No newline at end of file\n"
+    let l = read_patch(p)
+    assert [x.kind for x in l] == [.Same, .Removed, .Added, .Added, .Gap, .Removed, .Added]
+    assert [x.at for x in l] == [1, 2, 2, 3, 0, 10, 11]
+    assert l[2].text == "B" && l[3].text == "    c" && l[5].text == "- old" && l[6].text == "++ new"
+}
+
+test "a new file is all added, and a long one is cut" {
+    assert new_lines("a\nb\n").len() == 2 && new_lines("").is_empty()
+    let long = "x\n".repeat(MOST_LINES + 5)
+    let l = new_lines(long)
+    assert l.len() == MOST_LINES + 1 && l[MOST_LINES].kind == .Gap
+}
+
+test "commits know whether they're on a server" {
+    let c = read_commits("aa\u{1f}1700000000\u{1f}Second\u{0}bb\u{1f}1600000000\u{1f}First\u{0}", "aa\n")
+    assert c.len() == 2 && !c[0].pushed && c[1].pushed && c[0].at_ms == 1_700_000_000_000 && c[1].says == "First"
+}

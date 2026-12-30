@@ -1,0 +1,243 @@
+namespace gush.standin
+
+/// Does what its messages say: "count 50 20" says 50 words 20 ms apart, "ask" asks, "die" dies, and so on.
+pub fn be_agent(args: Vec<str>) -> u8
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    let inbox = std.sync.Channel.new<ToPretend>(0)
+    scope {
+        let reader = fork { read_orders(inbox) }
+        let session = if args[0] == "new" { "session-${std.sys.Process.pid()}" } else { args[0].clone() }
+        tell(.Began { session, model: "pretend" })
+        while (inbox.recv() ?? ToPretend.Stop) is .Say { text, .. } { act(text, args, inbox) }
+        // The engine hung up. The reader is done too then, unless it was a stray stop.
+        std.sys.Process.exit(0)
+        reader.join_ok()
+    }
+    std.sync.Channel.release(move inbox)
+    0
+}
+
+/// The pretend agent's own screen: colours, letters that aren't English, and it repeats each line it's given.
+pub fn be_screen(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("\u{1b}[1;31mPretend\u{1b}[0m in ${args[0]} — né 漢字\r\n\u{1b}[7mswapped\u{1b}[0m\r\n> ") ?? ()
+    let chunk = std.bytes.Bytes.new()
+    let line = ""
+    loop {
+        chunk.clear()
+        if (std.sys.Stdio.read_in(mut chunk) ?? 0) == 0 { return 0 }
+        line.push(std.text.from_utf8_lossy(chunk.view_of()))
+        if !line.contains("\n") { continue }
+        let said = line.trim().clone()
+        line = ""
+        if said == "bye" { return 0 }
+        if said == "flood" { for i in 0..20_000 { std.sys.Stdio.write_out("line $i of a flood that goes on\r\n") ?? () } }
+        std.sys.Stdio.write_out("you said $said\r\n> ") ?? ()
+    }
+}
+
+/// Says which models it has, in the words of the agent it's pretending to be. A file in its folder can change them.
+pub fn tell_models(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let own = std.sys.Fs.read_text("pretend-models.txt") ?? "Pretend One,Pretend Two"
+    let out = ""
+    match args[0] {
+        "Codex" => {
+            for name in own.trim().split(",") {
+                out.push("${if out.is_empty() { "" } else { "," }}{\"slug\":\"${name.lower().replace(" ", "-")}\",\"display_name\":\"$name\",\"visibility\":\"list\",\"default_reasoning_level\":\"high\",\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"high\"},{\"effort\":\"max\"}]}")
+            }
+            out = "{\"models\":[$out]}"
+        }
+        // One line, as the real one answers. `default` says which of them it takes by itself.
+        "Claude Code" => {
+            let levels = "\"supportedEffortLevels\":[\"low\",\"medium\",\"high\"]"
+            out = "{\"type\":\"control_response\",\"response\":{\"response\":{\"models\":[{\"value\":\"default\",\"resolvedModel\":\"pretend-large\"},{\"value\":\"pretend-large\",\"displayName\":\"Pretend Large\",$levels},{\"value\":\"pretend-small\",\"displayName\":\"Pretend Small\"}]}}}\n"
+        }
+        "OpenCode" => for i in 0..450 {
+            out.push("openrouter/pretend/m$i\n{\n  \"providerID\": \"${if i < 9 { "opencode" } else { "openrouter" }}\",\n  \"name\": \"Pretend $i${if i % 10 == 0 { " (free)" } else { "" }}\",\n  \"capabilities\": {\n    \"toolcall\": true\n  },\n  \"variants\": {${if i % 3 == 0 { "" } else { "\"low\":{},\"high\":{}" }}}\n}\n")
+        }
+        _ => {}
+    }
+    std.sys.Stdio.write_out(out) ?? ()
+    0
+}
+
+priv fn read_orders(inbox: std.sync.Channel<ToPretend>) needs { std.sys.Stdio } {
+    let lines = gush.link.LineReader.new(gush.link.MAX_LINE)
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) ?? 0
+        if n == 0 { break }
+        lines.add(chunk.view_of())
+        while lines.next() is .Some(line) {
+            if line is .Whole(text) && gush.link.read_line<ToPretend>(text) is .Some(order) { let _ = inbox.send(order) }
+        }
+    }
+    std.sync.Channel.close(inbox)
+}
+
+priv fn tell(what: gush.core.Happening) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${gush.link.write_line(what)}\n") ?? () }
+
+priv fn say(text: str) needs { std.sys.Stdio } { tell(.Said { id: "a", more: text.clone() }) }
+
+fn number(words: Vec<str>, at: u64) -> u64 { if at < words.len() { std.num.parse_u64(words[at]) ?? 0 } else { 0 } }
+
+/// The rest of `text` behind the first `word`.
+priv fn after(text: str, word: str) -> str { let at = (text.find(word) ?? 0) + word.len(); text[at..text.len()].trim() }
+
+priv fn pause(ms: u64) needs { std.sys.Clock } { if ms > 0 { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) } }
+
+priv fn act(text: str, args: Vec<str>, inbox: std.sync.Channel<ToPretend>) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    // What another agent asks comes after a line that says who it's from.
+    let asked: Vec<str> = if text.starts_with("[From ") { text.split("\n\n")[1..].to_vec() } else { [text.clone()] }
+    let words = asked[0].split(" ")
+    match words[0] {
+        // "tool list_agents {}" uses one of Gush's tools, "swarm 7 {..}" starts that many at once.
+        "tool" => say(use_tools(words[1], after(asked[0], words[1]), 1)),
+        "swarm" => say(use_tools("start_thread", after(asked[0], words[1]), number(words, 1))),
+        "who" => say(if text.starts_with("[From ") { asked = text.split("\n\n"); asked[0].clone() } else { "a person" }),
+        // "look a.png b.png" reads each of them.
+        "look" => for path in asked[0].split("\n")[0].split(" ")[1..] {
+            tell(.StepBegan { id: "see-$path", step: gush.core.Step { kind: .Read, what: path.clone() } })
+            tell(.StepEnded { id: "see-$path", step: gush.core.Step { kind: .Read, what: path.clone() } })
+        },
+        "count" => for i in 1..=number(words, 1) {
+            pause(number(words, 2))
+            if inbox.try_recv() is .Ok(order) && order is .Stop {
+                tell(.Ended { stopped: true, problem: "" })
+                return
+            }
+            say("w$i ")
+        },
+        "ask" => {
+            tell(.Asked { id: "q1", title: "Run a command", command: "make \"all\"", why: "", can_always: true })
+            while (inbox.recv() ?? ToPretend.Stop) is .Answer { ask, reply } {
+                // The engine has this already. Saying it twice mustn't show twice.
+                tell(.Answered { id: ask.clone(), reply, by_person: true })
+                say("got $reply")
+                break
+            }
+        },
+        "die" => {
+            say("before ")
+            std.sys.Stdio.eprintln("  at line 1")
+            std.sys.Stdio.eprintln("error: out of cheese")
+            std.sys.Process.exit(3)
+        },
+        "noise" => {
+            let line = "x".repeat(1023)
+            for _ in 0..number(words, 1) { std.sys.Stdio.eprintln(line) }
+            say("still here")
+        },
+        "big" => for i in 0..number(words, 1) { tell(.Said { id: "big$i", more: "b".repeat(number(words, 2) * 1024) }) },
+        "children" => {
+            // A child with a child of its own, neither of which would ever end by itself.
+            let child = std.sys.command(std.sys.Process.self_path() ?? "")
+            child.args = ["child", "deeper"]
+            let started = try std.sys.spawn_io(child, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true, detached: false })
+            match move started {
+                .Ok(c) => {
+                    let heard = std.bytes.Bytes.new()
+                    let _ = c.read_stdout_some(mut heard) ?? 0
+                    say("${std.sys.Process.pid()} ${c.pid()} ${std.text.from_utf8_lossy(heard.view_of()).trim()}")
+                    if words.contains("stubborn") {
+                        tell(.Ended { stopped: false, problem: "" })
+                        std.sys.Clock.sleep(std.time.seconds(120))
+                    }
+                    let_go(move c)
+                },
+                .Err(_) => say("no children"),
+            }
+        },
+        "env" => for (name, _) in std.sys.Env.vars() { if name.contains("CLAUDE") || name == "GUSH_CHECK_KEEP" || name == "PRETEND_SET" || name == "AI_AGENT" { say("$name ") } },
+        "effort" => say("effort ${std.sys.Env.var("PRETEND_EFFORT") ?? ""} "),
+        "account" => { let parts = (std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? "none").replace("\\", "/").split("/"); say("on ${parts[parts.len() - 1]} ") },
+        "session" => say("session ${args[0]} "),
+        "args" => say(std.text.join(args[1..].to_vec(), "\n")),
+        "time" => say("${std.sys.Clock.wall().ns}"),
+        "junk" => std.sys.Stdio.write_out("not json at all\n{\"half\n") ?? (),
+        _ => say("you said: $text"),
+    }
+    tell(.Ended { stopped: false, problem: "" })
+}
+
+/// Lives until it's ended from outside. With "deeper" it starts one more and says that one's number.
+pub fn be_child(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    if args.contains("deeper") {
+        let cmd = std.sys.command(std.sys.Process.self_path() ?? "")
+        cmd.args = ["child"]
+        match move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: false })) {
+            .Ok(c) => {
+                std.sys.Stdio.write_out("${c.pid()}\n") ?? ()
+                let_go(move c)
+            },
+            .Err(_) => {},
+        }
+    }
+    // Long enough for any check, and not for ever if one goes wrong.
+    std.sys.Clock.sleep(std.time.seconds(120))
+    0
+}
+
+/// Lets a child live on by itself.
+priv fn let_go(move c: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move c) {
+        .Ok(_) => {},
+        .Err(e) => {
+            let std.sys.IoDetachError { child, .. } = move e
+            std.sys.IoChild.abort(move child)
+        },
+    }
+}
+
+/// Answers about past chats like Codex and OpenCode do. `args` is the agent, the folder, and for the words of one chat its name.
+pub fn tell_skills(agent: str) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let all = "{\"name\":\"tide\",\"description\":\"Says when it's high tide\"},{\"name\":\"timetable-check\",\"description\":\"Looks for sailings that overlap\"},{\"name\":\"model\",\"description\":\"\"}"
+    let answer = match agent {
+        "Claude Code" => "{\"type\":\"control_response\",\"response\":{\"response\":{\"commands\":[$all]}}}",
+        "Codex" => "{\"id\":2,\"result\":{\"data\":[{\"cwd\":\"\",\"skills\":[$all]}]}}",
+        _ => "{\"id\":\"1\",\"type\":\"response\",\"command\":\"get_commands\",\"data\":{\"commands\":[$all]}}",
+    }
+    std.sys.Stdio.write_out("$answer\n") ?? ()
+    std.sys.Clock.sleep(std.time.seconds(20))
+    0
+}
+
+pub fn tell_past(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let (agent, folder, session) = (args[0].clone(), std.json.encode(args[1]), args[2].clone())
+    if agent == "Codex" {
+        // The first answer, and then the one that's waited for.
+        let answer = if session.is_empty() {
+            "{\"id\":2,\"result\":{\"data\":[{\"id\":\"codex-1\",\"preview\":\"Look at the harbour lights\\nand more\",\"name\":null,\"model\":\"gpt-6.1\",\"updatedAt\":1790000000,\"parentThreadId\":null,\"cwd\":$folder},{\"id\":\"codex-2\",\"preview\":\"a helper\",\"name\":null,\"updatedAt\":1790000001,\"parentThreadId\":\"codex-1\"}],\"nextCursor\":null}}"
+        } else {
+            "{\"id\":2,\"result\":{\"thread\":{\"turns\":[{\"startedAt\":1790000000,\"items\":[{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":\"Look at the harbour lights\"}]},{\"type\":\"commandExecution\",\"command\":\"dir\"},{\"type\":\"agentMessage\",\"text\":\"Two are broken.\"}]}]}}}"
+        }
+        std.sys.Stdio.write_out("{\"id\":1,\"result\":{}}\n") ?? ()
+        std.sys.Clock.sleep(std.time.millis(200))
+        std.sys.Stdio.write_out("$answer\n") ?? ()
+        // It stays until it's ended, like the real one.
+        std.sys.Clock.sleep(std.time.seconds(20))
+        return 0
+    }
+    let answer = if session.is_empty() { "[{\"id\":\"open-1\",\"title\":\"Paint the pier\",\"updated\":1780000000000,\"directory\":$folder},{\"id\":\"open-2\",\"title\":\"Somewhere else\",\"updated\":1780000000001,\"directory\":\"/elsewhere\"}]" }
+        else { "{\"info\":{},\"messages\":[{\"info\":{\"role\":\"user\",\"time\":{\"created\":1780000000000}},\"parts\":[{\"type\":\"text\",\"text\":\"Paint the pier\"}]},{\"info\":{\"role\":\"assistant\",\"time\":{\"created\":1780000000500}},\"parts\":[{\"type\":\"step-start\"},{\"type\":\"text\",\"text\":\"It's blue now.\"}]}]}" }
+    std.sys.Stdio.write_out("$answer\n") ?? ()
+    0
+}
+
+/// Puts a copy of this program where installers put things, under the name the pretend Antigravity has.
+pub fn pretend_install() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let windows = std.os.target() is .Windows
+    let home = std.sys.Env.var_non_empty(if windows { "USERPROFILE" } else { "HOME" }) ?? return 1
+    if std.sys.Fs.exists(gush.link.join(home, "no-install")) ?? false { std.sys.Stdio.eprintln("\u{1b}[31mThe download didn't work.\u{1b}[0m"); return 1 }
+    let dir = gush.link.join(home, ".local/bin")
+    std.sys.Fs.make_dir_all(dir) ?? return 1
+    let own = std.sys.Fs.read(std.sys.Process.self_path() ?? return 1) ?? return 1
+    let to = gush.link.join(dir, if windows { "gush-pretend-agy.exe" } else { "gush-pretend-agy" })
+    std.sys.Fs.write_atomic(to, own.view_of()) ?? return 1
+    if !windows { 
+        let f = std.sys.Fs.open(to, .Read) ?? return 1
+        defer std.sys.Fs.close_quiet(move f)
+        std.sys.set_file_mode(f, 493) ?? return 1
+     }
+    0
+}

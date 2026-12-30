@@ -1,0 +1,19 @@
+namespace gush.engine
+
+priv fn ink_of(runs: Vec<gush.core.TermRun>, word: str) -> u32 {
+    for r in runs { if r.text.contains(word) { return r.ink } }
+    9
+}
+
+test "letters keep the colour a program gives them, exact or one of the 256" {
+    let screen = vt.Terminal.new(4, 40)
+    wear(mut screen, 0xececec, 0x0e0e0e)
+    // A piece of a prompt: dark letters on a light ground, then one of the known colours, then the usual ink.
+    screen.feed(std.bytes.of_str("\u{1b}[38;2;17;17;27;48;2;250;179;135mpath\u{1b}[0m \u{1b}[31mred\u{1b}[0m \u{1b}[38;5;208morange\u{1b}[0m usual \u{1b}[7;38;2;1;2;3maround\u{1b}[0m").view_of())
+    let seen = Seen {}
+    let says = picture(screen, mut seen)
+    let lines: Vec<gush.core.TermRow> = if says is .Drew { lines, .. } { lines.clone() } else { [] }
+    for r in lines[0].runs { dbg((r.text.clone(), r.ink >> 24, r.ink & 0xffffff)) }
+    assert ink_of(lines[0].runs, "path") == 0x0211111b && ink_of(lines[0].runs, "red") == 0x01000001 && ink_of(lines[0].runs, "orange") == 0x010000d0 && ink_of(lines[0].runs, "usual") == 0
+    assert lines[0].runs.any({ r => r.text.contains("around") && r.paper == 0x02010203 && r.ink == gush.core.TERM_AS_PAPER })
+}

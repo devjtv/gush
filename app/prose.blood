@@ -1,0 +1,596 @@
+/// What agents write: paragraphs, lists, headings, quotes, tables and code, with **bold**, `code` and links inside lines.
+namespace gush
+
+@derive(Copy, Eq)
+priv enum Voice { Plain, Strong, Code, Chip, Link }
+
+priv struct Word { text: str, voice: Voice, gap: bool, below: bool = false, link: str = "" }
+
+/// Splits one paragraph into words, each knowing how it's said, whether a space comes before it, and whether it starts a new line.
+priv fn words(text: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let voice: Voice = .Plain
+    let word = ""
+    let gap = false
+    let below = false
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == '\n' || b == '\r' {
+            if !word.is_empty() { out.push(Word { text: std.mem.take(mut word), voice, gap, below }) }
+            gap = false
+            below = !out.is_empty()
+            at += 1
+            continue
+        }
+        if b == 1 {
+            // The space before a chip stays with it, and the one after it with what follows.
+            if !word.is_empty() { out.push(Word { text: std.mem.take(mut word), voice, gap, below }); gap = false; below = false }
+            voice = if voice == .Chip { .Plain } else { .Chip }
+            at += 1
+            continue
+        }
+        if (b == '[' || b == 'h' || b == '<') && voice != .Code && voice != .Chip && (b != 'h' || word.is_empty() || word == "(") && link_at(text, at) is .Some(found) {
+            if !word.is_empty() { out.push(Word { text: std.mem.take(mut word), voice, gap, below }); gap = false; below = false }
+            for part in found.said.split(" ") {
+                if part.is_empty() { continue }
+                out.push(Word { text: part.clone(), voice: .Link, gap, below, link: found.url.clone() })
+                gap = true
+                below = false
+            }
+            gap = false
+            at = found.end
+            continue
+        }
+        if voice != .Chip && b == '`' || (voice != .Chip && b == '*' && voice != .Code && text[at..text.len()].starts_with("**")) {
+            if !word.is_empty() { out.push(Word { text: std.mem.take(mut word), voice, gap, below }); gap = false; below = false }
+            let to: Voice = if b == '`' { .Code } else { .Strong }
+            voice = if voice == to { .Plain } else { to }
+            at += if b == '`' { 1 } else { 2 }
+            continue
+        }
+        // A piece of code stays in one piece, spaces included.
+        if b == ' ' && voice != .Code && voice != .Chip {
+            if !word.is_empty() { out.push(Word { text: std.mem.take(mut word), voice, gap, below }); below = false }
+            gap = true
+            at += 1
+            continue
+        }
+        let next = at + 1
+        while next < text.len() && !text.is_char_boundary(next) { next += 1 }
+        word.push(text[at..next])
+        at = next
+    }
+    if !word.is_empty() { out.push(Word { text: move word, voice, gap, below }) }
+    out
+}
+
+priv struct Linked { said: str, url: str, end: u64 }
+
+/// The link that begins at `at`: `[words](address)`, `<address>`, or an address by itself. Only pages, so nothing else can be opened.
+priv fn link_at(text: str, at: u64) -> Option<Linked> {
+    let rest = text[at..text.len()].clone()
+    if rest.starts_with("[") {
+        let mid = rest.find("](") ?? return .None
+        let end = mid + (rest[mid..rest.len()].find(")") ?? return .None)
+        let said = rest[1..mid].trim().clone()
+        let url = rest[mid + 2..end].trim().split(" ")[0].clone()
+        if said.is_empty() || said.contains("\n") || !is_page(url) { return .None }
+        // Words that look like another address could send someone to the wrong place, so then the real one shows.
+        let lies = !said.contains(" ") && said.contains(".") && !url.contains(said)
+        return .Some(Linked { said: if lies { url.clone() } else { said.replace("`", "").replace("**", "") }, url, end: at + end + 1 })
+    }
+    if rest.starts_with("<") {
+        let end = rest.find(">") ?? return .None
+        let url = rest[1..end].clone()
+        return if is_page(url) { .Some(Linked { said: url.clone(), url, end: at + end + 1 }) } else { .None }
+    }
+    if !rest.starts_with("https://") && !rest.starts_with("http://") { return .None }
+    let end: u64 = 0
+    while end < rest.len() { let b = rest.byte(end); if b == ' ' || b == '\n' || b == '\t' || b == '`' || b == '"' || b == '<' || b == '>' || b == '|' || b == '*' { break }; end += 1 }
+    // The full stop after it belongs to the sentence, and so does a bracket that wasn't opened in it.
+    while end > 8 {
+        let b = rest.byte(end - 1)
+        let extra = b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == '\'' || b == ']' || (b == ')' && !rest[0..end].contains("("))
+        if !extra { break }
+        end -= 1
+    }
+    let url = rest[0..end].clone()
+    if is_page(url) { .Some(Linked { said: url.clone(), url, end: at + end }) } else { .None }
+}
+
+/// `at` is where it begins in the text as it's read, without the signs around bold words and code.
+priv struct Placed { link: str = "", text: str, voice: Voice, x: f32, w: f32, line: u64, at: u64 }
+
+/// `text` on lines no wider than `width`.
+pub struct Laid { placed: Vec<Placed>, pub lines: u64, pub wide: f32 }
+
+priv struct Fonts { plain: ui.Font, strong: ui.Font, code: ui.Font }
+
+priv fn fonts_for(size: f32, face: u8) -> Fonts { Fonts { plain: ui.Font.sized(size, face), strong: ui.Font.sized(size, TEXT_BOLD), code: ui.Font.sized(size - 1.0, CODE) } }
+
+/// `known` are the widths of a chat's words. Without them, or for a word that isn't in there, Blood's own are used.
+pub fn lay(mut v: ui.View<Msg>, known: Widths, text: str, width: f32, size: f32, face: u8) -> Laid { lay_by({ t, f => known.of(t, f) ?? v.measure_text(t, f) }, text, width, size, face) }
+
+priv fn lay_by(measure: |str, ui.Font| -> f32, text: str, width: f32, size: f32, face: u8) -> Laid {
+    let f = fonts_for(size, face)
+    let space = measure("a b", f.plain) - measure("ab", f.plain)
+    let out = Laid { placed: [], lines: 1, wide: 0.0 }
+    let x: f32 = 0.0
+    let read: u64 = 0
+    for w in words(text) {
+        if read > 0 && (w.below || w.gap) { read += 1 }
+        let font = match w.voice { .Plain | .Chip | .Link => f.plain, .Strong => f.strong, .Code => f.code }
+        let pad: f32 = if w.voice == .Code || w.voice == .Chip { 4.0 } else { 0.0 }
+        if w.below && x > 0.0 { out.lines += 1; x = 0.0 }
+        let before = if w.gap && x > 0.0 { space } else { 0.0 }
+        let rest = w.text.clone()
+        while !rest.is_empty() {
+            let part = rest.clone()
+            let wide = measure(part, font) + pad * 2.0
+            // Too long for any line, such as a path or an address: it's cut where the line ends.
+            if wide > width {
+                let low: u64 = 0
+                let high = rest.len()
+                while low + 1 < high {
+                    let mid = rest.floor_char_boundary((low + high) / 2)
+                    if mid <= low { break }
+                    if measure(rest[0..mid].clone(), font) + pad * 2.0 <= width { low = mid } else { high = mid }
+                }
+                if low > 0 { part = rest[0..low].clone(); wide = measure(part, font) + pad * 2.0 }
+            }
+            if x > 0.0 && x + before + wide > width { out.lines += 1; x = 0.0; before = 0.0 }
+            out.placed.push(Placed { link: w.link.clone(), text: part.clone(), voice: w.voice, x: x + before + pad, w: wide - pad * 2.0, line: out.lines - 1, at: read })
+            read += part.len()
+            x += before + wide
+            out.wide = std.num.max(out.wide, x)
+            before = 0.0
+            rest = rest[part.len()..rest.len()].clone()
+        }
+    }
+    out
+}
+
+/// The text as it's read: words with one space between them.
+fn read_text(text: str) -> str {
+    let out = ""
+    for w in words(text) {
+        if !out.is_empty() { if w.below { out.push("\n") } else if w.gap { out.push(" ") } }
+        out.push(w.text)
+    }
+    out
+}
+
+/// Draws `text` in lines no wider than `width`.
+pub fn paragraph(l: Look, mut v: ui.View<Msg>, key: str, text: str, width: f32, size: f32, lead: f32, face: u8, color: ui.Color) {
+    marked_paragraph(l, mut v, Widths {}, key, Piece { keys: [], text: text.clone(), size, lead, face }, width, color, .None)
+}
+
+/// The same, with a stretch of it selected.
+fn marked_paragraph(l: Look, mut v: ui.View<Msg>, known: Widths, key: str, part: Piece, width: f32, color: ui.Color, marked: Option<(u64, u64)>) {
+    let text = part.text
+    let (size, lead) = (part.size, part.lead)
+    let f = fonts_for(size, part.face)
+    let (plain, strong, code) = (f.plain, f.strong, f.code)
+    let laid = lay(mut v, known, text, width, size, part.face)
+    let placed = laid.placed
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: laid.lines.to_f32() * lead } }) { mut v =>
+        for p in placed {
+            if p.voice == .Code || p.voice == .Chip {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(p.x - 4.0, p.line.to_f32() * lead + (lead - size - 6.0) / 2.0, p.w + 8.0, size + 6.0)
+                    fill: l.tint(l.sheet, 0.08), radius: 5.0
+                })
+            }
+        }
+        if marked is .Some((from, upto)) {
+            for line in 0..laid.lines {
+                let left: f32 = -1.0
+                let right: f32 = 0.0
+                for p in placed {
+                    if p.line != line || p.at >= upto || p.at + p.text.len() <= from { continue }
+                    let font = match p.voice { .Plain | .Chip | .Link => plain, .Strong => strong, .Code => code }
+                    if left < 0.0 { left = p.x + (if from > p.at { v.measure_text(p.text[0..p.text.floor_char_boundary(from - p.at)].clone(), font) } else { 0.0 }) }
+                    right = p.x + (if upto < p.at + p.text.len() { v.measure_text(p.text[0..p.text.floor_char_boundary(upto - p.at)].clone(), font) } else { p.w })
+                }
+                if left >= 0.0 && right > left { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 1.0, line.to_f32() * lead, right - left + 2.0, lead), fill: l.tint(l.raised, 0.22), radius: 2.0 }) }
+            }
+        }
+        for p in placed {
+            let font = match p.voice { .Plain | .Chip | .Link => plain, .Strong => strong, .Code => code }
+            let _ = v.paint_text(p.text, ui.PaintText {
+                at: ui.Rect.new(p.x, p.line.to_f32() * lead + (lead - size * 1.28) / 2.0, p.w + 4.0, size * 1.5)
+                color: if p.voice == .Plain { color } else { l.ink }, font
+            })
+        }
+        for n in 0..placed.len() { let p = placed[n]; if p.voice == .Link {
+            // One line under all of its words.
+            let on = n + 1 < placed.len() && placed[n + 1].voice == .Link && placed[n + 1].link == p.link && placed[n + 1].line == p.line
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x, p.line.to_f32() * lead + (lead + size) / 2.0 + 1.5, if on { placed[n + 1].x - p.x } else { p.w }, 1.0), fill: l.faint }) } }
+        v.describe_label(text)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum PieceKind { Plain, Head, Point, Code, Quote, Cell }
+
+/// A piece of a message that's drawn by itself: a paragraph, a heading, a point of a list, or a line of code.
+pub struct Piece {
+    pub keys: Vec<str>
+    pub text: str
+    pub kind: PieceKind = .Plain
+    /// What comes before it when it's copied together with the part above it, and what its own beginning is.
+    pub gap: str = "\n"
+    pub lead_in: str = ""
+    pub size: f32 = 14.0
+    pub lead: f32 = 23.0
+    pub face: u8 = TEXT
+    /// What a point of a list begins with when it isn't a dot, how far in it is, and the language of a line of code.
+    pub sign: str = ""
+    pub deep: f32 = 0.0
+    pub lang: str = ""
+    /// Where a cell is in its table, and whether its column is read from the right.
+    pub row: u64 = 0
+    pub col: u64 = 0
+    pub right: bool = false
+}
+
+/// How high a line of code is.
+const CODE_LINE: f32 = 19.0
+
+pub fn Piece.shown(p: Piece) -> str { if p.kind == .Code { p.text.clone() } else { read_text(p.text) } }
+
+/// The address of the link at a place inside it, or empty.
+fn Piece.link_under(p: Piece, measure: |str, ui.Font| -> f32, width: f32, x: f32, y: f32) -> str {
+    if p.kind == .Code || y < 0.0 || !(p.text.contains("](") || p.text.contains("http")) { return "" }
+    let laid = lay_by(measure, p.text, width, p.size, p.face)
+    let line = (y / p.lead).to_u64()
+    for w in laid.placed { if w.voice == .Link && w.line == line && x >= w.x && x <= w.x + w.w { return w.link.clone() } }
+    ""
+}
+
+/// The letter nearest to a place inside it.
+fn Piece.letter_at(p: Piece, measure: |str, ui.Font| -> f32, width: f32, x: f32, y: f32) -> u64 {
+    if p.kind == .Code { return nearest_letter(measure, p.text, ui.Font.sized(12.5, CODE), x) }
+    let f = fonts_for(p.size, p.face)
+    let laid = lay_by(measure, p.text, width, p.size, p.face)
+    let line = std.num.min(laid.lines - 1, std.num.max(0.0, y / p.lead).to_u64())
+    let best: u64 = 0
+    let near: f32 = 1000000.0
+    for w in laid.placed {
+        if w.line != line { continue }
+        let font = match w.voice { .Plain | .Chip | .Link => f.plain, .Strong => f.strong, .Code => f.code }
+        let far = std.num.max(std.num.max(w.x - x, x - w.x - w.w), 0.0)
+        if far < near { near = far; best = w.at + nearest_letter(measure, w.text, font, x - w.x) }
+    }
+    best
+}
+
+priv fn nearest_letter(measure: |str, ui.Font| -> f32, text: str, font: ui.Font, x: f32) -> u64 {
+    if x <= 0.0 || text.is_empty() { return 0 }
+    // The last place that starts at or before `x`, and then whichever side of that letter is nearer.
+    let low: u64 = 0
+    let high = text.len()
+    while low < high {
+        let mid = text.floor_char_boundary((low + high + 1) / 2)
+        if mid <= low { mid = std.text.next_grapheme(text, low) }
+        if mid > high { break }
+        if measure(text[0..mid].clone(), font) <= x { low = mid } else { high = std.text.prev_grapheme(text, mid) }
+    }
+    if low >= text.len() { return text.len() }
+    let next = std.text.next_grapheme(text, low)
+    let before = if low == 0 { 0.0 } else { measure(text[0..low].clone(), font) }
+    if x - before < measure(text[0..next].clone(), font) - x { low } else { next }
+}
+
+/// A message in its parts. A block of code that isn't finished yet shows too.
+pub fn prose_parts(text: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let i: u64 = 0
+    let block = ""
+    let lang = ""
+    let gap = ""
+    let table = ""
+    let row: u64 = 0
+    let rights: Vec<bool> = []
+    let all: Vec<str> = [line.clone() for line in text.lines()]
+    for line in all {
+        i += 1
+        if line.trim().starts_with("```") {
+            block = if block.is_empty() { "c$i" } else { "" }
+            lang = line.trim()[3..line.trim().len()].trim().split(" ")[0].clone()
+            if gap.len() < 2 { gap.push("\n") }
+            continue
+        }
+        if block.is_empty() {
+            // A table is only one when the line under its head says so, so it shows as text until that's there.
+            if table.is_empty() && i < all.len() && is_row(line) && rule_of(all[i]) is .Some(found) && found.len() == cells_of(line).len() { table = "b$i"; row = 0; rights = found }
+            else if !table.is_empty() && !is_row(line) { table = "" }
+            if !table.is_empty() {
+                // The line under the head.
+                if row == 1 { row = 2; continue }
+                let cells = cells_of(line)
+                let start = std.mem.take(mut gap)
+                for c in 0..rights.len() {
+                    let said = if c < cells.len() { cells[c].clone() } else { "" }
+                    out.push(Piece { keys: [table.clone(), "r$row", "x$c", "t"], text: said, kind: .Cell, gap: if c == 0 { start.clone() } else { "\t" }, size: 13.0, lead: 20.0, face: if row == 0 { TEXT_BOLD } else { TEXT }, row, col: c, right: rights[c] })
+                }
+                gap = "\n"
+                row += 1
+                continue
+            }
+        }
+        if !block.is_empty() { out.push(Piece { keys: [block.clone(), "k$i"], lang: lang.clone(), text: line.replace("\t", "    "), kind: .Code, gap: std.mem.take(mut gap) }); gap = "\n"; continue }
+        if line.trim().is_empty() { gap.push("\n"); continue }
+        let start = std.mem.take(mut gap)
+        gap = "\n"
+        if point_of(line) is .Some((deep, sign, from)) {
+            let numbered = sign != "-"
+            out.push(Piece { keys: ["l$i", "t"], text: line[from..line.len()].clone(), kind: .Point, gap: start, lead_in: "${line[0..from - sign.len() - 1]}$sign ", sign: if numbered { sign } else { "" }, deep: std.num.min(deep, 5).to_f32() * 18.0 })
+            continue
+        }
+        if line.starts_with(">") { out.push(Piece { keys: ["q$i", "t"], text: line[1..line.len()].trim().clone(), kind: .Quote, gap: start, lead_in: "> " }); continue }
+        let level: u64 = 0
+        while level < line.len() && line.byte(level) == '#' { level += 1 }
+        if level > 0 && level < 7 && level < line.len() && line.byte(level) == ' ' {
+            out.push(Piece { keys: ["h$i"], text: line[level + 1..line.len()].clone(), kind: .Head, gap: start, size: if level == 1 { 17.0 } else { 15.0 }, lead: if level == 1 { 27.0 } else { 24.0 }, face: TEXT_BOLD })
+            continue
+        }
+        out.push(Piece { keys: ["p$i"], text: line.clone(), gap: start })
+    }
+    out
+}
+
+/// A line of a list: how deep it is, what it begins with, and where its words begin.
+priv fn point_of(line: str) -> Option<(u64, str, u64)> {
+    let at: u64 = 0
+    while at < line.len() && line.byte(at) == ' ' { at += 1 }
+    let deep = at / 2
+    if at + 1 >= line.len() { return .None }
+    let b = line.byte(at)
+    if (b == '-' || b == '*' || b == '+') && line.byte(at + 1) == ' ' { return .Some((deep, "-", at + 2)) }
+    let from = at
+    while at < line.len() && at < from + 4 && line.byte(at) >= '0' && line.byte(at) <= '9' { at += 1 }
+    if at > from && at + 1 < line.len() && (line.byte(at) == '.' || line.byte(at) == ')') && line.byte(at + 1) == ' ' { .Some((deep, line[from..at + 1].clone(), at + 2)) } else { .None }
+}
+
+priv fn is_row(line: str) -> bool { line.trim().starts_with("|") && line.trim().len() > 2 }
+
+/// The cells of a row of a table. A stroke in one is written as "\\|".
+priv fn cells_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bare = line.trim().clone()
+    let inner = bare[1..bare.len()].clone().replace("\\|", "\u{2}")
+    for c in inner.split("|") { out.push(c.trim().replace("\u{2}", "|")) }
+    if out.len() > 1 && line.trim().ends_with("|") { let _ = out.pop() ?? return out }
+    out
+}
+
+/// The line under a table's head, as which columns are read from the right.
+priv fn rule_of(line: str) -> Option<Vec<bool>> {
+    if !is_row(line) { return .None }
+    let out: Vec<bool> = []
+    for c in cells_of(line) {
+        if !c.contains("-") || !c.replace("-", "").replace(":", "").trim().is_empty() { return .None }
+        out.push(c.ends_with(":") && !c.starts_with(":"))
+    }
+    .Some(out)
+}
+
+/// A whole message.
+pub fn prose(s: State, mut v: ui.View<Msg>, key: str, text: str, width: f32, shade: Marks) {
+    let l = s.look
+    let parts = prose_parts(text)
+    v.col(key, ui.Box { w: .Fixed { pt: width }, gap: 0.0 }) { mut v =>
+        let n: u64 = 0
+        while n < parts.len() {
+            let p = parts[n]
+            // The lines of a list belong together.
+            if n > 0 { v.rect("gap$n", ui.Box { h: .Fixed { pt: if p.kind == .Point && parts[n - 1].kind == .Point { 4.0 } else { 10.0 } } }) }
+            let marked: Option<(u64, u64)> = if shade.on { shade.of(n, p.shown().len()) } else { .None }
+            match p.kind {
+                .Code => {
+                    let last = n
+                    while last + 1 < parts.len() && parts[last + 1].kind == .Code && parts[last + 1].keys[0] == p.keys[0] { last += 1 }
+                    code_lines(s, mut v, p.keys[0], parts, n, last, width, shade)
+                    n = last
+                }
+                .Cell => {
+                    let last = n
+                    while last + 1 < parts.len() && parts[last + 1].kind == .Cell && parts[last + 1].keys[0] == p.keys[0] { last += 1 }
+                    table_rows(s, mut v, p.keys[0], parts, n, last, width, shade)
+                    n = last
+                }
+                .Quote => v.row(p.keys[0], ui.Box { gap: 0.0 }) { mut v =>
+                    let high = lay(mut v, s.widths, p.text, width - 16.0, p.size, p.face).lines.to_f32() * p.lead
+                    v.stack("bar", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: high } }) { mut v =>
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 1.0, 3.0, high - 2.0), fill: l.line, radius: 1.5 })
+                    }
+                    marked_paragraph(l, mut v, s.widths, "t", p, width - 16.0, l.quiet, marked)
+                }
+                .Point => v.row(p.keys[0], ui.Box { gap: 0.0, pad: ui.Insets { left: p.deep, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    let lead_w: f32 = if p.sign.is_empty() { 18.0 } else { std.num.max(22.0, std.f32.ceil(v.measure_text(p.sign, ui.Font.sized(p.size, TEXT))) + 8.0) }
+                    v.stack("dot", ui.Box { w: .Fixed { pt: lead_w }, h: .Fixed { pt: 23.0 } }) { mut v =>
+                        if p.sign.is_empty() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, 10.0, 4.0, 4.0), fill: l.faint, radius: 2.0 }) }
+                        else { let _ = v.paint_text(p.sign, ui.PaintText { at: ui.Rect.new(0.0, (p.lead - p.size * 1.28) / 2.0, lead_w + 4.0, p.size * 1.5), color: l.quiet, font: ui.Font.sized(p.size, TEXT) }) }
+                    }
+                    marked_paragraph(l, mut v, s.widths, "t", p, width - lead_w - p.deep, l.ink, marked)
+                }
+                _ => marked_paragraph(l, mut v, s.widths, p.keys[0], p, width, l.ink, marked)
+            }
+            n += 1
+        }
+    }
+}
+
+/// Quiet colours that go with every theme: a little of what the theme has already, in its ink.
+priv fn Look.tone(l: Look, t: syntax.Tone) -> ui.Color {
+    match t {
+        .Comment | .Info => l.faint
+        .Keyword | .Operator => ui.Color.mix_srgb(l.working, l.ink, 0.25)
+        .StringLit | .Addition => ui.Color.mix_srgb(l.finished, l.ink, 0.25)
+        .Number | .Constant => ui.Color.mix_srgb(l.needs, l.ink, 0.25)
+        .Deletion => ui.Color.mix_srgb(l.failed, l.ink, 0.2)
+        .Punctuation => l.quiet
+        _ => l.ink
+    }
+}
+
+priv const CODE_HEAD: f32 = 32.0
+/// Longer lines than this stay in one colour.
+priv const LONG_LINE: u64 = 400
+
+priv fn code_lines(s: State, mut v: ui.View<Msg>, key: str, parts: Vec<Piece>, first: u64, last: u64, width: f32, shade: Marks) {
+    let l = s.look
+    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 8.0, clip_children: true })
+    let font = ui.Font.sized(12.5, CODE)
+    let cell = v.measure_text("0000000000", font) / 10.0
+    let lang = parts[first].lang.clone()
+    let whole = std.text.join([parts[n].text.clone() for n in first..last + 1], "\n")
+    let lexer = syntax.start(lang)
+    v.col(key, ui.Box { w: .Fixed { pt: width }, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 11.0 }, style: box }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed { pt: width - 28.0 }, h: .Fixed { pt: CODE_HEAD }, align: .Center }) { mut v =>
+            v.text_box("lang", fit(mut v, lang, ui.Font.sized(12.0, TEXT), width - 80.0), .Hug, .Hug, v.style(ink(12.0, TEXT, l.faint)))
+            v.space()
+            let done = s.just_copied == whole
+            let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.10)) })
+            v.row("copy", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(.CopyText(whole.clone()))
+                v.describe_label(if done { "Copied" } else { "Copy this code" })
+                icon(s, mut v, "i", if done { "check" } else { "copy" }, .Quiet)
+            }
+        }
+        for n in first..last + 1 {
+            let text = parts[n].text
+            let spans: Vec<syntax.Span> = []
+            // Every letter is as wide as the next one, as long as they're plain.
+            let plain = text.len() <= LONG_LINE && !std.bytes.of_str(text).any({ b => b >= 0x80 || b < 0x20 })
+            syntax.lex_line(mut lexer, text, mut spans)
+            v.stack(parts[n].keys[1], ui.Box { w: .Fixed { pt: width - 28.0 }, h: .Fixed { pt: CODE_LINE } }) { mut v =>
+                if shade.of(n, text.len()) is .Some((a, b)) {
+                    let left = v.measure_text(text[0..a].clone(), font)
+                    let right = v.measure_text(text[0..b].clone(), font)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 1.0, 0.0, right - left + 2.0, CODE_LINE), fill: l.tint(l.raised, 0.22), radius: 2.0 })
+                }
+                let y = (CODE_LINE - 16.0) / 2.0
+                if plain { for p in spans {
+                    if p.tone == .Space || p.end <= p.start { continue }
+                    let _ = v.paint_text(text[p.start..p.end].clone(), ui.PaintText { at: ui.Rect.new(p.start.to_f32() * cell, y, (p.end - p.start).to_f32() * cell + 6.0, 18.0), color: l.tone(p.tone), font })
+                } } else if !text.is_empty() { let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, y, std.num.max(width, text.len().to_f32() * 9.0), 18.0), color: l.ink, font }) }
+                v.describe_label(text)
+            }
+        }
+    }
+}
+
+priv const CELL_PAD: f32 = 12.0
+
+/// How wide each column gets: what it needs when that fits, and otherwise the narrow ones what they need and the others the rest.
+fn column_widths(needs: Vec<f32>, room: f32) -> Vec<f32> {
+    let out = [n for n in needs]
+    let total: f32 = 0.0
+    for n in needs { total += n }
+    if total <= room || needs.is_empty() { return out }
+    let left = room
+    let open = [true for _ in needs]
+    let count = needs.len()
+    loop {
+        let share = left / std.num.max(count, 1).to_f32()
+        let changed = false
+        for i in 0..needs.len() { if open[i] && needs[i] <= share { open[i] = false; left -= needs[i]; count -= 1; changed = true } }
+        if !changed || count == 0 { for i in 0..needs.len() { if open[i] { out[i] = share } }; return out }
+    }
+}
+
+priv fn table_rows(s: State, mut v: ui.View<Msg>, key: str, parts: Vec<Piece>, first: u64, last: u64, width: f32, shade: Marks) {
+    let l = s.look
+    let needs: Vec<f32> = []
+    for n in first..last + 1 {
+        let p = parts[n]
+        let wide = std.f32.ceil(lay(mut v, s.widths, p.text, 100000.0, p.size, p.face).wide) + 1.0 + CELL_PAD * 2.0
+        if p.col >= needs.len() { needs.push(wide) } else { needs[p.col] = std.num.max(needs[p.col], wide) }
+    }
+    let wides = column_widths(needs, width - 2.0)
+    let total: f32 = 2.0
+    for w in wides { total += w }
+    let cols = wides.len()
+    let box = v.style(ui.Style { border_w: 1.0, border: .Some(l.line), radius: 8.0, clip_children: true })
+    let head = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.04)) })
+    let bare = v.style(ui.Style {})
+    let line = v.style(ui.Style { bg: .Some(l.line) })
+    v.col(key, ui.Box { w: .Fixed { pt: total }, pad: ui.Insets.all(1.0), style: box }) { mut v =>
+        let n = first
+        while n <= last {
+            let row = parts[n].row
+            if row > 0 { v.rect("line$row", ui.Box { h: .Fixed { pt: 1.0 }, style: line }) }
+            v.row("r$row", ui.Box { w: .Fixed { pt: total - 2.0 }, style: if row == 0 { head } else { bare } }) { mut v =>
+                for c in 0..cols {
+                    if n + c > last { break }
+                    let p = parts[n + c]
+                    let room = std.num.max(8.0, wides[c] - CELL_PAD * 2.0)
+                    let own = if p.right { std.num.min(room, std.f32.ceil(lay(mut v, s.widths, p.text, room, p.size, p.face).wide) + 1.0) } else { room }
+                    v.col("x$c", ui.Box { w: .Fixed { pt: wides[c] }, pad: ui.Insets { left: CELL_PAD + room - own, top: 7.0, right: 0.0, bottom: 7.0 } }) { mut v =>
+                        marked_paragraph(l, mut v, s.widths, "t", p, own, l.ink, shade.of(n + c, p.shown().len()))
+                    }
+                }
+            }
+            n += cols
+        }
+    }
+}
+
+/// How wide the words of the chats on screen are. Blood only remembers about a thousand, and guesses the rest, so a long chat
+/// would shift about.
+pub struct Widths { priv fonts: Vec<FontWidths> = [], priv read: Map<str, Vec<u64>> = Map.new(), priv count: u64 = 0 }
+
+priv struct FontWidths { size: f32, face: u8, by: Map<str, f32> }
+
+priv const MOST_WIDTHS: u64 = 60_000
+
+pub fn Widths.of(k: Widths, text: str, font: ui.Font) -> Option<f32> {
+    let size = font.effective_pt()
+    for f in k.fonts { if f.face == font.face && f.size == size { return f.by.get_cloned_str(text) } }
+    .None
+}
+
+priv fn Widths.learn(mut k: Widths, host: u64, text: str, font: ui.Font) needs { ui.WindowHost } {
+    if text.is_empty() || k.of(text, font) is .Some(_) { return }
+    let size = font.effective_pt()
+    let at = k.fonts.find_index({ f => f.face == font.face && f.size == size }) ?? { k.fonts.push(FontWidths { size, face: font.face, by: Map.new() }); k.fonts.len() - 1 }
+    k.fonts[at].by.insert(text.clone(), exact_width(host, text, font))
+    k.count += 1
+}
+
+/// Asks the system, which always knows.
+pub fn exact_width(host: u64, text: str, font: ui.Font) -> f32 needs { ui.WindowHost } {
+    if text.is_empty() { return 0.0 }
+    let bytes = std.bytes.of_str(text)
+    let all = bytes.view_of()
+    std.num.max(0.0, ui.WindowHost.measure_text(host, all, font.effective_pt(), font.face.to_u64(), all[0..0]))
+}
+
+/// Learns the words of the chats on screen that are new since the last time.
+pub fn State.learn_widths(mut s: State, host: u64) needs { ui.WindowHost } {
+    if s.page != .Threads { return }
+    if s.widths.count > MOST_WIDTHS { s.widths = Widths {} }
+    for pane in s.panes {
+        // The window's bar has to know where the name is.
+        let called = s.threads[pane].title.clone()
+        s.widths.learn(host, called, ui.Font.sized(14.0, TEXT_BOLD))
+        let had = s.widths.read.get_cloned_str(s.threads[pane].id) ?? []
+        let now: Vec<u64> = []
+        for i in 0..s.threads[pane].items.len() {
+            let long = match s.threads[pane].items[i] { .Says { text } => text.len(), .You { text } => text.len(), .Note { text, .. } => text.len(), _ => 0 }
+            now.push(long)
+            if long == 0 || (i < had.len() && had[i] == long) { continue }
+            for p in parts_of(s.threads[pane].items[i]) {
+                if p.kind == .Code { continue }
+                let f = fonts_for(p.size, p.face)
+                s.widths.learn(host, "a b", f.plain)
+                s.widths.learn(host, "ab", f.plain)
+                for w in words(p.text) { s.widths.learn(host, w.text, match w.voice { .Plain | .Chip | .Link => f.plain, .Strong => f.strong, .Code => f.code }) }
+            }
+        }
+        if now != had { s.widths.read.insert(s.threads[pane].id.clone(), now) }
+    }
+}

@@ -1,0 +1,179 @@
+/// Files and other threads named in a message: `@src/main.ts` and `#Fix the login test`. While it's written they're plain
+/// words that are looked up again each time, so nothing has to be kept beside the text. What's sent ends with the threads'
+/// numbers, because that's what an agent finds them by.
+namespace gush.core
+
+/// A project's files, as the engine found them.
+@derive(Eq, std.Show, std.Json)
+pub struct FileList {
+    pub folder: str
+    /// Paths from the folder, with "/" on every system.
+    pub files: Vec<str> = []
+    /// There are more than these.
+    pub more: bool = false
+}
+
+/// The most files the engine lists.
+pub const MOST_LISTED: u64 = 20_000
+
+/// Someone is typing a name after a sign, from there up to the cursor.
+@derive(Eq, std.Show)
+pub struct Asking { pub from: u64, pub sign: u8, pub query: str }
+
+@derive(Copy, Eq, std.Show)
+pub enum Mentioned { File, Thread(u64), Command }
+
+/// One that's in the text, with its sign.
+@derive(Copy, Eq, std.Show)
+pub struct Named { pub from: u64, pub upto: u64, pub what: Mentioned }
+
+/// A thread that can be named: its number, and what it's called in a message.
+@derive(Eq, std.Show)
+pub struct Callable { pub number: u64, pub label: str }
+
+priv const LONGEST_LABEL: u64 = 44
+priv const LONGEST_QUERY: u64 = 60
+priv const THREADS_HEAD: str = "\n\nThreads in Gush named above. Read one with the tool read_thread, or with `gush read`:\n- "
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+/// A sign in the middle of a word, as in an e-mail address, means nothing.
+priv fn begins(text: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let b = text.byte(at - 1)
+    is_blank(b) || b == '(' || b == '[' || b == '"' || b == '\''
+}
+
+/// What's being asked for at the cursor, if anything.
+pub fn asking(text: str, caret: u64) -> Option<Asking> {
+    let at = std.num.min(caret, text.len())
+    let end = at
+    while at > 0 && end - at <= LONGEST_QUERY {
+        at -= 1
+        let b = text.byte(at)
+        if b == '\n' { return .None }
+        // A command only counts as the very first thing.
+        if b == '/' && at == 0 {
+            let query = text[1..end].clone()
+            return if query.contains(" ") || query.contains("/") { .None } else { .Some(Asking { from: 0, sign: b, query }) }
+        }
+        if (b == '@' || b == '#') && begins(text, at) {
+            let query = text[at + 1..end].clone()
+            // "#12" is somebody's issue, and "# Notes" is a heading.
+            let number = !query.is_empty() && !std.bytes.of_str(query).any({ c => c < '0' || c > '9' })
+            return if query.starts_with(" ") || query.starts_with("#") || (b == '#' && number) { .None } else { .Some(Asking { from: at, sign: b, query }) }
+        }
+    }
+    .None
+}
+
+/// What threads are called in a message. Two with the same title are told apart by their number; the older one keeps its plain name.
+pub fn callable(threads: Vec<(u64, str)>) -> Vec<Callable> {
+    let all = [(t.0, t.1.clone()) for t in threads if t.0 > 0 && !t.1.trim().is_empty()]
+    all.sort_by_key({ t => t.0 })
+    let out: Vec<Callable> = []
+    let taken: std.Map<str, bool> = Map.new()
+    for (number, title) in all {
+        let label = label_of(title)
+        if taken.contains(label) { label = "$label (t$number)" }
+        taken.insert(label.clone(), true)
+        out.push(Callable { number, label })
+    }
+    out
+}
+
+priv fn label_of(title: str) -> str {
+    let line = title.trim().replace("\n", " ")
+    if line.len() <= LONGEST_LABEL { return line }
+    let out = ""
+    for word in line.split(" ") {
+        if out.len() + word.len() >= LONGEST_LABEL { break }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    if out.is_empty() { "${line[0..line.floor_char_boundary(LONGEST_LABEL)]}…" } else { "$out…" }
+}
+
+/// How a file is written in a message. One with a space in its path needs quotes, or it would end there.
+pub fn file_mention(path: str) -> str { if path.contains(" ") { "@\"$path\"" } else { "@$path" } }
+
+/// Every file and thread that's named in `text`, in order.
+pub fn named(text: str, threads: [Callable], is_file: |str| -> bool) -> Vec<Named> {
+    let out: Vec<Named> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if (b != '@' && b != '#') || !begins(text, at) { at += 1; continue }
+        let upto = at
+        let what: Mentioned = .File
+        if b == '#' {
+            let rest = text[at + 1..text.len()]
+            for t in threads {
+                let end = at + 1 + t.label.len()
+                // The longest name that fits, and not one that only begins the same.
+                if end > upto && rest.starts_with(t.label) && ends_there(text, end) { upto = end; what = .Thread(t.number) }
+            }
+        } else { upto = file_end(text, at, is_file) }
+        if upto > at { out.push(Named { from: at, upto, what }); at = upto } else { at += 1 }
+    }
+    out
+}
+
+priv fn ends_there(text: str, at: u64) -> bool { at >= text.len() || !(std.text.is_ascii_alnum(text.byte(at)) || text.byte(at) >= 0x80) }
+
+/// Where the file named at `at` ends, or `at` when there's none.
+priv fn file_end(text: str, at: u64, is_file: |str| -> bool) -> u64 {
+    let from = at + 1
+    if from >= text.len() { return at }
+    if text.byte(from) == '"' {
+        let end = from + 1
+        while end < text.len() && text.byte(end) != '"' && text.byte(end) != '\n' { end += 1 }
+        return if end < text.len() && text.byte(end) == '"' && is_file(text[from + 1..end].clone()) { end + 1 } else { at }
+    }
+    let end = from
+    while end < text.len() && !is_blank(text.byte(end)) { end += 1 }
+    // A full stop or bracket after it isn't part of it.
+    while end > from {
+        if is_file(text[from..end].clone()) { return end }
+        let last = text.byte(end - 1)
+        if std.text.is_ascii_alnum(last) || last >= 0x80 { return at }
+        end -= 1
+    }
+    at
+}
+
+/// Whether a word looks like a path, for messages whose project isn't at hand.
+pub fn looks_like_file(path: str) -> bool { path.len() > 2 && (path.contains("/") || path.contains(".")) && std.text.is_ascii_alnum(path.byte(path.len() - 1)) }
+
+pub fn with_threads(text: str, threads: Vec<Callable>) -> str {
+    if threads.is_empty() { return text.clone() }
+    let lines = ["t${t.number}: ${t.label}" for t in threads]
+    "$text$THREADS_HEAD${std.text.join(lines, "\n- ")}"
+}
+
+/// The other way round.
+pub fn without_threads(text: str) -> (str, Vec<Callable>) {
+    let parts = text.split(THREADS_HEAD)
+    if parts.len() != 2 { return (text.clone(), []) }
+    let out: Vec<Callable> = []
+    for line in parts[1].split("\n- ") {
+        let mid = line.find(": ") ?? return (text.clone(), [])
+        let number = digits_in(if line.starts_with("t") { line[1..mid].clone() } else { "" }) ?? return (text.clone(), [])
+        out.push(Callable { number, label: line[mid + 2..line.len()].clone() })
+    }
+    (parts[0].clone(), out)
+}
+
+/// How well a file fits what's typed. Its own name counts for more than the folders it's in.
+pub fn file_fits(path: str, q: str) -> Option<i64> {
+    let whole = fits(path, q)
+    if whole is .None { return .None }
+    if !q.contains("/") && fits(last_part(path), q) is .Some(n) { .Some(std.num.max(n + 24, whole ?? 0) - (path.len() / 12).to_i64()) } else { whole }
+}
+
+/// Every word has to be in the title. Titles are sentences, so loose letters would fit nearly all of them.
+pub fn title_fits(title: str, number: u64, q: str) -> bool {
+    let low = std.text.ascii_lower_str("$title t$number").clone()
+    for word in std.text.ascii_lower_str(q).split(" ") { if !low.contains(word) { return false } }
+    true
+}

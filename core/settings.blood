@@ -1,0 +1,381 @@
+/// Everything a person can set about Gush itself. Kept as one file, so it can be read, copied and backed up.
+/// A setting that's missing from an older file takes its usual value.
+namespace gush.core
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Colours { System, Light, Dark }
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Opens { LastThread, NewThread }
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum SendKey { Enter, CtrlEnter }
+
+/// What a message does while the agent is working: it waits until the agent is done, or stops it and goes first.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum WhenBusy { Wait, Interrupt }
+
+/// What one agent starts with. An empty model means the one it's set to use by itself.
+@derive(Eq, std.Show, std.Json)
+pub struct AgentChoice {
+    pub agent: Agent
+    pub on: bool = true
+    pub model: str = ""
+    pub effort: str = "High"
+    /// Empty means the one for every agent, `Settings.permission`.
+    pub permission: str = ""
+    /// The models used last, newest first.
+    pub recent: Vec<str> = []
+    /// The ones with a star, in the order they got it.
+    pub stars: Vec<str> = []
+}
+
+/// What an agent starts with: the default you chose, your first favourite, what it's set to use by itself, or what
+/// you used last.
+pub fn AgentChoice.start_model(c: AgentChoice, l: ModelList) -> (str, str) {
+    let word = if c.model == OWN_MODEL { "" } else { c.model.clone() }
+    for f in c.stars { if word.is_empty() && l.find(f) is .Some(_) { word = f.clone() } }
+    if word.is_empty() { word = l.usual.clone() }
+    if word.is_empty() { for r in c.recent { if word.is_empty() && l.find(r) is .Some(_) { word = r.clone() } } }
+    (word, c.effort.clone())
+}
+
+/// How far agents may go in starting other agents. The rules that use these are in `toolbox/rules.blood`.
+@derive(Copy, Eq, std.Show, std.Json)
+pub struct Subagents {
+    pub on: bool = true
+    /// How many may work at once under one thread a person started. More than 6 fills an ordinary computer's
+    /// memory and a plan's allowance, and is more than a person can keep an eye on.
+    pub at_once: u64 = 6
+    /// How many may be started before a person writes in the thread again. This is what ends a loop that
+    /// starts, finishes and starts again.
+    pub started: u64 = 20
+    /// A thread a person started is at depth 0. It may start agents, and those may start helpers.
+    pub deepest: u64 = 2
+    /// Messages one agent may send to others before a person writes again, so two can't answer each other all night.
+    pub messages: u64 = 30
+}
+
+/// A folder that holds projects. Folders with git in them are taken, unless someone switched them off.
+/// Others only when someone switched them on, or when `every` says that git doesn't matter here.
+@derive(Eq, std.Show, std.Json)
+pub struct Source { pub folder: str, pub on: Vec<str> = [], pub off: Vec<str> = [], pub every: bool = false }
+
+pub fn Source.takes(x: Source, name: str, git: bool) -> bool { if git || x.every { !x.off.contains(name) } else { x.on.contains(name) } }
+
+pub fn Source.set(mut x: Source, name: str, on: bool) {
+    x.on = [n.clone() for n in x.on if n != name]
+    x.off = [n.clone() for n in x.off if n != name]
+    if on { x.on.push(name.clone()) } else { x.off.push(name.clone()) }
+}
+
+/// Something with a keyboard shortcut.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Action { Search, NewThread, CloseThread, RightSide, Changes, Terminal, Files, Site, Computers, Settings, Bigger, Smaller, NormalSize, Find }
+
+pub const ACTIONS: [Action; 14] = [.Search, .Find, .NewThread, .CloseThread, .RightSide, .Changes, .Files, .Site, .Terminal, .Computers, .Settings, .Bigger, .Smaller, .NormalSize]
+
+pub fn Action.title(a: Action) -> str {
+    match a {
+        .Search => "Search"
+        .NewThread => "New thread"
+        .CloseThread => "Close the thread"
+        .RightSide => "Show or hide the right side"
+        .Changes => "Changes"
+        .Terminal => "Terminal"
+        .Files => "Files"
+        .Site => "Site"
+        .Computers => "Computers"
+        .Settings => "Settings"
+        .Bigger => "Everything larger"
+        .Smaller => "Everything smaller"
+        .NormalSize => "Normal size"
+        .Find => "Find in the chat"
+    }
+}
+
+/// Keys held together. `cmd` is Ctrl on Windows and Linux, and Command on a Mac. No `key` means no shortcut.
+@derive(Eq, std.Show, std.Json)
+pub struct Keys { pub key: str = "", pub cmd: bool = false, pub shift: bool = false, pub alt: bool = false }
+
+@derive(Eq, std.Show, std.Json)
+pub struct Shortcut { pub action: Action, pub keys: Keys }
+
+/// What a project's row shows in the list.
+@derive(Copy, Eq, std.Show)
+pub enum RowPart { Logo, Branch, Pulls, Agents, Small }
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub struct Rows {
+    pub logo: bool = true
+    pub branch: bool = true
+    pub pulls: bool = true
+    pub agents: bool = true
+    /// One line instead of two.
+    pub small: bool = false
+}
+
+pub fn Rows.flip(mut r: Rows, part: RowPart) {
+    match part {
+        .Logo => r.logo = !r.logo
+        .Branch => r.branch = !r.branch
+        .Pulls => r.pulls = !r.pulls
+        .Agents => r.agents = !r.agents
+        .Small => r.small = !r.small
+    }
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct Settings {
+    /// Set once someone has been through the first start.
+    pub welcomed: bool = false
+    pub colours: Colours = .System
+    /// The theme's name. One that doesn't exist (any more) gives the first theme.
+    pub theme: str = "Grey"
+    /// The theme whose colours the app's own picture has. Empty means the one in use.
+    pub icon: str = "Blood"
+    /// How large everything is, in percent.
+    pub size: u64 = 100
+    pub opens: Opens = .LastThread
+    pub send: SendKey = .Enter
+    pub busy: WhenBusy = .Wait
+    /// The agent new threads start with.
+    pub agent: Agent = .Claude
+    /// What new threads may do, unless something else was chosen for their agent.
+    pub permission: str = "Full access"
+    /// Only the agents someone changed.
+    pub agents: Vec<AgentChoice> = []
+    pub subagents: Subagents = Subagents {}
+    pub sources: Vec<Source> = []
+    /// Projects without open threads wait behind one line.
+    pub hide_sleeping: bool = true
+    pub rows: Rows = Rows {}
+    pub own_copy: bool = true
+    pub branch_start: str = "gush/"
+    pub push_after_commit: bool = false
+    pub keep_copies: u64 = 5
+    pub tell_needs: bool = true
+    pub tell_finished: bool = true
+    pub tell_failed: bool = true
+    pub sound: bool = false
+    /// Accounts beside the first one, and which is in use, only for agents someone did this for.
+    pub accounts: Vec<AgentAccounts> = []
+    /// How full the plan is, at the bottom of the left side, and whether that's one line.
+    pub usage: bool = true
+    pub usage_folded: bool = false
+    /// Only the shortcuts someone changed.
+    pub shortcuts: Vec<Shortcut> = []
+}
+
+/// A page of the settings, which can be put back to normal on its own.
+@derive(Copy, Eq, std.Show)
+pub enum SettingsPage { General, Projects, Agents, Subagents, Code, Sites, Alerts, Shortcuts }
+
+pub const PAGES: [SettingsPage; 8] = [.General, .Projects, .Agents, .Subagents, .Code, .Sites, .Alerts, .Shortcuts]
+
+pub fn SettingsPage.title(p: SettingsPage) -> str {
+    match p {
+        .General => "General"
+        .Projects => "Projects"
+        .Agents => "Agents"
+        .Subagents => "Subagents"
+        .Code => "Code"
+        .Sites => "Sites"
+        .Alerts => "Alerts"
+        .Shortcuts => "Shortcuts"
+    }
+}
+
+/// A setting that's a number.
+@derive(Copy, Eq, std.Show)
+pub enum Amount { AtOnce, Started, Deepest, Messages, KeepCopies, Size }
+
+pub fn Amount.least(a: Amount) -> u64 { if a == .Size { 80 } else { 1 } }
+
+pub fn Amount.most(a: Amount) -> u64 { match a { .AtOnce => 24, .Started => 200, .Deepest => 4, .Messages => 200, .KeepCopies => 30, .Size => 160 } }
+
+/// How far one press goes.
+pub fn Amount.step(a: Amount) -> u64 { match a { .Started | .Messages => 5, .Size => 10, _ => 1 } }
+
+pub fn Settings.amount(s: Settings, a: Amount) -> u64 {
+    match a {
+        .AtOnce => s.subagents.at_once
+        .Started => s.subagents.started
+        .Deepest => s.subagents.deepest
+        .Messages => s.subagents.messages
+        .KeepCopies => s.keep_copies
+        .Size => s.size
+    }
+}
+
+pub fn Settings.set_amount(mut s: Settings, a: Amount, to: u64) {
+    let n = std.num.min(a.most(), std.num.max(a.least(), to))
+    match a {
+        .AtOnce => s.subagents.at_once = n
+        .Started => s.subagents.started = n
+        .Deepest => s.subagents.deepest = n
+        .Messages => s.subagents.messages = n
+        .KeepCopies => s.keep_copies = n
+        .Size => s.size = n
+    }
+}
+
+/// One press up or down. Steps of five land on fives.
+pub fn Settings.nudge(mut s: Settings, a: Amount, up: bool) {
+    let now = s.amount(a)
+    let by = a.step()
+    let to = if up { now - now % by + by } else if now <= by { a.least() } else if now % by == 0 { now - by } else { now - now % by }
+    s.set_amount(a, to)
+}
+
+/// What an agent starts with, whether or not anyone changed it.
+pub fn Settings.choice(s: Settings, a: Agent) -> AgentChoice {
+    for c in s.agents { if c.agent == a { return c.clone() } }
+    AgentChoice { agent: a }
+}
+
+/// What an agent may do in a new thread.
+pub fn Settings.may(s: Settings, a: Agent) -> str { let own = s.choice(a).permission; if own.is_empty() { s.permission.clone() } else { own } }
+
+/// Keeps an agent's choices. The last agent that's on stays on, and new threads never start with one that's off.
+pub fn Settings.set_choice(mut s: Settings, move c: AgentChoice, all: [Agent]) {
+    let a = c.agent
+    s.agents = [x.clone() for x in s.agents if x.agent != a]
+    s.agents.push(move c)
+    let on: Vec<Agent> = [x for x in all if s.choice(x).on]
+    if on.is_empty() { let back = s.choice(a); back.on = true; s.agents = [x.clone() for x in s.agents if x.agent != a]; s.agents.push(move back); return }
+    if !on.contains(s.agent) { s.agent = on[0] }
+}
+
+/// The keys for something: the person's own, or the usual ones.
+pub fn Settings.keys(s: Settings, a: Action) -> Keys {
+    for x in s.shortcuts { if x.action == a { return x.keys.clone() } }
+    usual_keys(a)
+}
+
+pub fn usual_keys(a: Action) -> Keys {
+    match a {
+        .Search => Keys { key: "k", cmd: true }
+        .NewThread => Keys { key: "n", cmd: true }
+        .CloseThread => Keys { key: "w", cmd: true }
+        .RightSide => Keys { key: "\\", cmd: true }
+        .Changes => Keys { key: "d", cmd: true }
+        .Terminal => Keys { key: "`", cmd: true }
+        .Files => Keys { key: "e", cmd: true }
+        .Site => Keys {}
+        .Computers => Keys {}
+        .Settings => Keys { key: ",", cmd: true }
+        .Bigger => Keys { key: "=", cmd: true }
+        .Smaller => Keys { key: "-", cmd: true }
+        .NormalSize => Keys { key: "0", cmd: true }
+        .Find => Keys { key: "f", cmd: true }
+    }
+}
+
+/// Changes a shortcut. When the keys can't be used, nothing changes and the answer says why.
+pub fn Settings.set_keys(mut s: Settings, a: Action, move k: Keys) -> str {
+    if !k.key.is_empty() {
+        let function = k.key.len() > 1 && k.key.starts_with("F")
+        if !k.cmd && !k.alt && !function { return "Use Ctrl or Alt with it, so it can't be pressed while typing." }
+        if k.cmd && !k.shift && !k.alt && TYPING.contains(k.key) { return "${k.said()} is already used for editing text." }
+        for other in ACTIONS { if other != a && s.keys(other) == k { return "${k.said()} is already used for ${other.title()}." } }
+    }
+    s.shortcuts = [x.clone() for x in s.shortcuts if x.action != a]
+    if k != usual_keys(a) { s.shortcuts.push(Shortcut { action: a, keys: move k }) }
+    ""
+}
+
+/// Copy, paste, cut, select all, undo, redo.
+priv const TYPING: str = "cvxazy"
+
+/// A Mac has other names for its keys.
+pub fn on_mac() -> bool { std.os.target() is .MacOs }
+
+pub fn Keys.said(k: Keys) -> str {
+    if k.key.is_empty() { return "" }
+    let out = ""
+    if k.cmd { out.push(if on_mac() { "Cmd+" } else { "Ctrl+" }) }
+    if k.alt { out.push(if on_mac() { "Option+" } else { "Alt+" }) }
+    if k.shift { out.push("Shift+") }
+    // The plus is on the key with the equals sign.
+    if k.key == "=" { out.push("Plus") } else if k.key == "-" { out.push("Minus") } else { out.push(std.text.ascii_upper_str(k.key)) }
+    out
+}
+
+/// Puts one page back to how it was at first.
+pub fn Settings.reset(mut s: Settings, page: SettingsPage) {
+    let was = Settings {}
+    match page {
+        .General => { s.colours = was.colours; s.theme = was.theme.clone(); s.icon = was.icon.clone(); s.size = was.size; s.opens = was.opens; s.send = was.send }
+        // The folders aren't a taste to go back on, so they stay.
+        .Projects => { s.hide_sleeping = was.hide_sleeping; s.rows = was.rows }
+        // Accounts aren't a taste either: they'd have to be signed in again.
+        .Agents => { s.agent = was.agent; s.permission = was.permission.clone(); s.agents = []; s.usage = was.usage; s.usage_folded = was.usage_folded }
+        .Subagents => s.subagents = was.subagents
+        .Code => { s.own_copy = was.own_copy; s.branch_start = was.branch_start.clone(); s.push_after_commit = was.push_after_commit }
+        .Sites => s.keep_copies = was.keep_copies
+        .Alerts => { s.tell_needs = was.tell_needs; s.tell_finished = was.tell_finished; s.tell_failed = was.tell_failed; s.sound = was.sound }
+        .Shortcuts => s.shortcuts = []
+    }
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct AgentAccounts { pub agent: Agent, pub used: str = "", pub kept: Vec<KeptAccount> = [] }
+
+/// The first account and the added ones, in the order they came.
+pub fn Settings.accounts_of(s: Settings, a: Agent) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for x in s.accounts { if x.agent == a { for k in x.kept { if !k.id.is_empty() { out.push(k.id.clone()) } } } }
+    out
+}
+
+pub fn Settings.account_in_use(s: Settings, a: Agent) -> str {
+    for x in s.accounts { if x.agent == a && x.kept.any({ k => k.id == x.used }) { return x.used.clone() } }
+    ""
+}
+
+pub fn Settings.account_named(s: Settings, a: Agent, id: str) -> str {
+    for x in s.accounts { if x.agent == a { for k in x.kept { if k.id == id { return k.name.clone() } } } }
+    ""
+}
+
+priv fn Settings.accounts_at(mut s: Settings, a: Agent) -> u64 {
+    if s.accounts.find_index({ x => x.agent == a }) is .Some(i) { return i }
+    s.accounts.push(AgentAccounts { agent: a })
+    s.accounts.len() - 1
+}
+
+pub fn Settings.add_account(mut s: Settings, a: Agent, id: str) {
+    let at = s.accounts_at(a)
+    if !s.accounts[at].kept.any({ k => k.id == id }) { s.accounts[at].kept.push(KeptAccount { id: id.clone() }) }
+}
+
+pub fn Settings.use_account(mut s: Settings, a: Agent, id: str) { if s.accounts_of(a).contains(id) { let at = s.accounts_at(a); s.accounts[at].used = id.clone() } }
+
+/// An empty name goes back to its address.
+pub fn Settings.name_account(mut s: Settings, a: Agent, id: str, name: str) {
+    s.add_account(a, id)
+    let at = s.accounts_at(a)
+    for k in mut s.accounts[at].kept { if k.id == id { k.name = name.trim().clone() } }
+}
+
+pub fn Settings.drop_account(mut s: Settings, a: Agent, id: str) {
+    let at = s.accounts_at(a)
+    s.accounts[at].kept.retain({ k => k.id != id || id.is_empty() })
+    if s.accounts[at].used == id { s.accounts[at].used = "" }
+}
+
+/// The file's text, and back. A number someone typed into the file by hand is brought within its limits.
+pub fn Settings.text(s: Settings) -> str { std.json.encode(s) }
+
+@derive(std.Json)
+priv struct HasPermission { permission: str = "" }
+
+pub fn read_settings(text: str) -> Settings fails { std.json.Bad } {
+    let s = std.json.decode<Settings>(text)?
+    // Before there was one permission for every agent, each agent someone changed anything about kept the usual one
+    // of that time. Nobody chose that, so those follow the new one.
+    if std.json.decode<HasPermission>(text)?.permission.is_empty() { for c in mut s.agents { if c.permission == "Ask first" { c.permission = "" } } }
+    for a in [Amount.AtOnce, Amount.Started, Amount.Deepest, Amount.Messages, Amount.KeepCopies] { let n = s.amount(a); s.set_amount(a, n) }
+    s
+}

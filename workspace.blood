@@ -1,0 +1,6 @@
+/// Gush: one window for every coding agent, on every computer.
+/// Permissions are granted here, in one place, so every package's reach is easy to review.
+Workspace {
+    members: ["core", "toolbox", "link", "harness", "engine", "terminal", "cli", "standin", "signer", "app"]
+    toolchain: "0.0.26"
+}

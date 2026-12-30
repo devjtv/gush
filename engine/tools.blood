@@ -1,0 +1,652 @@
+/// What agents ask of Gush: to start, follow and read other agents. An agent comes in over a connection of its own that carries
+/// MCP, and is known by its thread's key. Every rule is in `gush.toolbox`; here are the facts, and what's done about them.
+namespace gush.engine
+
+/// Something an agent asked for that can't be answered yet: it waits for others, for a list of models, or for a person.
+struct Pending {
+    /// The connection and the call on it, or nobody any more, once it was told that a person has to say.
+    from: Option<(u64, str)>
+    asker: str
+    call: gush.core.Call
+    /// When the agent has to hear something.
+    until_ns: u64
+    /// The question a person sees about it, and what a lasting yes would cover.
+    ask: str
+    covers: Vec<str>
+    what: str
+    said: Option<gush.core.Reply>
+}
+
+/// What agents under one thread that a person started did since that person last wrote.
+struct Tally { root: str, started: u64, messages: Vec<(str, u64)> }
+
+struct Allowed { thread: str, what: Vec<str> }
+
+/// An agent that hasn't heard yet how a helper of it did.
+@derive(Eq)
+struct Untold { asker: str, thread: str }
+
+struct Helpers {
+    waiting: Vec<Pending>
+    tallies: Vec<Tally>
+    allowed: Vec<Allowed>
+    untold: Vec<Untold>
+    count: u64
+    /// When each helper's card last said what it's doing.
+    told_ns: Map<str, u64>
+}
+
+/// Lists of models usually take a few seconds the first time.
+const LISTS_NS: u64 = 40_000_000_000
+/// Some agents give up on a tool after half a minute. After this they hear that a person was asked.
+const PERSON_NS: u64 = 25_000_000_000
+const DOING_NS: u64 = 1_500_000_000
+/// Ids of questions that Gush asks itself.
+pub const OWN_ASK: str = "gush-"
+
+fn no_helpers() -> Helpers { Helpers { waiting: [], tallies: [], allowed: [], untold: [], count: 0, told_ns: Map.new<str, u64>() } }
+
+/// What an agent shows to say whose it is: the thread, and proof that this engine named it.
+fn thread_key(contact: gush.link.Contact, id: str) -> str { "$id.${std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(contact.key), std.bytes.of_str(id)))}" }
+
+fn thread_of_key(contact: gush.link.Contact, key: str) -> Option<str> {
+    let at = key.find(".") ?? return .None
+    let id = key[0..at].clone()
+    if is_plain_id(id) && std.crypto.ct_eq(std.bytes.of_str(thread_key(contact, id)), std.bytes.of_str(key)) { .Some(id) } else { .None }
+}
+
+/// Puts Gush's own folder last on an agent's PATH, so it can use `gush` whatever the person installed.
+fn with_gush(env: Vec<str>, program: str) -> Vec<str> {
+    if program.is_empty() { return env.clone() }
+    let folder = gush.link.parent(program)
+    let mark = if on_windows() { ";" } else { ":" }
+    [if sets(e, "PATH") && !e.split(mark).contains(folder) { "$e$mark$folder" } else { e.clone() } for e in env]
+}
+
+// The facts
+
+priv fn Hub.root_of(h: Hub, id: str) -> str {
+    let above = h.lists.list.above(id)
+    if above.is_empty() { id.clone() } else { above[above.len() - 1].clone() }
+}
+
+/// Whether it's still at something, or will be again by itself: its own turn, helpers of its own kind, or ones it started here.
+priv fn Hub.at_work(h: Hub, id: str) -> bool {
+    if h.lists.list.thread_at(id) is .Some(i) && h.lists.list.threads[i].doing == .Working { return true }
+    if h.places.lookup(id) is .Some(at) && h.threads[at].agent is .Some(_) && !h.threads[at].turn.helpers.is_empty() { return true }
+    h.helpers.untold.any({ u => u.asker == id })
+}
+
+priv fn Hub.status_of(h: Hub, t: gush.core.ListedThread) -> gush.core.Status {
+    match t.doing {
+        .NeedsYou => .NeedsYou
+        .Working => .Working
+        .Failed => .Failed
+        .Nothing => if h.at_work(t.id) || t.paused_ms > 0 { .Working } else if t.last > 0 { .Finished } else { .Idle }
+    }
+}
+
+priv fn Hub.caller_of(h: Hub, id: str) -> gush.toolbox.Caller needs { std.sys.Fs } {
+    let l = h.lists.list
+    let root = h.root_of(id)
+    let working: u64 = 0
+    for t in l.threads { if !t.parent.is_empty() && (t.doing == .Working || t.doing == .NeedsYou) && l.above(t.id).contains(root) { working += 1 } }
+    let (started, messages): (u64, u64) = (0, 0)
+    for t in h.helpers.tallies { if t.root == root { started = t.started; for m in t.messages { if m.0 == id { messages = m.1 } } } }
+    let allowed: Vec<str> = []
+    for a in h.helpers.allowed { if a.thread == id { allowed = a.what.clone() } }
+    let folder = ""
+    let permission: gush.core.Permission = .PlanOnly
+    if h.places.lookup(id) is .Some(at) {
+        folder = h.threads[at].setup.folder.clone()
+        permission = h.threads[at].setup.permission
+        // What was chosen for its next message counts already when it's less.
+        if h.threads[at].later is .Some(next) { permission = gush.toolbox.at_most(permission, next.permission) }
+    }
+    gush.toolbox.Caller { thread: id.clone(), project: folder, computer: "", permission, depth: l.above(id).len(), allowed, working, started, messages, limits: read_choices(h.data).subagents }
+}
+
+fn read_choices(data: str) -> gush.core.Settings needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(gush.link.join(data, "settings.json")) ?? ""
+    if text.is_empty() { gush.core.Settings {} } else { (try gush.core.read_settings(text)).ok() ?? gush.core.Settings {} }
+}
+
+priv fn Hub.target_of(mut h: Hub, t: gush.core.ListedThread) -> gush.toolbox.Target needs { std.sys.Fs, std.sys.Clock } {
+    let permission: gush.core.Permission = .FullAccess
+    if h.find(t.id) is .Some(at) { permission = h.threads[at].setup.permission; if h.threads[at].later is .Some(next) { permission = next.permission } }
+    gush.toolbox.Target { thread: t.id.clone(), project: t.folder.clone(), computer: "", permission, working: t.doing == .Working || t.doing == .NeedsYou, above: h.lists.list.above(t.id) }
+}
+
+/// By its id, or by the short name the command line uses.
+priv fn Hub.thread_named(h: Hub, word: str) -> Option<gush.core.ListedThread> {
+    let low = std.text.ascii_lower_str(word.trim()).clone()
+    for t in h.lists.list.threads { if t.id == low || "t${t.number}" == low { return .Some(t.clone()) } }
+    .None
+}
+
+priv fn Hub.folder_named(h: Hub, project: str, own: str) -> Option<str> {
+    if project.is_empty() { return .Some(own.clone()) }
+    let low = std.text.ascii_lower_str(project).clone()
+    let hits = [p.folder.clone() for p in h.lists.list.projects if std.text.ascii_lower_str(p.name) == low || gush.core.same_folder(p.folder, project)]
+    if hits.contains(own) { return .Some(own.clone()) }
+    if hits.is_empty() { .None } else { .Some(hits[0].clone()) }
+}
+
+priv fn Hub.about(h: Hub, t: gush.core.ListedThread) -> gush.core.ThreadAbout {
+    let status = h.status_of(t)
+    let note = ""
+    let permission: gush.core.Permission = .AskFirst
+    if h.places.lookup(t.id) is .Some(at) {
+        permission = h.threads[at].setup.permission
+        if status == .Failed { note = short_problem(h.threads[at].turn.problem) }
+    }
+    if status == .NeedsYou { note = "it asked something that only a person can answer" }
+    if t.paused_ms > 0 { note = "it waits until its plan has room again" }
+    let project = if h.lists.list.project_at(t.folder) is .Some(i) { h.lists.list.projects[i].name.clone() } else { gush.core.folder_name(t.folder) }
+    let by = if t.parent.is_empty() { "" } else if h.lists.list.thread_at(t.parent) is .Some(i) { "t${h.lists.list.threads[i].number}" } else { "" }
+    gush.core.ThreadAbout { id: "t${t.number}", title: t.title.clone(), project, computer: "", agent: t.agent, model: t.model.clone(), permission, status, started_by: by, note }
+}
+
+// Calls
+
+/// Whether every list of models that matters is there, or won't come.
+priv fn Hub.lists_known(h: Hub, agent: Option<gush.core.Agent>) -> bool {
+    for k in h.known {
+        if agent is .Some(a) && a != k.list.agent { continue }
+        if k.list.models.is_empty() && k.checked_ns == 0 { return false }
+    }
+    true
+}
+
+/// Lists are only looked at while a window is open, or for an agent that waits for one.
+fn Hub.wants_lists(h: Hub) -> bool { !h.helpers.waiting.is_empty() && h.helpers.waiting.any({ w => w.call is .ListComputers { .. } | .StartThread(_) }) && !h.lists_known(.None) }
+
+fn Hub.take_tool_line<T: Speaks>(mut h: Hub, conn: u64, line: str) needs { std.sys.Fs, std.sys.Clock } {
+    let out = h.conns[conn].tools.take(line)
+    for r in out.replies { h.conns[conn].out.add_line(r) }
+    for d in out.dropped { h.forget(conn, d) }
+    let asker = h.conns[conn].asker.clone()
+    let now = std.sys.Clock.now()
+    for j in out.jobs {
+        let longest = match j.call { .WaitForThreads { seconds, .. } => seconds * 1_000_000_000, _ => LISTS_NS }
+        h.helpers.waiting.push(Pending { from: .Some((conn, j.id.clone())), asker: asker.clone(), call: j.call.clone(), until_ns: now + longest, ask: "", covers: [], what: "", said: .None })
+    }
+    h.do_waiting<T>()
+}
+
+/// Nobody waits for this answer any more, so its question goes as well.
+priv fn Hub.forget(mut h: Hub, conn: u64, job: str) needs { std.sys.Fs, std.sys.Clock } {
+    for i in 0..h.helpers.waiting.len() {
+        if h.helpers.waiting[i].from != .Some((conn, job.clone())) { continue }
+        let w = h.helpers.waiting.remove(i) ?? return
+        if !w.ask.is_empty() { h.settle_ask(w.asker, w.ask) }
+        return
+    }
+}
+
+fn Hub.drop_asker(mut h: Hub, conn: u64) needs { std.sys.Fs, std.sys.Clock } { for job in h.conns[conn].tools.close() { h.forget(conn, job) } }
+
+/// Takes a question of ours back.
+priv fn Hub.settle_ask(mut h: Hub, thread: str, ask: str) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = h.find(thread) else { return }
+    for keep in h.threads[at].turn.hear(.Answered { id: ask.clone(), reply: .No, by_person: false }, std.sys.Clock.now()) { h.write_down(at, keep) }
+}
+
+/// A person answered one of our own questions.
+fn Hub.person_said<T: Speaks>(mut h: Hub, ask: str, reply: gush.core.Reply) needs { std.sys.Fs, std.sys.Clock } {
+    let asker = ""
+    let covers: Vec<str> = []
+    for w in mut h.helpers.waiting { if w.ask == ask { w.said = .Some(reply); asker = w.asker.clone(); covers = w.covers.clone() } }
+    // A lasting yes also answers the same question where it's already being asked, such as for three helpers at once.
+    if reply is .Always && h.find(asker) is .Some(at) {
+        let too: Vec<str> = []
+        for w in mut h.helpers.waiting {
+            if w.asker != asker || w.said is .Some(_) || w.ask.is_empty() || w.covers.is_empty() || !within(w.covers, covers) { continue }
+            w.said = .Some(reply)
+            too.push(w.ask.clone())
+        }
+        for other in too { for keep in h.threads[at].turn.hear(.Answered { id: other.clone(), reply, by_person: true }, std.sys.Clock.now()) { h.write_down(at, keep) } }
+    }
+    h.do_waiting<T>()
+}
+
+/// Goes through everything that waits, and answers what can be answered now.
+fn Hub.do_waiting<T: Speaks>(mut h: Hub) needs { std.sys.Fs, std.sys.Clock } {
+    let i: u64 = 0
+    while i < h.helpers.waiting.len() {
+        let w = h.helpers.waiting.remove(i) ?? return
+        let late = std.sys.Clock.now() >= w.until_ns
+        let left = h.try_call<T>(move w, late)
+        if left is .Some(again) { h.helpers.waiting.insert(i, again.clone()) ?? (); i += 1 }
+    }
+}
+
+priv fn within(few: Vec<str>, many: Vec<str>) -> bool { few.all({ x => many.contains(x) }) }
+
+fn Hub.tools_due(h: Hub) -> Option<u64> {
+    let due: Option<u64> = .None
+    for w in h.helpers.waiting { if w.from is .Some(_) { due = .Some(std.num.min(due ?? w.until_ns, w.until_ns)) } }
+    due
+}
+
+/// Gives it back when it still has to wait.
+priv fn Hub.try_call<T: Speaks>(mut h: Hub, move w: Pending, late: bool) -> Option<Pending> needs { std.sys.Fs, std.sys.Clock } {
+    if h.find(w.asker) is .None { h.reply_to<T>(w, .Failed { why: "Gush doesn't know this thread any more." }); return .None }
+    if !w.ask.is_empty() {
+        match w.said {
+            .None => {
+                if late && w.from is .Some(_) {
+                    h.reply_to<T>(w, .AskedPerson { what: w.what.clone(), will_tell: true })
+                    w.from = .None
+                }
+                return .Some(w)
+            }
+            .Some(.No) => { h.reply_to<T>(w, .Refused { why: "The person said no. Don't try it another way; go on without it, or ask them what to do instead." }); return .None }
+            .Some(.Always) => h.allow(w.asker, w.covers)
+            .Some(.Once) => ()
+        }
+    }
+    let yes = w.said is .Some(_)
+    let call = w.call.clone()
+    match call {
+        .ListComputers { agent, .. } => {
+            if !h.lists_known(agent) && !late { return .Some(w) }
+            h.reply_to<T>(w, .Computers { computers: [h.agents_here(agent)] })
+        }
+        .ListProjects { skip } => {
+            let all = h.lists.list.projects
+            let some = [gush.core.ProjectSettings { name: all[i].name.clone(), folder: all[i].folder.clone() } for i in skip..std.num.max(skip, std.num.min(all.len(), skip + 20))]
+            h.reply_to<T>(w, .Projects { projects: some, skipped: skip, total: all.len() })
+        }
+        .ListThreads { project, status, skip } => {
+            let own = h.caller_of(w.asker)
+            let .Some(folder) = h.folder_named(project, own.project) else { h.reply_to<T>(w, no_project(project)); return .None }
+            if !yes && gush.toolbox.may_look(own, folder) is .Ask { why, remember } { return .Some(h.raise(move w, "Let ${h.name_of(own.thread)} see another project's threads?", folder, why, remember)) }
+            let all: Vec<gush.core.ThreadAbout> = []
+            let threads = h.lists.list.threads.clone()
+            for back in 0..threads.len() {
+                let t = threads[threads.len() - 1 - back].clone()
+                if !gush.core.same_folder(t.folder, folder) || t.id == w.asker { continue }
+                let a = h.about(t)
+                if status is .Some(s) && s != a.status { continue }
+                all.push(a)
+            }
+            h.reply_to<T>(w, .Threads { threads: [all[i].clone() for i in skip..std.num.max(skip, std.num.min(all.len(), skip + 20))], skipped: skip, total: all.len() })
+        }
+        .StartThread(n) => return h.start_for<T>(move w, n, late)
+        .SendMessage { thread, text } => {
+            let own = h.caller_of(w.asker)
+            let .Some(t) = h.thread_named(thread) else { h.reply_to<T>(w, no_thread(thread)); return .None }
+            let to = h.target_of(t)
+            match gush.toolbox.may_send(own, to) {
+                .Refuse { why } => { h.reply_to<T>(w, .Refused { why }); return .None }
+                .Ask { why, remember } if !yes => return .Some(h.raise(move w, "Let ${h.name_of(own.thread)} write to \"${t.title}\"?", text, why, remember))
+                _ => ()
+            }
+            let later = to.working
+            let problem = h.pass_on<T>(w.asker, t.id, text)
+            h.reply_to<T>(w, if problem.is_empty() { .Sent { thread: "t${t.number}", later } } else { .Failed { why: problem } })
+        }
+        .WaitForThreads { threads, all, .. } => {
+            let found: Vec<gush.core.ListedThread> = []
+            for name in threads { if h.thread_named(name) is .Some(t) { found.push(t) } else { h.reply_to<T>(w, no_thread(name)); return .None } }
+            if found.any({ t => t.id == w.asker }) { h.reply_to<T>(w, .Refused { why: "That's your own thread." }); return .None }
+            let own = h.caller_of(w.asker)
+            for t in found { if !yes && gush.toolbox.may_look(own, t.folder) is .Ask { why, remember } { return .Some(h.raise(move w, "Let ${h.name_of(own.thread)} follow a thread in another project?", t.title, why, remember)) } }
+            let over = gush.toolbox.wait_is_over([h.status_of(t) for t in found], all)
+            if !over && !late { return .Some(w) }
+            for t in found { let _ = h.find(t.id) }
+            for t in found { let s = h.status_of(t); if s != .Working && s != .NeedsYou { h.heard_of(w.asker, t.id) } }
+            // Whoever stops waiting is told once they're done.
+            let will_tell = !over && found.all({ t => h.status_of(t) != .Working || h.helpers.untold.any({ u => u.asker == w.asker && u.thread == t.id }) })
+            h.reply_to<T>(w, .Waited { threads: [h.about(t) for t in found], over, will_tell })
+        }
+        .ReadThread { thread, part } => {
+            let .Some(t) = h.thread_named(thread) else { h.reply_to<T>(w, no_thread(thread)); return .None }
+            let own = h.caller_of(w.asker)
+            if !yes && gush.toolbox.may_look(own, t.folder) is .Ask { why, remember } { return .Some(h.raise(move w, "Let ${h.name_of(own.thread)} read a thread in another project?", t.title, why, remember)) }
+            let .Some(at) = h.find(t.id) else { h.reply_to<T>(w, .Failed { why: "Its history can't be read." }); return .None }
+            if h.status_of(t) != .Working && h.status_of(t) != .NeedsYou { h.heard_of(w.asker, t.id) }
+            let about = h.about(t)
+            if part is .Result {
+                let said = h.threads[at].turn.said.trim().clone()
+                h.reply_to<T>(w, .Read { thread: about, pieces: if said.is_empty() { [] } else { [gush.core.Piece { number: h.threads[at].history.last, who: .Agent, text: said }] }, earlier: false })
+                return .None
+            }
+            let pieces = pieces_of(h.data, t.id)
+            match part {
+                .Entry { number } => { let one = [p.clone() for p in pieces if p.number == number]; h.reply_to<T>(w, if one.is_empty() { .Failed { why: "There's no entry $number." } } else { .Read { thread: about, pieces: one, earlier: false } }) }
+                .History { before } => {
+                    let some = [p.clone() for p in pieces if before == 0 || p.number < before]
+                    let from = some.len() - std.num.min(some.len(), 60)
+                    h.reply_to<T>(w, .Read { thread: about, pieces: [some[i].clone() for i in from..some.len()], earlier: from > 0 })
+                }
+                .Result => ()
+            }
+        }
+        .StopThread { thread } => {
+            let .Some(t) = h.thread_named(thread) else { h.reply_to<T>(w, no_thread(thread)); return .None }
+            let to = h.target_of(t)
+            if gush.toolbox.may_stop(h.caller_of(w.asker), to) is .Refuse { why } { h.reply_to<T>(w, .Refused { why }); return .None }
+            let others = h.stop_under(t.id)
+            h.stop_one(t.id)
+            h.reply_to<T>(w, .Stopped { thread: "t${t.number}", others })
+        }
+        .ChangeLook { project, name, picture } => {
+            let own = h.caller_of(w.asker)
+            let .Some(folder) = h.folder_named(project, own.project) else { h.reply_to<T>(w, no_project(project)); return .None }
+            let .Some(at) = h.lists.list.project_at(folder) else { h.reply_to<T>(w, no_project(folder)); return .None }
+            let had = h.lists.list.projects[at].clone()
+            match gush.toolbox.may_change_project(own, folder, gush.core.ProjectChange {}) {
+                .Refuse { why } => { h.reply_to<T>(w, .Refused { why }); return .None }
+                .Ask { why, remember } if !yes => return .Some(h.raise(move w, "Let ${h.name_of(own.thread)} change how \"${had.name}\" looks in the list?", std.text.join([x.clone() for x in [name, picture] if !x.is_empty()], "\n"), why, remember))
+                _ => ()
+            }
+            let next = had.clone()
+            if !name.is_empty() { next.name = gush.toolbox.one_line(name, 80) }
+            let note = ""
+            if !picture.is_empty() {
+                match try pick_logo(LogoPlace { data: h.data.clone(), from: own.project.clone(), home: home_of(h.env) }, picture) {
+                    .Ok((path, about)) => { next.picture = path.clone(); note = about.clone() }
+                    .Err(e) => { h.reply_to<T>(w, .Failed { why: "${e.why}." }); return .None }
+                }
+            }
+            if h.lists.list.change(.Project { project: next.clone() }) {
+                if next.picture != had.picture { h.picture_changed(folder) }
+                h.list_changed(folder)
+            }
+            h.reply_to<T>(w, .Looks { name: next.name.clone(), picture: logo_said(folder, next.picture), note })
+        }
+        _ => h.reply_to<T>(w, .Failed { why: "This version of Gush can't do that yet." })
+    }
+    .None
+}
+
+priv fn no_thread(word: str) -> gush.core.Answer { .Failed { why: "There's no thread \"${gush.toolbox.one_line(word, 60)}\". list_threads shows the ones there are." } }
+priv fn no_project(word: str) -> gush.core.Answer { .Failed { why: "There's no project \"${gush.toolbox.one_line(word, 60)}\". list_projects shows the ones there are." } }
+
+priv fn Hub.name_of(h: Hub, id: str) -> str { if h.lists.list.thread_at(id) is .Some(i) { h.lists.list.threads[i].agent.title() } else { "this agent" } }
+
+/// Answers over the connection it came from, or else, for something a person took their time over, with a message.
+priv fn Hub.reply_to<T: Speaks>(mut h: Hub, w: Pending, answer: gush.core.Answer) needs { std.sys.Fs, std.sys.Clock } {
+    if w.from is .Some((conn, job)) {
+        if h.conns[conn].used() { for line in h.conns[conn].tools.answer(job, answer) { h.conns[conn].out.add_line(line) } }
+        return
+    }
+    if answer is .AskedPerson { .. } { return }
+    let said = gush.toolbox.say(w.call, answer, gush.toolbox.Shape {}).text
+    h.tell_from_gush<T>(w.asker, "A person answered what you asked for earlier (${w.what}).\n$said")
+}
+
+/// Asks the person in the asker's own thread, and waits.
+priv fn Hub.raise(mut h: Hub, move w: Pending, title: str, what: str, why: Vec<str>, remember: Vec<str>) -> Pending needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = h.find(w.asker) else { return w }
+    h.helpers.count += 1
+    let now = std.sys.Clock.now()
+    w.ask = "$OWN_ASK${wall_ms()}-${h.helpers.count}"
+    w.covers = remember.clone()
+    w.what = title.replace("?", "")
+    w.until_ns = now + PERSON_NS
+    let covers = if remember.is_empty() { "" } else { "\nAlways covers: the same again, in this thread" }
+    let ask: gush.core.Happening = .Asked { id: w.ask.clone(), title: title.clone(), command: what.clone(), why: "${std.text.join(why, "\n")}$covers", can_always: !remember.is_empty() }
+    for keep in h.threads[at].turn.hear(ask, now) { h.write_down(at, keep) }
+    w
+}
+
+priv fn Hub.allow(mut h: Hub, thread: str, what: Vec<str>) {
+    for a in mut h.helpers.allowed {
+        if a.thread != thread { continue }
+        for x in what { if !a.what.contains(x) { a.what.push(x.clone()) } }
+        return
+    }
+    h.helpers.allowed.push(Allowed { thread: thread.clone(), what: what.clone() })
+}
+
+priv fn Hub.agents_here(h: Hub, only: Option<gush.core.Agent>) -> gush.core.ComputerAbout needs { std.sys.Fs } {
+    let settings = read_choices(h.data)
+    let agents: Vec<gush.core.AgentAbout> = []
+    for k in h.known {
+        if only is .Some(a) && a != k.list.agent { continue }
+        let a = gush.core.AgentAbout { agent: k.list.agent, permissions: gush.toolbox.PERMISSIONS.to_vec() }
+        if k.list.models.is_empty() { a.problem = if k.list.problem.is_empty() { "it hasn't said yet which models it has" } else { k.list.problem.clone() } }
+        let (usual, effort) = settings.choice(k.list.agent).start_model(k.list)
+        // Older ones come last, so a short list has the ones worth having.
+        for older in [false, true] {
+            for m in k.list.models { if m.older == older { a.models.push(gush.core.ModelAbout { name: m.id.clone(), efforts: m.efforts.clone() }) } }
+        }
+        if k.list.find(usual) is .Some(i) { a.usual = k.list.models[i].id.clone(); a.usual_effort = k.list.models[i].effort_for(effort) }
+        agents.push(a)
+    }
+    gush.core.ComputerAbout { computer: gush.core.Computer { name: "", system: .Windows, here: true }, agents }
+}
+
+/// Everything that's wrong is said at once, before anything starts.
+priv fn Hub.start_for<T: Speaks>(mut h: Hub, move w: Pending, n: gush.core.NewThread, late: bool) -> Option<Pending> needs { std.sys.Fs, std.sys.Clock } {
+    let own = h.caller_of(w.asker)
+    let agent: gush.core.Agent = n.agent ?? (if h.lists.list.thread_at(w.asker) is .Some(i) { h.lists.list.threads[i].agent } else { .Claude })
+    if !h.lists_known(.Some(agent)) && !late { return .Some(w) }
+    let .Some(folder) = h.folder_named(n.project, own.project) else { h.reply_to<T>(w, no_project(n.project)); return .None }
+    let yes = w.said is .Some(_)
+    let decision = gush.toolbox.may_start(own, folder, "")
+    if decision is .Refuse { why } { h.reply_to<T>(w, .Refused { why: why.clone() }); return .None }
+    let permission = match gush.toolbox.permission_for(own.permission, n.permission, gush.toolbox.PERMISSIONS.to_vec()) {
+        .Ok(p) => p
+        .Err(why) => { h.reply_to<T>(w, .Refused { why }); return .None }
+    }
+    let list = gush.core.ModelList { agent }
+    for k in h.known { if k.list.agent == agent { list = k.list.clone() } }
+    if list.models.is_empty() { h.reply_to<T>(w, .Failed { why: "${agent.title()} can't be used here. ${list.problem} Nothing was started." }); return .None }
+    let (usual, effort) = read_choices(h.data).choice(agent).start_model(list)
+    let model: Option<gush.core.Model> = .None
+    if !n.model.is_empty() {
+        match list.called(n.model) {
+            .Ok(m) => model = .Some(m.clone())
+            .Err(why) => {
+                // Someone else may be the one who has it.
+                let others: Vec<str> = []
+                for k in h.known { if k.list.agent != agent && k.list.called(n.model) is .Ok(m) { others.push("${gush.toolbox.agent_word(k.list.agent)} has ${m.id}") } }
+                let hint = if others.is_empty() { "" } else { " But ${std.text.join(others, ", ")}: pass that agent." }
+                h.reply_to<T>(w, .Failed { why: "$why$hint list_agents with agent \"${gush.toolbox.agent_word(agent)}\" shows all it has. Nothing was started." })
+                return .None
+            }
+        }
+    } else if list.find(usual) is .Some(i) { model = .Some(list.models[i].clone()) }
+    if model is .Some(m) {
+        effort = m.effort_for(effort)
+        if !n.effort.is_empty() { match m.effort_called(n.effort) { .Ok(e) => effort = e.clone(), .Err(why) => { h.reply_to<T>(w, .Failed { why: "$why Nothing was started." }); return .None } } }
+    } else { effort = n.effort.clone() }
+    let what = "${agent.title()}${if model is .Some(m) { ", ${m.name}" } else { "" }}${if effort.is_empty() { "" } else { ", ${gush.core.effort_name(effort)}" }}"
+    if decision is .Ask { why, remember } && !yes { return .Some(h.raise(move w, "Let ${h.name_of(own.thread)} start another agent?", "$what\n\n${n.task}", why, remember)) }
+    h.helpers.count += 1
+    let id = "t${wall_ms()}-h${h.helpers.count}"
+    let setup = gush.core.Setup { thread: id.clone(), agent, folder: folder.clone(), model: if model is .Some(m) { m.id.clone() } else { "" }, effort, permission }
+    let problem = h.open_helper<T>(w.asker, setup, n.title)
+    if problem.is_empty() { problem = h.pass_on<T>(w.asker, id, n.task) }
+    if !problem.is_empty() { h.reply_to<T>(w, .Failed { why: problem }); return .None }
+    let .Some(t) = h.thread_named(id) else { h.reply_to<T>(w, .Failed { why: "The thread couldn't be kept." }); return .None }
+    h.reply_to<T>(w, .Started { thread: h.about(t), folder, branch: "" })
+    .None
+}
+
+/// Starts a thread under the one that asked. Returns what went wrong, or nothing.
+fn Hub.open_helper<T: Speaks>(mut h: Hub, asker: str, setup: gush.core.Setup, title: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let problem = h.try_open<T>(setup)
+    if !problem.is_empty() { return problem }
+    if h.lists.list.thread_at(setup.thread) is .Some(i) {
+        h.lists.list.threads[i].parent = asker.clone()
+        if !title.is_empty() { h.lists.list.threads[i].title = title.clone() }
+        h.list_changed(setup.thread)
+    }
+    let root = h.root_of(asker)
+    h.tally(root)
+    for t in mut h.helpers.tallies { if t.root == root { t.started += 1 } }
+    ""
+}
+
+priv fn Hub.tally(mut h: Hub, root: str) { if !h.helpers.tallies.any({ t => t.root == root }) { h.helpers.tallies.push(Tally { root: root.clone(), started: 0, messages: [] }) } }
+
+/// Gives another agent a message from this one.
+priv fn Hub.pass_on<T: Speaks>(mut h: Hub, asker: str, to: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    h.helpers.count += 1
+    h.take_message<T>(to, gush.core.message_id(asker, "${wall_ms()}-${h.helpers.count}"), text)
+}
+
+fn Hub.tell_from_gush<T: Speaks>(mut h: Hub, to: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    h.helpers.count += 1
+    let _ = h.take_message<T>(to, gush.core.message_id("gush", "${wall_ms()}-${h.helpers.count}"), text)
+}
+
+/// A message arrived in a thread. From a person it starts a new count; from an agent it shows as a card with that agent.
+fn Hub.message_came(mut h: Hub, at: u64, id: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    let to = h.threads[at].setup.thread.clone()
+    let .Some(from) = gush.core.sent_by(id) else {
+        let root = h.root_of(to)
+        h.helpers.tallies = [Tally { root: t.root.clone(), started: t.started, messages: [(m.0.clone(), m.1) for m in t.messages] } for t in h.helpers.tallies if t.root != root]
+        return
+    }
+    if from == "gush" { return }
+    let root = h.root_of(from)
+    h.tally(root)
+    for t in mut h.helpers.tallies {
+        if t.root != root { continue }
+        let known = false
+        for m in mut t.messages { if m.0 == from { m.1 += 1; known = true } }
+        if !known { t.messages.push((from.clone(), 1)) }
+    }
+    let untold = Untold { asker: from.clone(), thread: to.clone() }
+    if !h.helpers.untold.contains(untold) { h.helpers.untold.push(untold) }
+    let .Some(asker) = h.find(from) else { return }
+    let setup = h.threads[at].setup.clone()
+    let title = if h.lists.list.thread_at(to) is .Some(i) { h.lists.list.threads[i].title.clone() } else { "" }
+    if title.is_empty() { title = gush.core.title_from(text) }
+    let helper = gush.core.Helper { agent: setup.agent, name: title, task: text.clone(), model: setup.model.clone(), effort: setup.effort.clone(), thread: to }
+    let _ = h.write_down(asker, .HelperBegan { id: id.clone(), helper })
+}
+
+/// Its card in the asker's thread keeps up with what it does.
+fn Hub.helper_heard(mut h: Hub, at: u64, what: gush.core.Happening) needs { std.sys.Fs, std.sys.Clock } {
+    let on = h.threads[at].turn.on.clone()
+    let .Some(from) = gush.core.sent_by(on) else { return }
+    if from == "gush" { return }
+    let own = h.threads[at].setup.thread.clone()
+    match what {
+        .StepBegan { step, .. } => {
+            let now = std.sys.Clock.now()
+            if (h.helpers.told_ns.lookup(own) ?? 0) + DOING_NS > now && h.helpers.told_ns.lookup(own) is .Some(_) { return }
+            h.helpers.told_ns.insert(own, now)
+            if h.find(from) is .Some(asker) { let _ = h.write_down(asker, .HelperDoes { id: on, doing: short_line(gush.core.step_doing(step)) }) }
+        }
+        .Ended { stopped, problem, .. } => {
+            let said = h.threads[at].turn.said.trim().clone()
+            if said.len() > gush.core.LONGEST_ANSWER { said = "${said[0..said.floor_char_boundary(gush.core.LONGEST_ANSWER)]}…" }
+            if stopped { h.heard_of(from, own) }
+            if h.find(from) is .Some(asker) { let _ = h.write_down(asker, .HelperEnded { id: on, answer: said, problem: short_problem(problem), stopped }) }
+        }
+        _ => ()
+    }
+}
+
+/// Its first line, without the trace some agents put behind it. The whole of it is in the helper's own thread.
+priv fn short_problem(text: str) -> str { let line = text.trim().split("\n")[0].clone(); if line.len() > 300 { "${line[0..line.floor_char_boundary(300)]}…" } else { line } }
+
+priv fn short_line(text: str) -> str { let line = text.trim().split("\n")[0].clone(); if line.len() > 160 { "${line[0..line.floor_char_boundary(160)]}…" } else { line } }
+
+/// The asker knows how it did.
+fn Hub.heard_of(mut h: Hub, asker: str, thread: str) { h.helpers.untold = [Untold { asker: u.asker.clone(), thread: u.thread.clone() } for u in h.helpers.untold if !(u.asker == asker && u.thread == thread)] }
+
+/// Tells agents that ended their turn while helpers were still busy, once those are done.
+fn Hub.tell_done<T: Speaks>(mut h: Hub) needs { std.sys.Fs, std.sys.Clock } {
+    if h.helpers.untold.is_empty() || h.stopping { return }
+    let askers: Vec<str> = []
+    for u in h.helpers.untold { if !askers.contains(u.asker) { askers.push(u.asker.clone()) } }
+    for asker in askers {
+        let theirs = [u.thread.clone() for u in h.helpers.untold if u.asker == asker]
+        // Someone at the command line hears it there.
+        for i in 0..h.conns.len_linear() {
+            if !h.conns[i].is_open() || h.conns[i].asker != asker { continue }
+            for t in theirs { if h.places.lookup(t) is .Some(at) && h.conns[i].follows_thread(at) && !h.at_work(t) { h.heard_of(asker, t) } }
+        }
+        let .Some(at) = h.places.lookup(asker) else { continue }
+        let gone = h.threads[at].agent is .None || h.threads[at].closing || h.threads[at].turn.failed
+        if gone {
+            for t in theirs { h.heard_of(asker, t) }
+            continue
+        }
+        if h.threads[at].turn.working || h.threads[at].turn.paused_ms > 0 || !h.threads[at].turn.next.is_empty() { continue }
+        let left = [u.thread.clone() for u in h.helpers.untold if u.asker == asker]
+        let done: Vec<gush.core.ThreadAbout> = []
+        for id in left {
+            let .Some(i) = h.lists.list.thread_at(id) else { h.heard_of(asker, id); continue }
+            let t = h.lists.list.threads[i].clone()
+            let s = h.status_of(t)
+            if s != .Working && s != .NeedsYou { done.push(h.about(t)) }
+        }
+        if done.is_empty() || done.len() < left.len() { continue }
+        for id in left { h.heard_of(asker, id) }
+        h.tell_from_gush<T>(asker, gush.toolbox.done_words(done))
+    }
+}
+
+/// Stops everything a thread started, and what those started. Returns how many were at work.
+fn Hub.stop_under(mut h: Hub, id: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let n: u64 = 0
+    for t in h.lists.list.threads.clone() {
+        if t.parent.is_empty() || !h.lists.list.above(t.id).contains(id) { continue }
+        for k in h.lists.list.above(t.id) { h.heard_of(k, t.id) }
+        if h.stop_one(t.id) { n += 1 }
+    }
+    // Whatever was asked for on their behalf is off as well.
+    let gone = [w.ask.clone() for w in h.helpers.waiting if w.asker == id && !w.ask.is_empty()]
+    for ask in gone { h.helpers.waiting.retain({ w => w.ask != ask }); h.settle_ask(id, ask) }
+    n
+}
+
+priv fn Hub.stop_one(mut h: Hub, id: str) -> bool {
+    let .Some(at) = h.places.lookup(id) else { return false }
+    if !h.threads[at].turn.working || h.threads[at].agent is .None { return false }
+    h.tell(at, .Stop)
+    true
+}
+
+/// A thread's history in words, one piece for each thing that was said or done.
+fn pieces_of(data: str, id: str) -> Vec<gush.core.Piece> needs { std.sys.Fs } {
+    let out: Vec<gush.core.Piece> = []
+    let bytes = std.sys.Fs.read_regular_bounded(history_path(thread_folder(data, id)), 67_108_864) catch { std.sys.IoError { .. } => return out }
+    let saying = ""
+    for line in std.text.from_utf8_lossy(bytes.view_of()).lines() {
+        let .Some(e) = entry_in(std.bytes.of_str(line)) else { continue }
+        let n = e.number
+        match e.what {
+            .Said { id: part, more } => if part == saying && !out.is_empty() { let at = out.len() - 1; out[at].text.push(more) } else { saying = part.clone(); out.push(gush.core.Piece { number: n, who: .Agent, text: more.clone() }) }
+            .Sent { id: message, text } => { saying = ""; out.push(gush.core.Piece { number: n, who: if gush.core.sent_by(message) is .Some(_) { .OtherAgent } else { .Person }, text: text.clone() }) }
+            .StepEnded { step, .. } => { saying = ""; out.push(gush.core.Piece { number: n, who: .Step, text: "${gush.core.step_doing(step)}${if step.note.is_empty() { "" } else { ": ${step.note}" }}" }) }
+            .Ended { problem, .. } => if !problem.is_empty() { saying = ""; out.push(gush.core.Piece { number: n, who: .Step, text: problem.clone() }) }
+            _ => ()
+        }
+    }
+    out
+}
+
+// The command line, used by an agent in one of the threads
+
+/// What an agent may not do through the command line, or nothing when it may. The command itself was already allowed by a
+/// person or by the thread's permission, so what would only need a yes is fine.
+fn Hub.agent_may(mut h: Hub, asker: str, order: gush.core.Order) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let own = h.caller_of(asker)
+    match order {
+        .Open(setup) => {
+            if h.lists.list.thread_at(setup.thread) is .Some(_) { return if h.lists.list.above(setup.thread).contains(asker) { "" } else { "You can only change agents you started." } }
+            if gush.toolbox.may_start(own, setup.folder, "") is .Refuse { why } { return why }
+            ""
+        }
+        .Send { thread, .. } => {
+            let .Some(t) = h.thread_named(thread) else { return "" }
+            let to = h.target_of(t)
+            if gush.toolbox.may_send(own, to) is .Refuse { why } { why } else { "" }
+        }
+        .Stop { thread } | .SendNow { thread, .. } | .Close { thread } => if h.lists.list.above(thread).contains(asker) { "" } else { "You can only stop agents you started. A person can stop this one in the window." }
+        .Follow { .. } | .Unfollow { .. } | .Repo { .. } => ""
+        .Answer { .. } => "Only a person can answer that. Tell them what waits for them."
+        .BringBack(_) | .TakeBack { .. } | .Pause { .. } | .Term { .. } => "Only a person can do that."
+    }
+}

@@ -1,0 +1,108 @@
+/// What a window and the engine say to each other, one JSON object to a line. None of it depends on what
+/// carries the lines, so it works the same over a socket here and through `ssh` to another computer.
+///
+/// The window starts with a `Hello`. The engine answers `Welcome` or `Refused`, and then both talk freely.
+namespace gush.link
+
+/// Goes up when an older window or engine could no longer follow.
+pub const VERSION: u64 = 1
+
+/// What this engine can do. Newer windows still talk to an engine with a lower one, and put a newer engine in
+/// its place once its agents are idle. 0 is from before this was said, 2 added `Order.Repo`, 3 added `Models`,
+/// 4 added Pi, 5 added `Order.Term`, 6 added Antigravity, 7 added `Projects`, 8 made messages wait that can be taken back, and
+/// 9 added past chats, 10 accounts and how full their plans are, 11 the list of projects and threads, 12 agents that start agents, 13 a project's own
+/// picture, 14 the pictures agents look at, and 16 a project's files
+/// and what an agent's messages can start with, and 17 what its computer looks like.
+pub const LEVEL: u64 = 17
+
+/// The longest line either side accepts. The engine keeps every entry well under it.
+pub const MAX_LINE: u64 = 8_388_608
+
+/// An agent in a thread of Gush says so with that thread's key. With `tools` it gets no `Welcome`: what follows is MCP, one
+/// message to a line, both ways. Without, it's the command line, used by that agent.
+@derive(Eq, std.Show, std.Json)
+pub struct Hello { pub gush: u64, pub key: str = "", pub tools: bool = false }
+
+@derive(Eq, std.Show, std.Json)
+@std.Json(tag: "type")
+pub enum ToEngine {
+    Order { order: gush.core.Order }
+    /// Asks for `FromEngine.Status`.
+    Status
+    /// Asks for every list of models that's known. With an agent, someone is about to choose: look again now.
+    /// Every window gets a list whenever it changes.
+    Models { agent: Option<gush.core.Agent> }
+    /// The folders this window wants to know about, all of them each time. `open` is the one whose page is open, so
+    /// everything about it is looked at now.
+    Projects { folders: Vec<str>, open: str = "" }
+    /// Asks for the chats agents had in this folder before, also outside Gush. Each agent's list comes by itself.
+    Past { folder: str }
+    /// Asks for the files in a folder, for naming one in a message.
+    Files { folder: str }
+    /// Asks for the commands and skills an agent has in a folder. Agents that only say so themselves may not have yet.
+    Skills { agent: gush.core.Agent, folder: str }
+    Account { ask: gush.core.AccountAsk }
+    /// What the engine's own computer looks like.
+    Computer { ask: gush.core.ComputerAsk }
+    /// `change` goes up by one with everything this window changes.
+    List { ask: gush.core.ListAsk, change: u64 = 0 }
+    /// Asks for the copy of a picture an agent looked at.
+    Picture { thread: str, name: str }
+    /// Ends every agent, then the engine.
+    Shutdown
+}
+
+@derive(Eq, std.Show, std.Json)
+@std.Json(tag: "type")
+pub enum FromEngine {
+    Welcome { gush: u64, level: u64 = 0 }
+    Refused { why: str }
+    Entry { entry: gush.core.Entry }
+    /// Something that was asked for couldn't be done, in plain words. `about` is the message's id when it
+    /// was a `Send`.
+    Problem { thread: str, about: str = "", text: str }
+    Status { status: Status }
+    /// Goes to every window that follows the thread.
+    Repo { thread: str, says: gush.core.RepoSays }
+    Models { list: gush.core.ModelList }
+    Project { look: gush.core.ProjectLook }
+    Logo { logo: gush.core.Logo }
+    /// Never has the ones Gush already knows as threads.
+    Past { list: gush.core.PastList }
+    /// Only for the window that asked.
+    Files { list: gush.core.FileList }
+    /// Also comes by itself, when an agent says it has others.
+    Skills { list: gush.core.SkillList }
+    /// Goes to everyone when it changes.
+    Computer { look: gush.core.ComputerLook }
+    /// An account, and how full its plan is.
+    Account { look: gush.core.AccountLook }
+    /// How signing in or taking an account out goes.
+    AccountSays { agent: gush.core.Agent, account: str, says: gush.core.AccountSays }
+    /// Goes to everyone who asked for `ListAsk.Watch`.
+    List { news: gush.core.ListNews }
+    Term { thread: str, kind: gush.core.TermKind, says: gush.core.TermSays }
+    /// The file itself in base64, or nothing when it's gone.
+    Picture { thread: str, name: str, data: str }
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct Status { pub process: u32, pub windows: u64, pub threads: Vec<ThreadStatus> }
+
+@derive(Eq, std.Show, std.Json)
+pub struct ThreadStatus {
+    pub setup: gush.core.Setup
+    /// The agent's program is running, whether or not it's doing anything.
+    pub running: bool
+    /// A turn is under way.
+    pub working: bool
+    /// The conversation is open in the agent's own terminal.
+    pub terminal: bool = false
+    /// The number of its newest entry, or 0.
+    pub last: u64
+}
+
+/// One line without its line break. JSON never holds a real line break, so a line is always one message.
+pub fn write_line<T: std.Json>(message: T) -> str { std.json.encode(message) }
+
+pub fn read_line<T: std.Json>(line: str) -> Option<T> { (try std.json.decode<T>(line)).ok() }

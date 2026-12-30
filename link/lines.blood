@@ -1,0 +1,106 @@
+namespace gush.link
+
+/// Takes bytes in as they come and gives whole lines out. It never holds more than one line of `max` bytes
+/// and what came with it.
+pub struct LineReader {
+    priv held: std.bytes.Bytes
+    priv at: u64
+    /// Everything before this has been searched for a line break.
+    priv searched: u64
+    priv max: u64
+    /// The rest of a line that was too long is being thrown away.
+    priv skipping: bool
+}
+
+@derive(Eq, std.Show)
+pub enum Line { Whole(str), TooLong }
+
+/// Buffers that grew past this for one big line are given back.
+const KEEP_BYTES: u64 = 262_144
+
+pub fn LineReader.new(max: u64) -> LineReader {
+    LineReader { held: std.bytes.Bytes.new(), at: 0, searched: 0, max, skipping: false }
+}
+
+/// Where to read new bytes into. Take every `next` line before adding more.
+pub fn LineReader.add(mut r: LineReader, bytes: [u8]) { r.held.push_bytes(bytes) }
+
+/// The next whole line, without its line break, or `None` until more bytes come.
+pub fn LineReader.next(mut r: LineReader) -> Option<Line> {
+    loop {
+        let end = std.bytes.find_byte(r.held.view_of(), r.searched, r.held.len(), 10)
+        if end == r.held.len() {
+            r.searched = end
+            if r.skipping || end - r.at > r.max {
+                let first_seen = !r.skipping
+                r.skipping = true
+                r.forget(end)
+                if first_seen { return .Some(.TooLong) }
+            } else {
+                r.forget(r.at)
+            }
+            return .None
+        }
+        let start = r.at
+        r.at = end + 1
+        r.searched = end + 1
+        if r.skipping {
+            r.skipping = false
+            continue
+        }
+        if end - start > r.max { return .Some(.TooLong) }
+        let stop = if end > start && r.held.view_of()[end - 1] == 13 { end - 1 } else { end }
+        return .Some(.Whole(std.text.from_utf8_lossy(r.held.view_of()[start..stop])))
+    }
+}
+
+/// What came after the last line break, for when nothing more is coming.
+pub fn LineReader.rest(mut r: LineReader) -> str {
+    let text = if r.skipping { "" } else { std.text.from_utf8_lossy(r.held.view_of()[r.at..]) }
+    r.forget(r.held.len())
+    text
+}
+
+priv fn LineReader.forget(mut r: LineReader, before: u64) {
+    r.held.consume(before)
+    r.at = 0
+    r.searched = less(r.searched, before)
+    if r.held.is_empty() && r.held.cap() > KEEP_BYTES { r.held = std.bytes.Bytes.new() }
+}
+
+/// Bytes on their way out. `sent` of them are gone already.
+pub struct Outbox { priv bytes: std.bytes.Bytes, priv sent: u64 }
+
+pub fn Outbox.new() -> Outbox { Outbox { bytes: std.bytes.Bytes.new(), sent: 0 } }
+
+pub fn Outbox.add(mut o: Outbox, bytes: [u8]) { o.bytes.push_bytes(bytes) }
+
+pub fn Outbox.add_line(mut o: Outbox, line: str) {
+    o.bytes.push_str(line)
+    o.bytes.push_byte(10)
+}
+
+/// How many bytes are still waiting.
+pub fn Outbox.waiting(o: Outbox) -> u64 { o.bytes.len() - o.sent }
+
+/// Sends what the other side has room for and returns at once. Fails when the connection is gone.
+pub fn Outbox.flush(mut o: Outbox, fd: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    while o.sent < o.bytes.len() {
+        match try std.sys.Net.send_from(fd, o.bytes, o.sent) {
+            .Ok(n) => { o.sent += n },
+            .Err(e) => {
+                if e.kind is .WouldBlock { return }
+                if !e.is_interrupted() { fail e }
+            },
+        }
+    }
+    o.sent = 0
+    if o.bytes.cap() > KEEP_BYTES { o.bytes = std.bytes.Bytes.new() } else { o.bytes.clear() }
+}
+
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+pub fn Outbox.append(mut o: Outbox, more: Outbox) { o.bytes.push_bytes(more.bytes.view_of()[more.sent..]) }
+
+/// What's still waiting.
+pub fn Outbox.view_of(o: Outbox) -> [u8] { o.bytes.view_of()[o.sent..] }

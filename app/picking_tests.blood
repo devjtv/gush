@@ -1,0 +1,67 @@
+namespace gush
+
+priv fn chatted() -> State {
+    let s = sample(Look.graphite())
+    s.page = .Threads
+    s.panes = [0]
+    s.threads[0].items = [.You { text: "Look at this\n\nplease" }, .Steps { steps: [], took: "", open: false }, .Says { text: "It's **quite** simple: `a  b`.\n\n- one\n- two\n\n```sh\nls  -la\n\nexit\n```\n1. done" }]
+    s
+}
+
+priv fn pick(mut s: State, from: Place, to: Place) { s.pick = .Some(Pick { thread: s.threads[0].id.clone(), from, to }) }
+
+test "everything that's selected is copied as it's read" {
+    let s = chatted()
+    pick(mut s, Place { item: 0 }, Place { item: 2, part: 99, at: 99 })
+    assert s.picked_text() == "Look at this\n\nplease\n\nIt's quite simple: a  b.\n\n- one\n- two\n\nls  -la\n\nexit\n\n1. done"
+    // Up or down makes no difference.
+    pick(mut s, Place { item: 2, part: 0, at: 10 }, Place { item: 0, part: 1, at: 2 })
+    assert s.picked_text() == "ease\n\nIt's quite"
+    pick(mut s, Place { item: 2, part: 1, at: 1 }, Place { item: 2, part: 2, at: 2 })
+    assert s.picked_text() == "ne\n- tw"
+    pick(mut s, Place { item: 2 }, Place { item: 2 })
+    assert s.picked_text() == ""
+}
+
+test "only the messages in between are marked" {
+    let s = chatted()
+    pick(mut s, Place { item: 2, part: 1, at: 1 }, Place { item: 2, part: 0, at: 5 })
+    let m = s.shade(0, 2)
+    assert m.of(0, 25) == .Some((5, 25)) && m.of(1, 3) == .Some((0, 1)) && m.of(2, 3) is .None
+    assert !s.shade(0, 0).on
+}
+
+test "a copy goes before what's in the message box, and Escape lets go of it" {
+    let s = chatted()
+    pick(mut s, Place { item: 0 }, Place { item: 0, part: 0, at: 4 })
+    update(mut s, .Write { side: 0, first: 0, ask: .Copy })
+    assert s.copied == "Look"
+    update(mut s, .CloseOver)
+    assert s.pick is .None
+    update(mut s, .PickPress { pane: 0, press: ChatPress { x: 1.0, y: 1.0, clicks: 1, extend: false } })
+    assert s.pick is .Some(p) && p.held
+    update(mut s, .PickLetGo)
+    assert s.pick is .Some(p) && !p.held && s.to_field
+}
+
+test "code shows while it's still being written, and headings of every size" {
+    let parts = prose_parts("# Top\n### Small\n```\nlet a = 1")
+    assert parts.len() == 3 && parts[0].kind == .Head && parts[1].kind == .Head && parts[2].kind == .Code && parts[2].text == "let a = 1"
+    assert prose_parts("#hashtag\n#").len() == 2 && prose_parts("#hashtag")[0].kind == .Plain
+}
+
+test "a double press takes the word, also right behind it" {
+    let text = "The first ferry"
+    assert word_at(text, 5) == (4, 9) && word_at(text, 9) == (4, 9) && word_at(text, 4) == (4, 9) && word_at(text, 15) == (10, 15) && word_at(text, 0) == (0, 3)
+    let _ = word_at("", 0)
+}
+
+test "projects come before threads in the search" {
+    let s = sample(Look.graphite())
+    let hits = s.hits()
+    let first = hits.find_index({ h => h.thread is .Some(_) }) ?? 0
+    assert first > 0 && hits[0].note.starts_with("Project")
+    for i in first..hits.len() { assert !hits[i].note.starts_with("Project") }
+    s.query = "harbour"
+    assert s.hits()[0].label == "harbour-booking" && s.hits()[0].thread is .None
+}

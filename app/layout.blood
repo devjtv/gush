@@ -1,0 +1,43 @@
+/// Where the parts of the window go at a given size. Drawing, the title bar and menus all ask here, so
+/// they can't disagree.
+namespace gush
+
+/// The narrowest a conversation can be and still read well.
+pub const PANE_MIN: f32 = 360.0
+/// The narrowest the right side can be.
+pub const PANEL_MIN: f32 = 340.0
+/// Under the message box.
+pub const WRITE_LOW: f32 = 18.0
+
+@derive(Copy)
+pub struct Layout {
+    /// The right side, or 0 when it's closed.
+    pub panel: f32
+    /// The first thread shown, and how many beside each other.
+    pub first: u64
+    pub count: u64
+    /// The width of each.
+    pub each: f32
+}
+
+pub fn State.layout(s: State, w: f32) -> Layout {
+    let room = w - SIDE_W
+    let panel = if s.page == .Threads && s.side_open && !s.panes.is_empty() { s.panel_w(w) } else { 0.0 }
+    let left = room - panel
+    let fits = (left / PANE_MIN).to_u64()
+    let count = std.num.min(s.panes.len(), if panel == room { 0 } else { std.num.max(1, fits) })
+    let first = if s.focus >= count && count > 0 { s.focus + 1 - count } else { 0 }
+    Layout { panel, first, count, each: if count == 0 { 0.0 } else { left / count.to_f32() } }
+}
+
+/// How wide the right side is when it's open. In a small window it takes the conversation's place.
+pub fn State.panel_w(s: State, w: f32) -> f32 {
+    let room = w - SIDE_W
+    if room - PANEL_MIN < PANE_MIN { return room }
+    std.f32.clamp(s.wide, PANEL_MIN, std.num.max(PANEL_MIN, room - PANE_MIN))
+}
+
+pub fn read_w(width: f32) -> f32 { std.num.min(READ_W, width - 48.0) }
+
+/// The top of the message box on the new-thread page.
+pub fn fresh_top(h: f32) -> f32 { std.f32.floor(std.num.max(110.0, h * 0.34)) }

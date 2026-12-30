@@ -1,0 +1,105 @@
+/// A pretend `ssh`, and the check that a window works through it: greetings, a link that's cut in the middle of an answer,
+/// a slow one, and a computer that can't be reached.
+namespace gush.standin
+
+/// `over DATA [slow]`: prints a greeting as servers do, then runs `gush connect` with that data folder. When a file called
+/// `cut` appears there it ends at once, as a lost connection does. `slow` lets 40 kB a second through, each piece 60 ms late.
+fn be_ssh(args: Vec<str>) -> u8 needs { Everything } {
+    if args.is_empty() || args[0] == "nowhere" { std.sys.Stdio.eprintln("ssh: Could not resolve hostname nowhere: Name or service not known"); return 255 }
+    std.sys.Stdio.eprintln("Warning: this is a pretend server.")
+    line("Welcome to Ferry 24.04\n\n  2 updates can be installed.")
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? "")
+    cmd.args = ["connect"]
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if name.upper() != "GUSH_DATA" { env.push("$name=$value") } }
+    env.push("GUSH_DATA=${args[0]}")
+    cmd.env = .Some(env)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Inherit
+    options.stderr = .Inherit
+    options.own_group = true
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return 1 }
+    let cut = gush.link.join(args[0], "cut")
+    let slow = args.len() > 1 && args[1] == "slow"
+    loop {
+        if std.sys.Fs.exists(cut) ?? false { std.sys.Fs.remove(cut) ?? (); break }
+        let piece = std.bytes.Bytes.new()
+        let n = child.read_stdout_within(mut piece, 20_000_000) catch { e => if e.kind is .TimedOut || e.kind is .WouldBlock { continue } else { break } }
+        if n == 0 { break }
+        if slow { std.sys.Clock.sleep(std.time.nanos(60_000_000 + n * 25_000)) }
+        if !(std.sys.Stdio.write_out_or_broken_pipe(piece.view_of()) ?? false) { break }
+    }
+    std.sys.IoChild.abort(move child)
+    0
+}
+
+priv fn far_window(p: Place, how: Vec<str>) -> Window needs { std.sys.Poll } fails { Wrong } {
+    let way: Vec<str> = [p.own.clone(), "over"]
+    for h in how { way.push(h.clone()) }
+    Window { client: gush.link.Client.over(p.data, way) catch { std.sys.IoError { .. } => fail Wrong { what: "no poller" } }, entries: [], problems: [] }
+}
+
+fn far_away(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = far_window(p, [p.data.clone()])?
+    defer w.close()
+    w.client.order(.Follow { thread: "t1", after: 0 })
+    w.client.order(.Open(setup(p, "t1")))
+    w.say("t1", "m1", "count 60 50")
+    w.wait_letters(40)?
+    // The link is cut in the middle of the answer, and something is written while it's gone.
+    make_sure((try std.sys.write_text(gush.link.join(p.data, "cut"), "")).is_ok(), "couldn't cut")?
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while w.client.reach() is .Ready && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    make_sure(w.client.reach() is .Looking && w.client.why_away() == "The connection was lost.", "after the cut: ${w.client.reach()}, ${w.client.why_away()}")?
+    w.say("t1", "m2", "and one more")
+    w.ended(2, 20)?
+    w.in_order(1)?
+    let said = w.said()
+    make_sure(said.contains("w60") && said.split("you said: and one more").len() == 2, "it said $said")?
+    make_sure(w.client.why_away().is_empty(), "it still says why it was away")?
+    // A new window over a slow link gets the same.
+    let s = far_window(p, [p.data.clone(), "slow"])?
+    defer s.close()
+    let start = std.sys.Clock.now()
+    s.client.order(.Follow { thread: "t1", after: 0 })
+    s.ended(2, 20)?
+    s.in_order(1)?
+    make_sure(s.said() == said, "over the slow link it said ${s.said()}")?
+    let took = (std.sys.Clock.now() - start) / 1_000_000
+    // One that isn't there says so in ssh's own words.
+    let none = far_window(p, ["nowhere"])?
+    defer none.close()
+    let end = std.sys.Clock.now() + 10 * SECOND
+    while none.client.why_away().is_empty() && std.sys.Clock.now() < end { none.look(SECOND / 20) }
+    make_sure(none.client.why_away().contains("Could not resolve hostname"), "it says: ${none.client.why_away()}")?
+    "slow link caught up in $took ms"
+}
+
+/// For `gush` itself: this program under the name `pretend-ssh`. It takes the same words as ssh, and every folder in PRETEND_HOSTS
+/// is a computer whose home it is. The command runs in a real shell, so quoting that's wrong shows.
+fn be_far_shell(args: Vec<str>) -> u8 needs { Everything } {
+    let at: u64 = 0
+    while at < args.len() && args[at] != "--" { at += 1 }
+    if at + 2 >= args.len() { std.sys.Stdio.eprintln("usage: ssh destination [command]"); return 255 }
+    let home = gush.link.join(std.sys.Env.var("PRETEND_HOSTS") ?? "", args[at + 1])
+    if !(std.sys.Fs.exists(home) ?? false) { std.sys.Stdio.eprintln("ssh: Could not resolve hostname ${args[at + 1]}: Name or service not known"); return 255 }
+    if std.sys.Fs.exists(gush.link.join(home, "away")) ?? false { std.sys.Stdio.eprintln("ssh: connect to host ${args[at + 1]} port 22: Connection timed out"); return 255 }
+    let own = std.sys.Process.self_path() ?? ""
+    let env: Vec<str> = []
+    let path = ""
+    for (name, value) in std.sys.Env.vars() {
+        let n = name.upper()
+        if n == "PATH" { path = value.clone(); continue }
+        if n != "GUSH_DATA" && n != "GUSH_PLACE" && n != "GUSH_SSH" && n != "HOME" && n != "USERPROFILE" { env.push("$name=$value") }
+    }
+    let between = if std.os.target() is .Windows { ";" } else { ":" }
+    env.push("PATH=${gush.link.join(home, "tools")}$between${gush.link.parent(own)}$between$path")
+    for e in ["HOME=$home", "USERPROFILE=$home", "GUSH_DATA=${gush.link.join(home, "data")}"] { env.push(e.clone()) }
+    let cmd = std.sys.command(std.sys.Env.var("PRETEND_SH") ?? "/bin/sh")
+    cmd.args = ["-c", args[at + 2].clone()]
+    cmd.cwd = home.clone()
+    cmd.env = .Some(env)
+    let raw = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: false }
+    let child = std.sys.spawn_io(cmd, raw) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("no shell"); return 255 } }
+    match try std.sys.IoChild.wait(move child) { .Ok(.Code { code }) => code, _ => 255 }
+}

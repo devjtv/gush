@@ -1,0 +1,26 @@
+namespace gush.core
+
+test "a folded group says what was done, in order of kind" {
+    let steps: Vec<Step> = [
+        Step { kind: .Read, what: "a" }, Step { kind: .Run, what: "b" },
+        Step { kind: .Read, what: "c" }, Step { kind: .Search, what: "d" },
+    ]
+    assert steps_said(steps.view_of()) == "Read 2 files, searched once, ran 1 command"
+    assert steps_said([Step { kind: .Tool, what: "notes: find" }]) == "Used 1 tool"
+    assert steps_said([]) == ""
+}
+
+test "a commit takes the typed words, or the thread's title when there are none" {
+    let t = Thread { title: "Fix the ferry", project: 0, agent: .Claude, model: "", effort: "", permission: "", computer: 0, status: .Idle, when: "" }
+    t.commit()
+    assert t.commits.is_empty()
+    t.changes = [FileChange { path: "a", added: 1, removed: 0 }]
+    t.commit()
+    assert t.commits[0].says == "Fix the ferry"
+    assert t.changes.is_empty()
+    t.changes = [FileChange { path: "a", added: 1, removed: 0 }]
+    t.commit_says = " Lock the sailing "
+    t.commit()
+    assert t.commits[0].says == "Lock the sailing"
+    assert t.unpushed() == 2
+}

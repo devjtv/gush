@@ -1,0 +1,176 @@
+/// What an agent running inside Gush may ask Gush to do, and what comes back. `gush.toolbox` turns an agent's
+/// tool calls into a `Call` and an `Answer` into words for the agent. The engine does the work in between.
+///
+/// Nothing here says who is asking: the engine knows that from the connection, never from the agent's own words.
+/// Nothing here can hold a password or a key either. Only a person enters those, in the window.
+namespace gush.core
+
+/// An empty `project` always means the one the asking agent works in.
+@derive(Eq, std.Show)
+pub enum Call {
+    /// `computer` and `agent` narrow the list. Naming an agent also asks for all of its models.
+    ListComputers { computer: str, agent: Option<Agent> }
+    ListProjects { skip: u64 }
+    ListThreads { project: str, status: Option<Status>, skip: u64 }
+    StartThread(NewThread)
+    SendMessage { thread: str, text: str }
+    /// Answered when one of them, or `all` of them, stopped working, or after `seconds`.
+    WaitForThreads { threads: Vec<str>, all: bool, seconds: u64 }
+    ReadThread { thread: str, part: Part }
+    /// Stops the thread and every thread it started.
+    StopThread { thread: str }
+    ReadProject { project: str }
+    ChangeProject { project: str, change: ProjectChange }
+    /// Its name and picture in the list. The picture is a file, "found" or "letters".
+    ChangeLook { project: str, name: str, picture: str }
+    ReadSite { project: str }
+    SetUpEnvironment { project: str, environment: str, change: EnvironmentChange }
+    TestSignIn { project: str, environment: str }
+    /// A trial only looks at what would happen.
+    StartRun { project: str, environment: str, way: Way, trial: bool }
+    /// The project's current run, or its latest. Answered when it ends or after `seconds`.
+    FollowRun { project: str, seconds: u64 }
+}
+
+/// A thread one agent asks for. Where a choice is missing, the project's own setting is used, then the asker's.
+@derive(Eq, std.Show)
+pub struct NewThread {
+    pub task: str
+    pub title: str = ""
+    pub agent: Option<Agent> = .None
+    pub model: str = ""
+    pub effort: str = ""
+    pub computer: str = ""
+    pub project: str = ""
+    pub permission: Option<Permission> = .None
+    /// Work in its own copy of the code instead of the asker's folder.
+    pub own_copy: bool = false
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum Part {
+    /// The last thing the agent said.
+    Result
+    /// What happened before entry number `before`, newest last. 0 means the end.
+    History { before: u64 }
+    /// One entry in full.
+    Entry { number: u64 }
+}
+
+/// How new threads in a project start. A person changes the project's name and folder in the window.
+@derive(Eq, std.Show)
+pub struct ProjectSettings {
+    pub name: str
+    pub computer: str = ""
+    pub folder: str = ""
+    pub agent: Agent = .Claude
+    pub model: str = ""
+    pub effort: str = ""
+    pub permission: Permission = .AskFirst
+    pub own_copy: bool = false
+    /// The site's web address on this computer.
+    pub local: str = ""
+}
+
+/// Only what's set changes.
+@derive(Eq, std.Show)
+pub struct ProjectChange {
+    pub agent: Option<Agent> = .None
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub permission: Option<Permission> = .None
+    pub own_copy: Option<bool> = .None
+    pub local: Option<str> = .None
+}
+
+/// Only what's set changes. There is no way to say here that a site isn't live: only a person can.
+@derive(Eq, std.Show)
+pub struct EnvironmentChange {
+    pub host: Option<str> = .None
+    pub port: Option<str> = .None
+    pub user: Option<str> = .None
+    pub root: Option<str> = .None
+    pub url: Option<str> = .None
+    pub sign_in: Option<SignIn> = .None
+    pub branch: Option<str> = .None
+    pub database: Option<bool> = .None
+    pub uploads: Option<bool> = .None
+    pub pull: Option<bool> = .None
+    pub build: Option<bool> = .None
+    pub clear_cache: Option<bool> = .None
+}
+
+/// One agent on one computer.
+@derive(Eq, std.Show)
+pub struct AgentAbout {
+    pub agent: Agent
+    /// Why it can't be used, such as not being signed in. Empty when it's ready.
+    pub problem: str = ""
+    pub models: Vec<ModelAbout> = []
+    /// The person's default, which is used when an agent names no model.
+    pub usual: str = ""
+    pub usual_effort: str = ""
+    /// The permissions it can really be held to. An agent that never asks has only `FullAccess` here.
+    pub permissions: Vec<Permission> = []
+}
+
+@derive(Eq, std.Show)
+pub struct ModelAbout { pub name: str, pub efforts: Vec<str> = [] }
+
+@derive(Eq, std.Show)
+pub struct ComputerAbout { pub computer: Computer, pub agents: Vec<AgentAbout> = [] }
+
+@derive(Eq, std.Show)
+pub struct ThreadAbout {
+    pub id: str
+    pub title: str
+    pub project: str
+    pub computer: str
+    pub agent: Agent
+    pub model: str = ""
+    pub permission: Permission = .AskFirst
+    pub status: Status = .Idle
+    /// The thread that started it. Empty when a person did.
+    pub started_by: str = ""
+    /// What it's waiting for, or why it failed. Otherwise empty.
+    pub note: str = ""
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum Speaker { Person, OtherAgent, Agent, Step }
+
+/// One entry of a thread's history, in words.
+@derive(Eq, std.Show)
+pub struct Piece { pub number: u64, pub who: Speaker, pub text: str }
+
+@derive(Copy, Eq, std.Show)
+pub enum RunState { None, WaitingForYes, SaidNo, Going, Over }
+
+@derive(Eq, std.Show)
+pub enum Answer {
+    Computers { computers: Vec<ComputerAbout> }
+    Projects { projects: Vec<ProjectSettings>, skipped: u64, total: u64 }
+    Threads { threads: Vec<ThreadAbout>, skipped: u64, total: u64 }
+    Started { thread: ThreadAbout, folder: str, branch: str }
+    /// `later` when the agent is busy and reads it after its current turn.
+    Sent { thread: str, later: bool }
+    /// `will_tell` when Gush will send the asker a message once the rest are done.
+    Waited { threads: Vec<ThreadAbout>, over: bool, will_tell: bool }
+    Read { thread: ThreadAbout, pieces: Vec<Piece>, earlier: bool }
+    /// `others` counts the threads it had started, which were stopped too.
+    Stopped { thread: str, others: u64 }
+    Project { settings: ProjectSettings }
+    /// How a project shows now, and what's good to know about it.
+    Looks { name: str, picture: str, note: str }
+    /// `ready` names the environments a person has set a sign-in for.
+    Site { project: str, site: Site, ready: Vec<str> }
+    /// `needs_person` when somebody has to enter a password or allow a key in the window first.
+    SignInTested { environment: str, worked: bool, problem: str, needs_person: bool }
+    RunIs { state: RunState, run: Option<Run>, will_tell: bool }
+    /// Nothing happened yet: a person was asked in the window, about exactly `what`.
+    AskedPerson { what: str, will_tell: bool }
+    /// A rule or a person said no. Trying again won't help.
+    Refused { why: str }
+    /// It was allowed, but didn't work.
+    Failed { why: str }
+}

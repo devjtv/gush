@@ -1,0 +1,64 @@
+/// The first start: how Gush should look, then the agent new threads start with. The rest of the window is
+/// already there beside it, so a theme shows what it does as soon as it's picked.
+namespace gush
+
+/// With only one agent there's nothing to ask about them.
+pub fn State.welcome_steps(s: State) -> u64 { if s.agents().len() == 1 { 1 } else { 2 } }
+/// Four themes side by side.
+priv const WELCOME_W: f32 = 500.0
+/// Both steps are this tall, so nothing jumps between them.
+priv const STEP_H: f32 = 350.0
+priv const AGENT_H: f32 = 44.0
+
+pub const COLOURS: [str; 3] = ["System", "Light", "Dark"]
+pub fn colours_of(at: u64) -> gush.core.Colours { match at { 0 => .System, 1 => .Light, _ => .Dark } }
+pub fn colours_at(s: State) -> u64 { match s.settings.colours { .System => 0, .Light => 1, .Dark => 2 } }
+
+pub fn welcome(s: State, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let bg = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
+    let head = v.style(ink(24.0, TEXT_BOLD, l.ink))
+    let small = v.style(ink(13.0, TEXT, l.quiet))
+    let turn = v.style(arrives(ui.Style {}))
+    let last = s.step + 1 >= s.welcome_steps()
+    let ask = s.step > 0
+    let none = s.agents().is_empty()
+    v.col("welcome", ui.Box { w: .Fixed { pt: width }, h: .Fill, align: .Center, justify: .Center, style: bg }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .Onward)
+        v.col("step${s.step}", ui.Box { w: .Fixed { pt: WELCOME_W }, style: turn }) { mut v =>
+            v.text("ask", if ask && none { "Which agents do you want?" } else if ask { "Which agent do you use most?" } else { "How should Gush look?" }, head)
+            v.spacer("s1", .Fill, .Fixed { pt: 6.0 })
+            v.text("more", if ask && none { "None is on this computer yet. You can add more later in Settings." } else if ask { "New threads start with it. You can pick another for any thread." } else { "You can change this later in Settings." }, small)
+            v.spacer("s2", .Fill, .Fixed { pt: 20.0 })
+            v.col("body", ui.Box { h: .Fixed { pt: STEP_H } }) { mut v =>
+                if ask && none { for a in AGENTS { missing_row(s, mut v, a, WELCOME_W) } } else if ask { for i in 0..s.agents().len() { agent_row(s, mut v, i) } } else {
+                    choices(l, mut v, "colours", COLOURS, colours_at(s), |i: u64| -> Msg { .SetColours(colours_of(i)) })
+                    v.spacer("s3", .Fill, .Fixed { pt: 16.0 })
+                    theme_cards(s, mut v, 0.0, WELCOME_W)
+                }
+            }
+        }
+        v.row("ways", ui.Box { w: .Fixed { pt: WELCOME_W }, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
+            if s.step > 0 { button(l, mut v, "back", "Back", false, l.sheet, .BackAStep) }
+            v.space()
+            button(l, mut v, "on", if last { "Start" } else { "Next" }, true, l.sheet, .Onward)
+        }
+    }
+}
+
+priv fn agent_row(s: State, mut v: ui.View<Msg>, at: u64) {
+    let l = s.look
+    let a = s.agents()[at]
+    let on = s.settings.agent == a
+    let row = v.style(ui.Style { radius: 9.0, bg: if on { .Some(l.tint(l.sheet, 0.08)) } else { .None }, hover_bg: .Some(l.tint(l.sheet, if on { 0.08 } else { 0.04 })) })
+    let name = v.style(ink(14.0, TEXT_MEDIUM, l.ink))
+    v.row_ix(at, ui.Box { h: .Fixed { pt: AGENT_H }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: row }) { mut v =>
+        v.on_click(.SetAgent(at))
+        v.describe_radio(on)
+        v.describe_label(a.title())
+        icon(s, mut v, "i", agent_icon(a), .Ink)
+        v.text_box("t", a.title(), .Hug, .Hug, name)
+        v.space()
+        if on { icon(s, mut v, "on", "check", .Ink) }
+    }
+}

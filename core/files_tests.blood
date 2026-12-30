@@ -1,0 +1,30 @@
+namespace gush.core
+
+priv fn some() -> Vec<str> { ["src/pay/refund.ts", "readme.md", "src/app.ts", "db/schema.sql", "src/pay/card.ts"] }
+
+test "folders come first, in order, and stay closed until opened" {
+    let rows = file_rows(some().view_of(), [], "")
+    assert [r.name.clone() for r in rows] == ["db", "src", "readme.md"]
+    assert !rows[0].open
+}
+
+test "an open folder shows what's in it, one step further in" {
+    let open: Vec<str> = ["src", "src/pay"]
+    let rows = file_rows(some().view_of(), open.view_of(), "")
+    assert [r.path.clone() for r in rows] == ["db", "src", "src/pay", "src/pay/card.ts", "src/pay/refund.ts", "src/app.ts", "readme.md"]
+    assert rows[3].depth == 2
+}
+
+test "finding looks in every folder and ignores capitals" {
+    let rows = file_rows(some().view_of(), [], "CARD")
+    assert rows.len() == 1
+    assert rows[0].path == "src/pay/card.ts"
+    assert folder_of(rows[0].path) == "src/pay/"
+    assert folder_of("readme.md") == ""
+}
+
+test "a folder's own rows can be asked for alone" {
+    let rows = rows_inside(some().view_of(), [], "src/pay/", 2)
+    assert [r.name.clone() for r in rows] == ["card.ts", "refund.ts"]
+    assert rows[0].depth == 2
+}

@@ -1,0 +1,248 @@
+/// Real threads: what goes to the engine, what comes back, and what's kept for next time. Orders pile up in
+/// `orders` and the window sends them, so everything here can be tested without an engine.
+namespace gush
+
+/// The window as it was left, with nothing in it the first time.
+pub fn begin(look: Look, desk: gush.core.Desk, computer: gush.core.Computer) -> State {
+    let fresh = gush.core.Thread {
+        title: "", project: 0, agent: .Claude, model: "", effort: "", permission: "", computer: 0, status: .Idle, when: ""
+    }
+    let s = State { look, art: Art {}, fresh: move fresh, live: true, computers: [computer.clone()] }
+    for p in desk.projects {
+        if !p.on.is_empty() {
+            let _ = s.computer_named(p.on)
+            let at = s.far_project(p.on, p.folder, p.name)
+            if p.awake { s.projects[at].awake = true }
+            for x in mut s.projects[at].places { if x.on == p.on && x.folder == p.folder { x.here = p.here.clone(); x.there = p.there.clone() } }
+            continue
+        }
+        s.projects.push(gush.core.Project { name: p.name.clone(), folder: p.folder.clone(), folded: p.folded, source: p.source.clone(), awake: p.awake, picture: p.picture.clone() })
+    }
+    for t in desk.threads {
+        let where = if t.on.is_empty() { 0 } else { s.computer_named(t.on) }
+        let project = if where == 0 { s.project_in(t.folder) ?? continue } else { s.far_project(t.on, t.folder, gush.core.folder_name(t.folder.replace("\\", "/"))) }
+        s.threads.push(gush.core.Thread {
+            id: t.id.clone(), title: t.title.clone(), project, agent: t.agent, model: t.model.clone(), effort: t.effort.clone(), permission: t.permission.clone()
+            computer: where, status: .Idle, when: "", at_ms: t.at_ms, seen: t.seen, draft: t.draft.clone(), files: t.files.clone(), closed: t.closed
+        })
+    }
+    for id in desk.shown { if s.thread_called(id) is .Some(at) && s.is_open(at) { s.panes.push(at) } }
+    if s.panes.is_empty() && s.newest_open(.None) is .Some(at) { s.panes = [at] }
+    s
+}
+
+pub fn State.desk(s: State) -> gush.core.Desk {
+    let far: Vec<gush.core.KeptProject> = []
+    for p in s.projects { for x in p.places { far.push(gush.core.KeptProject { name: p.name.clone(), folder: x.folder.clone(), awake: p.awake, on: x.on.clone(), here: x.here.clone(), there: x.there.clone() }) } }
+    let here = [gush.core.KeptProject { name: p.name.clone(), folder: p.folder.clone(), folded: p.folded, source: p.source.clone(), awake: p.awake, picture: p.picture.clone() } for p in s.projects if !p.folder.is_empty()]
+    for k in far { here.push(k.clone()) }
+    gush.core.Desk {
+        projects: here
+        threads: [gush.core.KeptThread {
+            id: t.id.clone(), title: t.title.clone(), folder: s.folder_on(t.project, t.computer), agent: t.agent, model: t.model.clone(), effort: t.effort.clone()
+            permission: t.permission.clone(), at_ms: t.at_ms, seen: t.seen, draft: t.draft.clone(), files: t.files.clone(), closed: t.closed
+            on: if t.computer == 0 { "" } else { s.computers[t.computer].name.clone() }
+        } for t in s.threads if !s.computers[t.computer].gone]
+        shown: [s.threads[at].id.clone() for at in s.panes]
+    }
+}
+
+pub fn State.project_in(s: State, folder: str) -> Option<u64> {
+    for i in 0..s.projects.len() { if !s.projects[i].folder.is_empty() && gush.core.same_folder(s.projects[i].folder, folder) { return .Some(i) } }
+    .None
+}
+
+pub fn State.thread_called(s: State, id: str) -> Option<u64> {
+    for i in 0..s.threads.len() { if s.threads[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Adds a folder as a project, or finds it when it's one already, and starts a new thread in it.
+pub fn State.add_folder(mut s: State, folder: str) {
+    let at = s.project_in(folder) ?? {
+        s.projects.push(gush.core.Project { name: gush.core.folder_name(folder), folder: folder.clone() })
+        s.projects.len() - 1
+    }
+    // Added by hand, so it stays whatever happens to a source.
+    s.projects[at].source = ""
+    s.projects[at].awake = true
+    s.found = [(f.0.clone(), f.1.clone()) for f in s.found if !gush.core.same_folder(f.1, folder)]
+    s.adding = ""
+    s.add_said = ""
+    s.holds = .None
+    s.fresh.project = at
+    s.page = .New
+    s.to_field = true
+}
+
+/// What the agent is started with.
+pub fn State.setup_of(s: State, at: u64) -> gush.core.Setup {
+    let t = s.threads[at]
+    gush.core.Setup {
+        thread: t.id.clone(), agent: t.agent, folder: s.folder_on(t.project, t.computer), model: s.model_id(t.computer, t.agent, t.model)
+        effort: s.effort_id(t.computer, t.agent, t.model, t.effort), permission: gush.core.permission_id(t.permission), session: t.session.clone()
+    }
+}
+
+/// The name an agent knows a model by. Empty lets it use its own.
+priv fn State.model_id(s: State, computer: u64, a: gush.core.Agent, word: str) -> str {
+    if s.model_on(computer, a, word) is .Some(m) { return m.id }
+    // Only a name is known until the first list is in. These are from before Gush asked for lists.
+    if word == gush.core.OWN_MODEL { return "" }
+    match word { "Opus 5.6" => "claude-opus-5-6", "Sonnet 5.6" => "claude-sonnet-5-6", "Haiku 5.5" => "claude-haiku-5-5", _ => if word.contains(" ") { "" } else { word.clone() } }
+}
+
+priv fn State.effort_id(s: State, computer: u64, a: gush.core.Agent, word: str, effort: str) -> str {
+    match s.model_on(computer, a, word) { .Some(m) => m.effort_for(effort), .None => std.text.ascii_lower_str(effort).clone() }
+}
+
+/// Sends what's in the message box, starting a new thread from the new-thread page.
+fn State.send_live(mut s: State, text: str) {
+    // There are models, but none is chosen and the agent doesn't have a usual one. Your message stays where it is.
+    if (s.target().model.is_empty() || s.target().model == gush.core.OWN_MODEL) && !s.list_of(s.target().agent).models.is_empty() { update(mut s, .Pick(.Model)); return }
+    let at = s.shown()
+    let new = s.page == .New
+    if new {
+        let t = s.fresh.clone()
+        t.id = "t${s.now_ms}-${s.threads.len()}"
+        t.title = gush.core.title_from(gush.core.without_files(text).0)
+        // A thread nobody has heard of has no history to ask for, but what comes next is wanted.
+        t.followed = true
+        s.fresh.draft = ""
+        s.fresh.files = []
+        s.threads.push(move t)
+        at = s.threads.len() - 1
+        s.page = .Threads
+        s.panes = [at]
+        s.focus = 0
+    }
+    let id = s.threads[at].id.clone()
+    // It waits until the agent is free. An older engine takes it at once, and keeps it to itself.
+    let status = s.threads[at].status
+    let paused = s.threads[at].paused_ms > 0
+    let waits = !new && !s.old_on(s.threads[at].computer) && (status == .Working || status == .NeedsYou || paused)
+    if new || s.threads[at].changed_setup {
+        // The engine ends the agent first when it runs with the old choices, and then carries on. While it works,
+        // the engine keeps the new choices for the message that waits.
+        if !new && !waits { s.orders.push(.Close { thread: id.clone() }) }
+        s.orders.push(.Open(s.setup_of(at)))
+        s.threads[at].changed_setup = false
+    }
+    if new { s.orders.push(.Follow { thread: id.clone(), after: 0 }) }
+    s.sent += 1
+    let message = "m${s.now_ms}-${s.sent}"
+    s.threads[at].draft = ""
+    s.threads[at].files = []
+    s.threads[at].closed = false
+    if waits { s.threads[at].next.push((message.clone(), text.clone())) } else {
+        s.threads[at].items.push(.You { text: text.clone() })
+        s.threads[at].sending.push(message.clone())
+    }
+    s.threads[at].at_ms = s.now_ms
+    if s.threads[at].status != .NeedsYou && !paused { s.threads[at].status = .Working }
+    if !waits { s.threads[at].ran = "" }
+    s.orders.push(.Send { thread: id.clone(), id: message.clone(), text: text.clone() })
+    if waits && status == .Working && s.settings.busy == .Interrupt { s.send_now(at, message) }
+    // Saying what to do instead is a no to what it asked.
+    if status == .NeedsYou && !new { s.orders.push(.Stop { thread: id }) }
+}
+
+pub fn State.take_news(mut s: State, news: News) {
+    match news {
+        .Heard(m) => s.hear([m.clone()])
+        .Ready { old } => { s.looked_after = .None; s.shots.asked = []; s.trouble = ""; s.engine_old = old; s.look_anew(); s.past_asked = []; s.names_anew(); if !s.list_ready { s.ask_list() }; s.watched_accounts = .None; s.asks.push(.Models { agent: .None }); s.asks.push(.Computer { ask: .Show }) }
+        .Trouble(why) => s.trouble = why.clone()
+        .Saw(look) => s.take_look(look)
+        .Drew(d) => s.drawn_shots.push(d.clone())
+        .Known(all) => s.set_computers(all)
+        .Ran { words, good, said } => s.command_ran(words, good, said)
+        .Far { on, news: far } => s.take_far(on, far)
+    }
+}
+
+/// Takes in what the engine said.
+pub fn State.hear(mut s: State, news: Vec<gush.link.FromEngine>) {
+    for m in news {
+        match m {
+            .Entry { entry } => if s.thread_called(entry.thread) is .Some(at) {
+                s.threads[at].hear(entry)
+                // It may have changed something. Reading and searching don't.
+                if entry.what is .Ended { .. } { s.threads[at].repo.stale = true }
+                if entry.what is .StepEnded { step, .. } && step.kind != .Read && step.kind != .Search && step.kind != .Web { s.threads[at].repo.stale = true }
+            }
+            .Problem { thread, text, about } => match s.thread_called(thread) {
+                .Some(at) => {
+                    s.threads[at].items.push(.Note { text: text.clone(), bad: true })
+                    if s.threads[at].turn_ms == 0 { s.threads[at].status = .Failed }
+                    if !about.is_empty() { s.threads[at].sending.retain({ x => x != about }); s.threads[at].forget_next(about) }
+                }
+                .None => s.trouble = text.clone()
+            }
+            .Status { status } => for known in status.threads {
+                let .Some(at) = s.thread_called(known.setup.thread) else { continue }
+                // It was left open in its own terminal, so that's where it goes on.
+                if known.terminal && s.term_at(at, .Agent) is .None { s.terms.push(OpenTerm { thread: at, kind: .Agent, shown: true }) }
+                if known.working { s.follow_thread(at) }
+                else if known.last > s.threads[at].seen && s.threads[at].status == .Idle { s.threads[at].status = .Finished }
+            }
+            .Models { list } => s.take_models(list)
+            .Project { look } => for p in mut s.projects { if p.folder == look.folder { p.look = look.clone() } }
+            .Logo { logo } => s.new_logos.push(logo.clone())
+            .Past { list } => s.take_past(list)
+            .Files { list } => s.take_files("", list)
+            .Skills { list } => s.take_skills("", list)
+            .Computer { look } => s.take_computer_look(0, look)
+            .Account { look } => s.take_account(look)
+            .AccountSays { agent, account, says } => s.account_said(agent, account, says)
+            .Repo { thread, says } => if s.thread_called(thread) is .Some(at) { s.hear_repo(at, says) }
+            .Term { thread, kind, says } => if s.thread_called(thread) is .Some(at) { s.hear_term(at, kind, says) }
+            .List { news: changes } => s.take_list(changes)
+            .Picture { thread, name, data } => s.came_shots.push((picture_key(thread, name), data.clone()))
+            .Welcome { .. } | .Refused { .. } => {}
+        }
+    }
+}
+
+fn State.follow_thread(mut s: State, at: u64) {
+    if s.threads[at].followed { return }
+    s.threads[at].followed = true
+    s.orders.push(.Follow { thread: s.threads[at].id.clone(), after: 0 })
+}
+
+/// After every change: what's on screen is followed and counts as seen, and there's always a page to show.
+pub fn State.settle(mut s: State) {
+    if !s.just_copied.is_empty() && s.now_ms >= s.just_copied_ms + 1500 { s.just_copied = "" }
+    if s.page == .Threads && s.panes.is_empty() { s.page = .New }
+    if s.page == .New && s.projects.is_empty() { s.page = .AddProject }
+    // What a helper found is for the agent that asked, so it's no news for a person.
+    for t in mut s.threads { if !t.parent.is_empty() && t.status == .Finished { t.status = .Idle } }
+    for t in mut s.threads { if t.status == .Working || t.status == .NeedsYou { t.closed = false } }
+    for i in 0..s.threads.len() { s.threads[i].when = gush.core.ago(s.now_ms - std.num.min(s.now_ms, s.threads[i].at_ms)) }
+    for i in 0..s.threads.len() {
+        if s.threads[i].turn_ms > 0 && s.threads[i].status == .Working { s.threads[i].ran = gush.core.span(s.now_ms - std.num.min(s.now_ms, s.threads[i].turn_ms)) }
+    }
+    s.fit_computer()
+    s.look_after_projects()
+    s.look_after_accounts()
+    s.look_for_past()
+    s.look_for_files()
+    s.send_far()
+    if s.page != .Threads { s.send_list(); return }
+    for at in s.panes.clone() {
+        s.follow_thread(at)
+        s.threads[at].seen = std.num.max(s.threads[at].seen, s.threads[at].last)
+        if s.threads[at].status == .Finished { s.threads[at].status = .Idle }
+    }
+    s.send_list()
+    s.look_around()
+    s.fit_terminals()
+}
+
+/// Tells the engine which projects to keep an eye on: the ones that aren't asleep.
+fn State.look_after_projects(mut s: State) {
+    if s.engine_old { return }
+    let want: (Vec<str>, str) = ([s.projects[p].folder.clone() for p in 0..s.projects.len() if !s.is_asleep(p) && !s.projects[p].folder.is_empty()], "")
+    if s.looked_after is .Some(had) && had == want { return }
+    s.asks.push(.Projects { folders: want.0.clone(), open: want.1.clone() })
+    s.looked_after = .Some(want)
+}

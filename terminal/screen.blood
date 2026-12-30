@@ -1,0 +1,212 @@
+/// The agent's own terminal, here in this one. The engine runs it and says which rows changed.
+namespace gush.terminal
+
+/// Someone who leaves while it still draws is asked first, because leaving ends what it's doing.
+const STILL_DRAWS: u64 = 1_500_000_000
+
+const ESC: str = "\u{1b}"
+
+bundle Screens = { terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+
+fn terminal_of(x: Named) -> u8 needs { Everything, Screens } fails { Wrong } {
+    let l = reach()?
+    defer l.close()
+    let t = thread_called(l.list, x.thread)?
+    let n = number(t)
+    if !has_person() { fail Wrong { why: "gush terminal is for a person at a terminal. Without one: gush read $n, gush send $n \"...\", gush wait $n" } }
+    let _ = l.conversation(t)
+    let host = terminal.Host.open_options(terminal.HostOptions { kitty: false, probes: false })
+    if !host.is_tty() { let _ = terminal.Host.close(move host); fail Wrong { why: "This terminal can't show another one. Use: gush open $n" } }
+    let title = "$n  ${plain(t.title)}"
+    let why = l.show_terminal(t.id, title, mut host)
+    let _ = terminal.Host.close(move host)
+    if !why.is_empty() { fail Wrong { why } }
+    hint("Carry on in words: gush open $n")
+    DONE
+}
+
+/// Until someone leaves or the agent's program ends. Gives why it couldn't be shown, or nothing.
+priv fn Line.show_terminal(mut l: Line, id: str, title: str, mut host: terminal.Host) -> str needs { Everything, Screens } {
+    let size = host.size()
+    let (rows, cols) = (size.ws_row.to_u64(), size.ws_col.to_u64())
+    let light = is_light(std.sys.Env.var("COLORFGBG") ?? "")
+    let ink: u32 = if light { 0x1E1E1E } else { 0xE6E6E6 }
+    let paper: u32 = if light { 0xFFFFFF } else { 0x1E1E1E }
+    l.client.order(.Term { thread: id.clone(), kind: .Agent, ask: .Open { rows: agent_rows(rows), cols, ink, paper } })
+    let view = gush.core.TermView {}
+    let _ = host.write(std.bytes.of_str(bottom_line(title, false, rows, cols)))
+    let keys = terminal.input_stream()
+    let held = std.bytes.Bytes.new()
+    let chunk = [0u8; 4096]
+    let drew: u64 = 0
+    let asked = false
+    loop {
+        let n = host.read(std.perf.now_ns() + 12_000_000, mut chunk)
+        if n < 0 { break }
+        let report = n > 0 && host.last_read_was_report()
+        if n > 0 { held.push_bytes(chunk[0..n.to_u64()]) }
+        let first = true
+        loop {
+            let now = std.perf.now_ns()
+            let ev = if report && first { terminal.decode_host_report(mut keys, held.view_of(), now) } else { terminal.decode(mut keys, held.view_of(), now) }
+            first = false
+            if ev is .None { break }
+            if ev is .Resize { cols: c, rows: r, .. } {
+                rows = r.to_u64()
+                cols = c.to_u64()
+                l.client.order(.Term { thread: id.clone(), kind: .Agent, ask: .Size { rows: agent_rows(rows), cols } })
+                let _ = host.write(std.bytes.of_str("${ESC}[0m${ESC}[2J${bottom_line(title, asked, rows, cols)}"))
+                continue
+            }
+            if leaves(ev) {
+                if asked || std.sys.Clock.now() > drew + STILL_DRAWS { l.close_terminal(id); return "" }
+                asked = true
+                let _ = host.write(std.bytes.of_str(bottom_line(title, true, rows, cols)))
+                continue
+            }
+            let ask: Option<gush.core.TermAsk> = if ev is .Paste { span } { .Some(gush.core.TermAsk.Paste { text: std.text.from_utf8_lossy(held.view_of()[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()]) }) } else { pressed_here(ev) }
+            if ask is .Some(a) {
+                if asked && !(a is .Wheel { .. }) { asked = false; let _ = host.write(std.bytes.of_str(bottom_line(title, false, rows, cols))) }
+                l.client.order(.Term { thread: id.clone(), kind: .Agent, ask: a.clone() })
+            }
+        }
+        terminal.compact_input(mut keys, mut held)
+        l.look(3_000_000)
+        for says in std.mem.take(mut l.drawn) {
+            match says {
+                .Ended { why } => return if why.is_empty() { "" } else { plain(why) },
+                .Drew { rows: r, cols: c, whole, lines, .. } => {
+                    view.take(says)
+                    drew = std.sys.Clock.now()
+                    // It's still drawn for the size this had before.
+                    if r != agent_rows(rows) || c != cols { continue }
+                    let which = if whole { [i for i in 0..view.lines.len()] } else { [x.at for x in lines] }
+                    let _ = host.write(std.bytes.of_str(drawn_rows(view, which)))
+                },
+            }
+        }
+        if l.client.reach() is .Refused { why } { return why.clone() }
+    }
+    // This terminal is gone. The agent's own goes on, so it can be shown again.
+    ""
+}
+
+/// Ends the agent's own program, so the conversation can go on in words. It's gone before anyone sends the next message.
+priv fn Line.close_terminal(mut l: Line, id: str) needs { Everything } {
+    l.client.order(.Term { thread: id.clone(), kind: .Agent, ask: .Close })
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while std.sys.Clock.now() < until {
+        l.look(SECOND / 20)
+        if std.mem.take(mut l.drawn).any({ d => d is .Ended { .. } }) { return }
+    }
+}
+
+/// The last row says how to leave.
+priv fn agent_rows(rows: u64) -> u64 { if rows > 2 { rows - 1 } else { rows } }
+
+/// "15;0" is black on white, the way some terminals say what they look like.
+fn is_light(said: str) -> bool {
+    let parts = said.split(";")
+    let back = parts[parts.len() - 1]
+    back == "7" || back == "15"
+}
+
+/// Ctrl+], as in other programs that show a terminal inside a terminal.
+fn leaves(ev: terminal.Event) -> bool { if ev is .Key { code, mods, .. } { code == ']' && mods == terminal.MOD_CTRL } else { false } }
+
+/// What a key or the wheel means for the program in there.
+fn pressed_here(ev: terminal.Event) -> Option<gush.core.TermAsk> {
+    match ev {
+        .Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return .None }
+            let shift = mods & terminal.MOD_SHIFT != 0
+            let ctrl = mods & terminal.MOD_CTRL != 0
+            let alt = mods & terminal.MOD_ALT != 0
+            let name = key_name(code)
+            if name.is_empty() {
+                std.text.push_scalar(mut name, code)
+                if !ctrl && !alt { return .Some(.Type { text: name }) }
+            }
+            .Some(.Press { key: name, shift, ctrl, alt })
+        }
+        .Mouse { kind, col, row, .. } => {
+            let by: i64 = if kind == terminal.MOUSE_SCROLL_UP { 3 } else if kind == terminal.MOUSE_SCROLL_DOWN { -3 } else { 0 }
+            if by == 0 { .None } else { .Some(.Wheel { by, row: row.to_u64(), col: col.to_u64() }) }
+        }
+        _ => .None
+    }
+}
+
+priv fn key_name(code: u32) -> str {
+    let named: [(u32, str); 14] = [
+        (terminal.KEY_ENTER, "Enter"), (terminal.KEY_TAB, "Tab"), (terminal.KEY_BACKSPACE, "Backspace"), (terminal.KEY_ESCAPE, "Escape")
+        (terminal.KEY_INSERT, "Insert"), (terminal.KEY_DELETE, "Delete"), (terminal.KEY_LEFT, "Left"), (terminal.KEY_RIGHT, "Right")
+        (terminal.KEY_UP, "Up"), (terminal.KEY_DOWN, "Down"), (terminal.KEY_HOME, "Home"), (terminal.KEY_END, "End")
+        (terminal.KEY_PAGE_UP, "PageUp"), (terminal.KEY_PAGE_DOWN, "PageDown")
+    ]
+    for k in named { if k.0 == code { return k.1.clone() } }
+    if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 24 { "F${code - terminal.KEY_F1 + 1}" } else { "" }
+}
+
+fn bottom_line(title: str, asked: bool, rows: u64, cols: u64) -> str {
+    if rows <= 2 { return "" }
+    let how = if asked { "It's still working. Ctrl+] again ends it here, any other key stays" } else { "Ctrl+] leaves" }
+    let room = cols - std.num.min(cols, how.len() + 4)
+    "${ESC}7${ESC}[$rows;1H${ESC}[0m${ESC}[2K${ESC}[2m ${if room < 8 { "" } else { "${short(title, room)}  " }}$how${ESC}[0m${ESC}8"
+}
+
+/// These rows as this terminal draws them, and the cursor where the program has it. All of it shows at once.
+fn drawn_rows(view: gush.core.TermView, which: Vec<u64>) -> str {
+    let out = "${ESC}[?2026h${ESC}[?25l"
+    for at in which {
+        if at >= view.lines.len() { continue }
+        out.push("${ESC}[${at + 1};1H${ESC}[0m${ESC}[2K")
+        // Colour without letters comes first, and letters go over it.
+        for r in view.lines[at].runs {
+            out.push("${ESC}[${at + 1};${r.at + 1}H${pen(r, colour_under(view.lines[at], r))}")
+            if r.text.is_empty() { for _ in r.at..r.to { out.push(" ") } } else { out.push(plain(r.text).replace("\n", " ").replace("\t", " ")) }
+        }
+    }
+    out.push("${ESC}[0m")
+    match view.cursor {
+        .Hidden => {}
+        .Block { row, col } => out.push("${ESC}[${row + 1};${col + 1}H${ESC}[2 q${ESC}[?25h")
+        .Bar { row, col } => out.push("${ESC}[${row + 1};${col + 1}H${ESC}[6 q${ESC}[?25h")
+        .Line { row, col } => out.push("${ESC}[${row + 1};${col + 1}H${ESC}[4 q${ESC}[?25h")
+    }
+    out.push("${ESC}[?2026l")
+    out
+}
+
+/// Letters don't say what's behind them when it's a stretch of colour of its own.
+priv fn colour_under(row: gush.core.TermRow, r: gush.core.TermRun) -> u32 {
+    if r.paper != 0 || r.text.is_empty() { return r.paper }
+    for b in row.runs { if b.text.is_empty() && b.paper != 0 && b.at <= r.at && b.to > r.at { return b.paper } }
+    0
+}
+
+/// Sets colours and looks, from nothing.
+priv fn pen(r: gush.core.TermRun, paper: u32) -> str {
+    let codes: Vec<str> = ["0"]
+    if r.look & gush.core.TERM_BOLD != 0 { codes.push("1") }
+    if r.look & gush.core.TERM_DIM != 0 { codes.push("2") }
+    if r.look & gush.core.TERM_ITALIC != 0 { codes.push("3") }
+    if r.look & gush.core.TERM_UNDER != 0 { codes.push("4") }
+    if r.look & gush.core.TERM_STRUCK != 0 { codes.push("9") }
+    let around = r.ink == gush.core.TERM_AS_PAPER || paper == gush.core.TERM_AS_INK
+    if around {
+        codes.push("7")
+        // Both are changed around, so each colour goes where the other one was.
+        if paper != gush.core.TERM_AS_INK { colour(mut codes, paper, "3") }
+        if r.ink != gush.core.TERM_AS_PAPER { colour(mut codes, r.ink, "4") }
+    } else { colour(mut codes, r.ink, "3"); colour(mut codes, paper, "4") }
+    "${ESC}[${std.text.join(codes, ";")}m"
+}
+
+priv fn colour(mut codes: Vec<str>, c: u32, side: str) {
+    match c >> 24 {
+        1 => codes.push("${side}8;5;${c & 255}")
+        2 => codes.push("${side}8;2;${(c >> 16) & 255};${(c >> 8) & 255};${c & 255}")
+        _ => {}
+    }
+}

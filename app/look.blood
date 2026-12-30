@@ -1,0 +1,82 @@
+/// Colours, fonts and sizes. Surfaces are neutral; colour is kept for what a thread is doing, and for
+/// added and removed lines.
+namespace gush
+
+@derive(Copy, Eq)
+pub struct Look {
+    pub dark: bool
+    /// Behind the sidebar.
+    pub ground: ui.Color
+    /// Behind a conversation.
+    pub sheet: ui.Color
+    /// The message box, cards and menus.
+    pub raised: ui.Color
+    pub line: ui.Color
+    pub ink: ui.Color
+    pub quiet: ui.Color
+    pub faint: ui.Color
+    pub needs: ui.Color
+    pub working: ui.Color
+    pub finished: ui.Color
+    pub failed: ui.Color
+}
+
+pub fn Look.graphite() -> Look { theme(0).look(true) }
+
+pub fn Look.paper() -> Look { theme(0).look(false) }
+
+/// A quieter version of a status colour, for longer lines and tinted rows.
+pub fn Look.soft(l: Look, c: ui.Color, amount: f32) -> ui.Color { ui.Color.over_srgb(l.sheet, c, amount) }
+
+/// The surface `under` with a trace of ink on it, for hovered and selected things.
+pub fn Look.tint(l: Look, under: ui.Color, amount: f32) -> ui.Color { ui.Color.over_srgb(under, l.ink, amount) }
+
+pub fn Look.of(l: Look, s: gush.core.Status) -> ui.Color {
+    match s {
+        .Idle => l.line
+        .Working => l.working
+        .NeedsYou => l.needs
+        .Finished => l.finished
+        .Failed => l.failed
+    }
+}
+
+pub fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub const TEXT: u8 = 16
+pub const TEXT_MEDIUM: u8 = 17
+pub const TEXT_BOLD: u8 = 18
+pub const CODE: u8 = 19
+pub const CODE_BOLD: u8 = 20
+/// Icons that programs in a terminal use. No other font has them.
+pub const SYMBOLS: u8 = 21
+
+pub const FONT_FILES: [(u8, str); 6] = [
+    (16, "onest-Regular"), (17, "onest-Medium"), (18, "onest-SemiBold"), (19, "jbmono-Regular"), (20, "jbmono-SemiBold"), (21, "symbols-Regular"),
+]
+
+pub const SIDE_W: f32 = 292.0
+pub const PANEL_W: f32 = 460.0
+/// The widest a conversation gets. Longer lines are harder to read.
+pub const READ_W: f32 = 748.0
+pub const TOP_H: f32 = 44.0
+/// Between two buttons beside each other: those with only an icon, and those with words. Always these.
+pub const TOOL_GAP: f32 = 4.0
+pub const BUTTON_GAP: f32 = 8.0
+/// Room inside a row that lights up, the same on both sides. Rows and headings that don't light up have it too, so words line up.
+pub const ROW_PAD: f32 = 10.0
+/// How far the light behind a line of words reaches past them, where the words themselves have to stay in line.
+priv const WASH: f32 = 7.0
+/// Room for the window's own buttons, which Windows draws over the top right corner.
+pub const CAPTION_W: f32 = 138.0
+
+pub fn caption_w() -> f32 { if std.os.target() is .Windows { CAPTION_W } else { 0.0 } }
+
+pub fn ink(size: f32, face: u8, color: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }
+}
+
+/// Lights up the open row, `w` by `h`, a bit past its words on both sides. Call it before anything is in the row.
+pub fn wash(mut v: ui.View<Msg>, over: bool, w: f32, h: f32, color: ui.Color) {
+    if over { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-WASH, 0.0, w + 2.0 * WASH, h), fill: color, radius: 6.0 }) }
+}

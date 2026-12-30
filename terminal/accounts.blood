@@ -1,0 +1,167 @@
+/// More than one account of Claude Code or Codex. Who's signed in stays between the agent and its maker: Gush only says which
+/// folder it should use.
+namespace gush.terminal
+
+@derive(std.Json)
+struct AccountOut { agent: str, name: str, who: str, plan: str, in_use: bool, state: str, limits: Vec<LimitOut> }
+
+fn account<T: gush.engine.Speaks>(c: AccountCommand) -> u8 needs { Everything } fails { Wrong } {
+    let l = reach()?
+    defer l.close()
+    if !(c is .Ls(_)) && !l.asker.is_empty() { fail Wrong { why: "Only a person changes accounts. Ask them: gush account --help. Which there are: gush account ls" } }
+    match c {
+        .Ls(x) => l.list_accounts(x.json)
+        .Add(x) => l.add_account<T>(x)?
+        .Use(x) => {
+            let a = with_accounts(x.agent)?
+            let id = l.account_called(a, x.account)?
+            l.settle_on(a, id)?
+            say("${a.title()} uses ${l.account_name(a, id)} from now on. A turn that's running ends with the old one.")
+            DONE
+        }
+        .Rm(x) => l.take_out(x)?
+    }
+}
+
+priv fn with_accounts(word: str) -> gush.core.Agent fails { Wrong } {
+    let a = agent_called(word)?
+    if !gush.core.has_accounts(a) { fail Wrong { why: "Only claude and codex can have more than one account in Gush. ${a.title()} keeps the one it has." } }
+    a
+}
+
+/// Hears about every account, for a few seconds at most.
+priv fn Line.hear_accounts(mut l: Line, agents: Vec<gush.core.Agent>) needs { Everything } {
+    let want = l.accounts_kept()
+    l.client.ask(.Account { ask: .Watch { accounts: want.clone() } })
+    let until = std.sys.Clock.now() + 12 * SECOND
+    while std.sys.Clock.now() < until && want.any({ w => agents.contains(w.agent) && !l.accounts.any({ k => k.agent == w.agent && k.account == w.account }) }) { l.look(SECOND / 10) }
+}
+
+/// Every account, as the engine wants to hear it.
+priv fn Line.accounts_kept(l: Line) -> Vec<gush.core.AccountRef> {
+    let out: Vec<gush.core.AccountRef> = []
+    for a in AGENTS { if gush.core.has_accounts(a) { for id in l.settings.accounts_of(a) { out.push(gush.core.AccountRef { agent: a, account: id.clone(), used: l.settings.account_in_use(a) == id }) } } }
+    out
+}
+
+priv fn Line.look_of(l: Line, a: gush.core.Agent, id: str) -> gush.core.AccountLook {
+    for k in l.accounts { if k.agent == a && k.account == id { return k.clone() } }
+    gush.core.AccountLook { agent: a, account: id.clone() }
+}
+
+priv fn Line.account_name(l: Line, a: gush.core.Agent, id: str) -> str {
+    let own = l.settings.account_named(a, id)
+    let who = l.look_of(a, id).who
+    plain(if !own.is_empty() { own } else if !who.is_empty() { who } else if id.is_empty() { "first" } else { id.clone() })
+}
+
+priv fn Line.list_accounts(mut l: Line, json: bool) -> u8 needs { Everything } {
+    l.hear_accounts([a for a in AGENTS])
+    let all: Vec<AccountOut> = []
+    for r in l.accounts_kept() {
+        let k = l.look_of(r.agent, r.account)
+        let state = if k.at_ms == 0 { "didn't answer" } else if k.signed_out || (!k.signed_in && !r.account.is_empty()) { "signed out" } else if k.no_plan() { "no active plan" } else if k.signed_in { "signed in" } else { "set up another way" }
+        all.push(AccountOut {
+            agent: agent_word(r.agent), name: l.account_name(r.agent, r.account), who: plain(k.who), plan: plain(k.plan), in_use: r.used, state
+            limits: [LimitOut { limit: x.span.said(), used_percent: (x.at(wall_ms()) + 0.5).to_u64(), resets_ms: x.resets_ms } for x in k.limits]
+        })
+    }
+    if json { say(std.json.encode(all)); return DONE }
+    say_part(table([[a.agent.clone(), a.name.clone(), if a.in_use { "in use" } else { "" }, a.state.clone(), a.plan.clone(), limits_said(a.limits)] for a in all]))
+    hint("Another one: gush account add claude. Change: gush account use claude NAME")
+    DONE
+}
+
+/// Which account someone means: its name, its address, or `first` for the one from before Gush.
+priv fn Line.account_called(mut l: Line, a: gush.core.Agent, word: str) -> str needs { Everything } fails { Wrong } {
+    l.hear_accounts([a])
+    let w = std.text.ascii_lower_str(word.trim())
+    for id in l.settings.accounts_of(a) {
+        if (w == "first" && id.is_empty()) || w == id || w == std.text.ascii_lower_str(l.settings.account_named(a, id)) || w == std.text.ascii_lower_str(l.look_of(a, id).who) { return id.clone() }
+    }
+    fail Wrong { why: "${a.title()} has no account called \"${short(word, 60)}\". There are: ${std.text.join([l.account_name(a, id) for id in l.settings.accounts_of(a)], ", ")}" }
+}
+
+/// Changes the settings as they are in the file now. An open window reads them again by itself.
+priv fn Line.save(mut l: Line, change: |mut gush.core.Settings|) needs { Everything } fails { Wrong } {
+    let path = gush.link.join(l.data, "settings.json")
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let s = if text.is_empty() { gush.core.Settings {} } else { gush.core.read_settings(text) catch { std.json.Bad { .. } => fail Wrong { why: "Gush can't read its settings in $path, so nothing was changed." } } }
+    change(mut s)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(s.text())) catch { std.sys.IoError { .. } => fail Wrong { why: "The settings couldn't be saved in $path." } }
+    l.settings = move s
+}
+
+/// Makes `id` the one in use, here and in the engine.
+priv fn Line.settle_on(mut l: Line, a: gush.core.Agent, id: str) needs { Everything } fails { Wrong } {
+    l.save({ mut s => s.use_account(a, id) })?
+    l.client.ask(.Account { ask: .Watch { accounts: l.accounts_kept() } })
+    l.catch_up()
+}
+
+priv fn Line.add_account<T: gush.engine.Speaks>(mut l: Line, x: AccountAdd) -> u8 needs { Everything } fails { Wrong } {
+    let a = with_accounts(x.agent)?
+    let again: Option<str> = if x.again is .Some(w) { .Some(l.account_called(a, w)?) } else { .None }
+    if !has_person() { fail Wrong { why: "Someone has to sign in, so this needs a person at a terminal: gush account add ${agent_word(a)}" } }
+    let is_new = again is .None
+    let env = ["$name=$value" for (name, value) in std.sys.Env.vars()]
+    // When nobody is signed in at all, the first account is the one to start with. The agent is asked, because what the engine
+    // remembers can be from before a sign-in a minute ago.
+    let id = again ?? (if gush.engine.look_now<T>(l.data, env, a, "") is .Some(k) && k.signed_out { "" } else { fresh_word() })
+    let own = gush.engine.env_to_sign_in(l.data, env, a, id) catch { gush.engine.Trouble { why } => fail Wrong { why: "The sign-in couldn't start: $why." } }
+    let far = std.sys.Env.var_non_empty("SSH_CONNECTION") is .Some(_) || (std.os.target() is .Linux && std.sys.Env.var_non_empty("DISPLAY") is .None && std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None)
+    say("${a.title()} asks you to sign in now. Gush doesn't see or keep your password.${if far { " Open the address it shows on any computer." } else { "" }}\n")
+    let ran = try sign_in_here(gush.engine.Speaks.sign_in_here<T>(a, far), own)
+    let look = gush.engine.look_now<T>(l.data, env, a, id)
+    if !(look is .Some(k) && k.signed_in) {
+        if is_new && !id.is_empty() { gush.engine.forget_sign_in<T>(l.data, env, a, id) }
+        if ran is .Err(e) { fail Wrong { why: e.why } }
+        fail Wrong { why: "Nobody signed in, so nothing was added." }
+    }
+    l.accounts = [k.clone() for k in l.accounts if !(k.agent == a && k.account == id)]
+    if look is .Some(k) { l.accounts.push(k.clone()) }
+    let name = short(x.name ?? "", 60)
+    l.save({ mut s => { if !id.is_empty() { s.add_account(a, id) }; if !name.is_empty() { s.name_account(a, id, name) } } })?
+    l.settle_on(a, id)?
+    l.client.ask(.Account { ask: .Look { agent: a } })
+    l.catch_up()
+    say("\nSigned in. ${a.title()} uses ${l.account_name(a, id)} from now on.")
+    DONE
+}
+
+/// The agent's own sign-in, here in this terminal.
+priv fn sign_in_here(launch: gush.harness.Launch, env: Vec<str>) needs { Everything } fails { Wrong } {
+    let found = gush.engine.find_program(launch, env) catch { gush.engine.Trouble { why } => fail Wrong { why: "$why." } }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: false }
+    let cmd = std.sys.command(found.program)
+    cmd.args = found.args.clone()
+    cmd.raw_win_args = found.raw.clone()
+    cmd.env = .Some(env.clone())
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Wrong { why: "${launch.program} couldn't be started." } }
+    let _ = child.wait_within(86_400 * SECOND) ?? .None
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn Line.take_out(mut l: Line, x: AccountRm) -> u8 needs { Everything } fails { Wrong } {
+    let a = with_accounts(x.agent)?
+    let id = l.account_called(a, x.account)?
+    let name = l.account_name(a, id)
+    if id.is_empty() { fail Wrong { why: "$name is the account ${a.title()} had before Gush, so it stays. Another one can be used: gush account use ${agent_word(a)} NAME" } }
+    if !x.yes {
+        if !has_person() { fail Wrong { why: "This signs $name out and takes it out of Gush. To go ahead, add --yes" } }
+        say_part("This signs $name out and takes it out of Gush. Conversations stay. Go ahead? [y/N] ")
+        let said = std.text.ascii_lower_str(read_typed() ?? "").trim().clone()
+        if said != "y" && said != "yes" { say("Nothing was changed."); return FAILED }
+    }
+    l.client.ask(.Account { ask: .Remove { agent: a, account: id.clone() } })
+    let until = std.sys.Clock.now() + 60 * SECOND
+    while std.sys.Clock.now() < until {
+        l.look(SECOND / 10)
+        for (which, says) in l.account_news {
+            if which != id { continue }
+            if says is .Stays { why } { fail Wrong { why: plain(why) } }
+            if says is .Removed { l.save({ mut s => s.drop_account(a, id) })?; say("Took out $name. ${a.title()} uses ${l.account_name(a, l.settings.account_in_use(a))}."); return DONE }
+        }
+    }
+    fail Wrong { why: "The engine didn't say whether it worked. Look with: gush account ls" }
+}

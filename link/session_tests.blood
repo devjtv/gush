@@ -1,0 +1,50 @@
+namespace gush.link
+
+priv fn entry(n: u64, what: gush.core.Happening) -> str {
+    "${write_line(FromEngine.Entry { entry: gush.core.Entry { thread: "t", number: n, at_ms: 0, what: what.clone() } })}\n"
+}
+
+/// What the session wants to send, one message to a string.
+priv fn sending(mut s: Session) -> Vec<str> {
+    let out = std.text.from_utf8_lossy(s.out.view_of()).trim().lines()
+    s.out = Outbox.new()
+    out
+}
+
+priv fn feed(mut s: Session, text: str) -> Vec<FromEngine> { s.take(std.bytes.of_str(text)) }
+
+test "after a lost connection it asks for what it misses and repeats what may be lost" {
+    let s = Session.new()
+    s.begin()
+    s.order(.Follow { thread: "t", after: 0 })
+    s.order(.Send { thread: "t", id: "m1", text: "one" })
+    assert sending(mut s) == [write_line(Hello { gush: VERSION })]
+    let welcome = "${write_line(FromEngine.Welcome { gush: VERSION })}\n"
+    let _ = feed(mut s, welcome)
+    assert sending(mut s).len() == 2
+    assert feed(mut s, "${entry(1, .Sent { id: "m1", text: "one" })}${entry(2, .Notice { text: "" })}").len() == 2
+    s.order(.Send { thread: "t", id: "m2", text: "two" })
+    s.begin()
+    let _ = sending(mut s)
+    let _ = feed(mut s, welcome)
+    let again: Vec<str> = [
+        write_line(ToEngine.Order { order: .Follow { thread: "t", after: 2 } }),
+        write_line(ToEngine.Order { order: .Send { thread: "t", id: "m2", text: "two" } }),
+    ]
+    assert sending(mut s) == again
+}
+
+test "an entry shows once, and a hole is asked about instead of shown" {
+    let s = Session.new()
+    s.begin()
+    let _ = feed(mut s, "${write_line(FromEngine.Welcome { gush: VERSION })}\n")
+    s.order(.Follow { thread: "t", after: 4 })
+    assert feed(mut s, entry(4, .Notice { text: "" })).is_empty()
+    assert feed(mut s, entry(5, .Notice { text: "" })).len() == 1
+    assert feed(mut s, entry(5, .Notice { text: "" })).is_empty()
+    let _ = sending(mut s)
+    assert feed(mut s, entry(7, .Notice { text: "" })).is_empty()
+    assert sending(mut s) == [write_line(ToEngine.Order { order: .Follow { thread: "t", after: 5 } })]
+    s.order(.Unfollow { thread: "t" })
+    assert feed(mut s, entry(6, .Notice { text: "" })).is_empty()
+}

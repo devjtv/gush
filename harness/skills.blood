@@ -1,0 +1,54 @@
+/// Which commands and skills an agent has. Three can be asked without starting a conversation. The others would keep an empty
+/// chat for every question, so they aren't asked: they say it themselves whenever a real conversation starts.
+namespace gush.harness
+
+/// These would change the conversation behind Gush's back, or are things Gush has its own buttons for.
+priv const NOT_HERE: [str; 22] = [
+    "model", "models", "switch", "effort", "login", "logout", "exit", "quit", "new", "clear", "reset", "resume", "fork", "branch", "rewind", "permissions", "theme", "config", "settings",
+    "terminal-setup", "vim", "help",
+]
+priv const MOST_SKILLS: u64 = 300
+priv const LONGEST_ABOUT: u64 = 160
+
+pub fn skills_ask(agent: gush.core.Agent, folder: str) -> Option<Question> {
+    match agent {
+        .Claude => .Some(Question { launch: models_command(.Claude), say: "{\"type\":\"control_request\",\"request_id\":\"skills\",\"request\":{\"subtype\":\"initialize\"}}\n", until: "\"control_response\"" })
+        .Codex => .Some(Question { launch: Launch { program: "codex", args: ["app-server"] }, say: "$CODEX_HI{\"id\":2,\"method\":\"skills/list\",\"params\":{\"cwds\":[${quoted(folder)}]}}\n", until: "\"id\":2" })
+        .Pi => .Some(Question { launch: Launch { program: "pi", args: ["--mode", "rpc", "--no-session", "--no-mcp"] }, say: "{\"id\":\"1\",\"type\":\"get_commands\"}\n", until: "\"get_commands\"" })
+        _ => .None
+    }
+}
+
+pub fn read_skills(agent: gush.core.Agent, text: str) -> Vec<gush.core.Skill> {
+    let out: Vec<gush.core.Skill> = []
+    for line in text.lines() {
+        match agent {
+            .Claude => if line.contains("\"control_response\"") { for c in list_at(value_of(line), ["response", "response", "commands"]) { add_skill(mut out, c, "/") } }
+            .Codex => if line.contains("\"id\":2") {
+                for place in list_at(value_of(line), ["result", "data"]) { for c in list_at(place, ["skills"]) { if c.get_view("enabled") is .Some(.Bool(on)) && !on { continue }; add_skill(mut out, c, "$$") } }
+            }
+            .Pi => if line.contains("\"get_commands\"") { for c in list_at(value_of(line), ["data", "commands"]) { add_skill(mut out, c, "/") } }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What an agent that speaks ACP said it has.
+priv fn acp_skills(update: std.json.Value) -> Vec<gush.core.Skill> {
+    let out: Vec<gush.core.Skill> = []
+    for c in list_at(update, ["availableCommands"]) { add_skill(mut out, c, "/") }
+    out
+}
+
+priv fn add_skill(mut out: Vec<gush.core.Skill>, c: std.json.Value, sign: str) {
+    let name = text_at(c, ["name"])
+    let put = "$sign$name"
+    if out.len() >= MOST_SKILLS || NOT_HERE.any({ n => n == name }) || gush.core.command_of(put) != put || out.any({ k => k.name == name }) { return }
+    // Claude Code says where one comes from at the end.
+    let about = text_at(c, ["description"]).replace("\n", " ").trim().clone()
+    let from = text_at(c, ["descriptionEnding"])
+    if !from.is_empty() && about.ends_with(from.trim()) { about = about[0..about.len() - from.trim().len()].trim().clone() }
+    if about.len() > LONGEST_ABOUT { about = "${about[0..about.floor_char_boundary(LONGEST_ABOUT)].trim()}…" }
+    out.push(gush.core.Skill { name, about, put })
+}

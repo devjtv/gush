@@ -1,0 +1,107 @@
+/// Moving smoothly from one theme to another, and keeping the scene and the working lines alive. All of it runs on one slow beat that
+/// only the window sends itself; when there's nothing to move there's no beat at all.
+namespace gush
+
+/// A change of theme that's under way.
+pub struct Blend { from: Look, to: Look, from_room: f32, to_room: f32, began: u64, at: f32 = 0.0 }
+
+/// How long a change of theme takes.
+priv const BLEND_NS: u64 = 260_000_000
+/// How often the scene moves on, and how often a resting one checks whether it may start again.
+priv const SCENE_MS: u64 = 50
+priv const REST_MS: u64 = 1000
+/// How often to look for news from working agents while nothing on screen moves.
+priv const NEWS_MS: u64 = 200
+/// How often what shows that an agent works moves on, and how often in a window that's only seen.
+priv const RUN_MS: u64 = 33
+priv const ASIDE_MS: u64 = 66
+
+/// Every colour part of the way from one look to another.
+pub fn Look.toward(a: Look, b: Look, t: f32) -> Look {
+    if t >= 1.0 { return b }
+    Look {
+        dark: b.dark
+        ground: ui.Color.mix_srgb(a.ground, b.ground, t), sheet: ui.Color.mix_srgb(a.sheet, b.sheet, t)
+        raised: ui.Color.mix_srgb(a.raised, b.raised, t), line: ui.Color.mix_srgb(a.line, b.line, t)
+        ink: ui.Color.mix_srgb(a.ink, b.ink, t), quiet: ui.Color.mix_srgb(a.quiet, b.quiet, t), faint: ui.Color.mix_srgb(a.faint, b.faint, t)
+        needs: ui.Color.mix_srgb(a.needs, b.needs, t), working: ui.Color.mix_srgb(a.working, b.working, t)
+        finished: ui.Color.mix_srgb(a.finished, b.finished, t), failed: ui.Color.mix_srgb(a.failed, b.failed, t)
+    }
+}
+
+/// How light the window is while it changes: 0 for dark, 1 for light.
+pub fn State.lit(s: State) -> f32 {
+    let to = if s.look.dark { 0.0 } else { 1.0 }
+    if s.blend is .Some(b) && b.from.dark != b.to.dark { to + (b.at - 1.0) * (to * 2.0 - 1.0) } else { to }
+}
+
+/// Puts the theme that's picked on the window at once: for the first picture, and when less movement is wanted.
+pub fn State.dress(mut s: State, host: u64) needs { ui.WindowHost, std.sys.Fs } {
+    let t = theme(s.theme)
+    s.blend = .None
+    s.look = t.look(s.look.dark)
+    s.art.stage_for(t.scene, s.look.dark, host)
+    s.room = s.art.room()
+    s.art.color(host, s.look)
+    s.art.paint(host, s.moment, 1.0)
+}
+
+/// Starts blending from `was` to the look the state now has.
+pub fn State.start_blend(mut s: State, host: u64, was: Look) needs { ui.WindowHost, std.sys.Fs, Watch } {
+    if wants_calm() { s.dress(host); return }
+    let t = theme(s.theme)
+    let to = t.look(s.look.dark)
+    // Changing again before the last change is done: carry on from the icons that are nearest.
+    if s.art.fade > 0.5 { s.art.swap_icons() }
+    s.art.ready = 0
+    s.art.fade = 0.0
+    s.art.stage_for(t.scene, to.dark, host)
+    s.blend = .Some(Blend { from: was, to, from_room: s.room, to_room: s.art.room(), began: ui.WindowHost.now_ns() })
+    s.look = was.toward(to, 0.0)
+}
+
+/// One beat. Says how long until the next, or None when everything is at rest for good.
+pub fn State.beat(mut s: State, host: u64) -> Option<u64> needs { ui.WindowHost, Watch } {
+    if s.blend is .Some(b) {
+        let t = std.f32.min((ui.WindowHost.now_ns() - b.began).to_f32() / BLEND_NS.to_f32(), 1.0)
+        let k = ease(0.0, 1.0, t)
+        s.look = b.from.toward(b.to, k)
+        s.room = b.from_room + (b.to_room - b.from_room) * k
+        s.art.paint(host, s.moment, k)
+        // Icons get their new colours a few at a time, then fade over in what's left.
+        let ready = s.art.color_some(host, b.to)
+        if ready { s.art.fade = ease(0.35, 1.0, t) }
+        if ready && t >= 1.0 { s.art.swap_icons() }
+        s.blend = if ready && t >= 1.0 { .None } else { .Some(Blend { at: k, ..b }) }
+        return .Some(4)
+    }
+    let now = ui.WindowHost.now_ns()
+    if s.settings.colours == .System && now - s.asked_ns > REST_MS * 1_000_000 {
+        s.asked_ns = now
+        s.system_dark = system_dark()
+    }
+    if !s.has_beat() { return .None }
+    let rest = if s.live && (s.any_working() || s.choosing || !s.trouble.is_empty()) { NEWS_MS } else { REST_MS }
+    let used = being_used(host)
+    // Someone who works in another window still glances at who's busy here.
+    let busy = s.any_working() && !wants_calm() && (used || being_seen(host))
+    let scene = s.art.has_scene() && !wants_calm() && used
+    if !(busy || scene) { return .Some(rest) }
+    if scene && now - s.scene_ns >= (SCENE_MS - 10) * 1_000_000 {
+        s.scene_ns = now
+        s.moment += SCENE_MS.to_f32() / 1000.0
+        s.art.paint(host, s.moment, 1.0)
+    }
+    // It starts over after two turns, where everything that uses it is back at its start.
+    s.clock = (now % (RUN_S * 2.0 * 1_000_000_000.0).to_u64()).to_f32() / 1_000_000_000.0
+    .Some(if busy { if used { RUN_MS } else { ASIDE_MS } } else { SCENE_MS })
+}
+
+/// Whether anything needs the beat: a scene, a working agent, or watching for the system's colours to change.
+pub fn State.has_beat(s: State) -> bool { s.live || !(s.blend is .None) || s.art.has_scene() || s.settings.colours == .System || s.any_working() }
+
+pub fn State.any_working(s: State) -> bool {
+    for t in s.threads { if t.status == .Working { return true } }
+    for p in s.projects { if p.site.run is .Some(r) && r.status == .Working { return true } }
+    false
+}

@@ -1,0 +1,100 @@
+/// The right side: its tabs, its one button, and sliding and resizing it.
+namespace gush
+
+@derive(Copy, Eq)
+pub enum Tab { Changes, Terminal, Files, Site }
+
+pub const TABS: [Tab; 4] = [.Changes, .Files, .Site, .Terminal]
+
+/// Files and the site come later for real projects.
+pub fn State.tabs(s: State) -> Vec<Tab> { if s.live { [.Changes, .Terminal] } else { [t for t in TABS] } }
+
+pub fn Tab.title(t: Tab) -> str { match t { .Changes => "Changes", .Terminal => "Terminal", .Files => "Files", .Site => "Site" } }
+
+/// Room kept in the top strip for the button that opens and closes the right side.
+pub const TOGGLE_W: f32 = 28.0 + TOOL_GAP
+
+/// `shown` is how much of the panel is out, and `full` how wide it is when all of it is.
+pub fn panel(s: State, mut v: ui.View<Msg>, shown: f32, full: f32) {
+    let l = s.look
+    let bg = v.style(ui.Style { bg: .Some(l.sheet), clip_children: true })
+    let gap = v.style(ui.Style { bg: .Some(l.line) })
+    v.row("panel", ui.Box { w: .Fixed { pt: shown }, h: .Fill, style: bg }) { mut v =>
+        v.row("full", ui.Box { w: .Fixed { pt: full }, h: .Fill }) { mut v =>
+            v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: gap })
+            v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                tabs(s, mut v)
+                // Another tab, or another thread's: either way it's new, so it fades in.
+                let st = v.style(arrives(ui.Style {}))
+                v.col("${s.tab.title()}${s.shown()}", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+                    match s.tab {
+                        .Changes => changes(s, mut v, full)
+                        .Terminal => if s.panes.is_empty() {} else { terminal(s, mut v, s.shown(), .Shell) }
+                        .Files => files(s, mut v, full)
+                        .Site => site_panel(s, mut v, full)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn tabs(s: State, mut v: ui.View<Msg>) {
+    let l = s.look
+    let font = ui.Font.sized(13.5, TEXT_MEDIUM)
+    let x: f32 = 18.0
+    let wide: f32 = 0.0
+    for t in s.tabs() {
+        wide = v.measure_text(t.title(), font)
+        if t == s.tab { break }
+        x += wide + 22.0
+    }
+    // One line that moves to the open tab, so you see where you went.
+    let line_x = v.spring("tab-x", x, TOUCH)
+    let line_w = v.spring("tab-w", wide, TOUCH)
+    v.stack("tabs", ui.Box { h: .Fixed { pt: TOP_H } }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(line_x, 34.0, line_w, 2.0), fill: l.ink })
+        v.row("names", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 7.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            for t in s.tabs() {
+                let text = v.style(ui.Style { font, color: .Some(if t == s.tab { l.ink } else { l.faint }), hover_color: .Some(l.ink), animate: true, transition: .Curve(TOUCH.enter) })
+                v.row(t.title(), ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                    v.on_click(.ShowTab(t))
+                    v.describe_label(t.title())
+                    v.text_box("t", t.title(), .Hug, .Hug, text)
+                }
+            }
+        }
+    }
+}
+
+/// The button that opens and closes the right side. It's drawn over everything at one spot, so it stays
+/// under the pointer whichever way it goes.
+pub fn panel_toggle(s: State, mut v: ui.View<Msg>, w: f32) {
+    let place = v.style(ui.Style { pad: ui.Insets { left: w - caption_w() - 38.0, top: 8.0, right: 0.0, bottom: 0.0 } })
+    v.row("toggle", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOP_H }, style: place }) { mut v =>
+        tool(s, mut v, "b", "panel-right", if s.side_open { "Hide the right side" } else { "Show the right side" }, s.side_open, s.look.sheet, .ToggleSide)
+    }
+}
+
+/// The edge you drag to make the right side wider or narrower.
+pub fn panel_grip(s: State, mut v: ui.View<Msg>, w: f32, h: f32, shown: f32) {
+    let place = v.style(ui.Style { pad: ui.Insets { left: w - shown - 3.0, top: TOP_H, right: 0.0, bottom: 0.0 } })
+    let hot = v.style(ui.Style { hover_bg: .Some(s.look.tint(s.look.sheet, 0.16)), radius: 3.0 })
+    v.row("grip", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: place }) { mut v =>
+        v.col("edge", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fill, style: hot }) { mut v =>
+            v.describe_label("Drag to resize the right side")
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { if ev.kind is .Move { .Some(.Widen { to: w - ev.x, window: w }) } else { .None } })
+        }
+    }
+}
+
+pub fn grip_id() -> ui.Id { ui.Id.root().child("window").child("grip").child("edge") }
+
+/// What an empty tab says, and the way on from there.
+pub fn nothing_here(l: Look, mut v: ui.View<Msg>, says: str, more: str, inner: f32) {
+    let head = v.style(ink(14.0, TEXT_MEDIUM, l.ink))
+    v.col("empty", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("h", says, head)
+        paragraph(l, mut v, "p", more, inner, 13.0, 20.0, TEXT, l.quiet)
+    }
+}

@@ -1,0 +1,296 @@
+/// Other computers on the command line: the list, putting Gush there, and running any command there with `--on`.
+namespace gush.terminal
+
+/// What the words on the command line say about where to run them.
+@derive(Eq, std.Show)
+struct Where { on: str = "", words: Vec<str> = [] }
+
+/// Takes `--on` out of the words, and the computer out of a name such as `my-server/t3`.
+fn where_to(args: Vec<str>, known: Vec<str>) -> Where fails { Wrong } {
+    let w = Where {}
+    let near = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--" { w.words.push(a.clone()); for k in i..args.len() { w.words.push(args[k].clone()) }; break }
+        if a == "--on" || a.starts_with("--on=") {
+            if a == "--on" && i >= args.len() { fail Wrong { why: "On which computer? For example: --on ${if known.is_empty() { "NAME" } else { known[0].clone() }}. See them: gush computer ls" } }
+            let name = if a == "--on" { args[i].clone() } else { a[5..a.len()].clone() }
+            if a == "--on" { i += 1 }
+            w.join(name)?
+            continue
+        }
+        let cut = a.split("/")
+        if cut.len() == 2 && is_number(cut[1]) && known.any({ k => std.text.ascii_lower_str(k) == std.text.ascii_lower_str(cut[0]) }) {
+            w.join(cut[0].clone())?
+            w.words.push(cut[1].clone())
+            continue
+        }
+        if is_number(a) { near = true }
+        w.words.push(a.clone())
+    }
+    if near && args.any({ a => a.contains("/t") && a.split("/").len() == 2 && is_number(a.split("/")[1]) }) && !w.on.is_empty() { fail Wrong { why: "Those threads are on different computers. Use one command for each computer." } }
+    w
+}
+
+priv fn Where.join(mut w: Where, name: str) fails { Wrong } {
+    if !w.on.is_empty() && std.text.ascii_lower_str(w.on) != std.text.ascii_lower_str(name) { fail Wrong { why: "One computer at a time: ${short(w.on, 60)} or ${short(name, 60)}." } }
+    w.on = name.clone()
+}
+
+/// "t3"
+priv fn is_number(word: str) -> bool {
+    if word.len() < 2 || word.len() > 9 || word.byte(0) != 't' { return false }
+    for i in 1..word.len() { if word.byte(i) < '0' || word.byte(i) > '9' { return false } }
+    true
+}
+
+/// Runs the command on the computer it names, if it names one.
+fn run_there() -> Option<u8> needs { Everything } fails { Wrong } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] == "connect" || args[0] == "tools" || args[0] == "serve" { return .None }
+    if !args.any({ a => a.starts_with("--on") || a.contains("/t") }) { return .None }
+    let data = data_folder()?
+    let all = gush.link.read_computers(data)
+    let w = where_to(args, [c.name.clone() for c in all])?
+    if w.on.is_empty() { return .None }
+    let c = computer_called(all, w.on)?
+    let shell = std.sys.Env.var("SHELL") ?? ""
+    let words = paths_there(w.words, std.sys.home_dir() ?? "", if std.sys.Env.var("MSYSTEM") is .Some(_) { shell } else { "" })
+    // A new thread belongs in the project of the same name there, unless one was named.
+    if words.len() > 0 && words[0] == "new" && !words.any({ a => a == "--project" || a.starts_with("--project=") || a.starts_with("-C") || a == "--help" || a == "-h" }) {
+        words.insert(1, "--project=${gush.core.folder_name(top_here()?)}") ?? ()
+    }
+    let person = has_person()
+    let cmd = std.sys.RawCommand { argv: [as_bytes(gush.link.ssh_program())], cwd: "" }
+    for x in gush.link.ssh_words(c, gush.link.far_command(c, c.name, words), if person { .Person } else { .Program }) { cmd.argv.push(as_bytes(x)) }
+    // Without this, ssh would swallow what a script still wants to read.
+    let options = std.sys.SpawnOptions { stdin: if person || words.any({ a => a == "-" }) { .Inherit } else { .Null }, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: false }
+    let ended = std.sys.run_raw_inherit(cmd, options) catch { std.sys.IoError { .. } => fail Wrong { why: "ssh couldn't be started. Is it installed?" } }
+    match ended {
+        .Code { code } => {
+            if code == 255 { fail Wrong { why: "${c.name} can't be reached. Try it yourself: ssh ${c.host}" } }
+            if code == 127 { fail Wrong { why: "Gush isn't on ${c.name}. Put it there: gush computer update ${c.name}" } }
+            .Some(code)
+        }
+        _ => .Some(FAILED)
+    }
+}
+
+/// Folders and files as they were meant for the other computer. A shell here has already turned `~` into the home folder of
+/// this one, and Git Bash puts its own folder in front of `/home/...`. `bash` is where that shell is, or empty.
+fn paths_there(words: Vec<str>, home: str, bash: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = !words.is_empty() && words[0] == "project"
+    let next = false
+    for w in words {
+        let start = ""
+        for flag in ["--project=", "--file="] { if w.starts_with(flag) { start = flag.clone() } }
+        if all || next || !start.is_empty() { out.push("$start${path_there(w[start.len()..w.len()].clone(), home, bash)}") } else { out.push(w.clone()) }
+        next = w == "--project" || w == "--file" || w == "-C" || w == "-f"
+    }
+    out
+}
+
+priv fn path_there(path: str, home: str, bash: str) -> str {
+    let flat = path.replace("\\", "/")
+    let own = home.replace("\\", "/")
+    // It's in Git's `bin` or its `usr/bin`.
+    let root = std.text.ascii_lower_str(bash).replace("\\", "/")
+    for end in ["/bash.exe", "/bin", "/usr"] { if root.ends_with(end) { root = root[0..root.len() - end.len()].clone() } }
+    if !root.is_empty() && std.text.ascii_lower_str(flat).starts_with("$root/") { return flat[root.len()..flat.len()].clone() }
+    if !own.is_empty() && flat == own { return "~" }
+    if !own.is_empty() && flat.starts_with("$own/") { return "~${flat[own.len()..flat.len()]}" }
+    path.clone()
+}
+
+/// `~` at the start of a folder, when no shell has filled it in.
+fn at_home(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    if home.is_empty() || !(path == "~" || path.starts_with("~/")) { path.clone() } else { "$home${path[1..path.len()]}" }
+}
+
+priv fn as_bytes(text: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); b.push_str(text); b }
+
+/// The top folder of the project someone is in.
+priv fn top_here() -> str needs { std.sys.Fs } fails { Wrong } {
+    let folder = here()?
+    let at = folder.clone()
+    loop {
+        if std.sys.Fs.exists(gush.link.join(at, ".git")) ?? false { return at }
+        let up = gush.link.parent(at)
+        if up.is_empty() || up.len() >= at.len() { return folder }
+        at = up
+    }
+}
+
+fn computer_called(all: Vec<gush.link.FarComputer>, name: str) -> gush.link.FarComputer fails { Wrong } {
+    for c in all { if std.text.ascii_lower_str(c.name) == std.text.ascii_lower_str(name) { return c.clone() } }
+    let names = std.text.join([c.name.clone() for c in all], ", ")
+    fail Wrong { why: "There's no computer called \"${short(name, 60)}\". ${if names.is_empty() { "None is added yet: gush computer add HOST" } else { "There are: $names." }}" }
+}
+
+// Adding one
+
+fn computer(c: ComputerCommand) -> u8 needs { Everything } fails { Wrong } {
+    let data = data_folder()?
+    let all = gush.link.read_computers(data)
+    match c {
+        .Ls(x) => {
+            if x.json { say(std.json.encode(all)); return DONE }
+            if all.is_empty() { say("No other computers yet. Add one that ssh can reach: gush computer add HOST"); return DONE }
+            say_part(table([[k.name.clone(), k.system.clone(), k.host.clone()] for k in all]))
+            hint("What's there: gush agents --on ${all[0].name}, gush ls --on ${all[0].name}")
+            DONE
+        }
+        .Add(x) => {
+            if !gush.link.is_host(x.host) { fail Wrong { why: "\"${short(x.host, 80)}\" isn't something ssh can reach. Use a name from your ssh settings, or user@address." } }
+            let name = x.name ?? gush.link.name_from(x.host)
+            if !gush.link.is_computer_name(name) { fail Wrong { why: "A computer's name has only letters, numbers, dots and dashes. Choose one with --name." } }
+            if all.any({ k => std.text.ascii_lower_str(k.name) == std.text.ascii_lower_str(name) && k.host != x.host }) { fail Wrong { why: "$name is another computer already. Choose a name with --name." } }
+            let far = gush.link.FarComputer { name: name.clone(), host: x.host.clone() }
+            let seen = look_at(far)?
+            far.system = seen.system.clone()
+            let sum = seen.sum.clone()
+            if sum.is_empty() {
+                let yes = x.install
+                if !yes && has_person() { yes = agrees("Gush isn't on $name yet. Put it in ${place_there(far)}, in your own folder there? yes or no: ") }
+                if !yes { fail Wrong { why: "$name answers, but Gush isn't there yet. Put it there: gush computer add ${x.host} --install" } }
+                put_there(far, seen)?
+            }
+            let kept = [k.clone() for k in all if std.text.ascii_lower_str(k.name) != std.text.ascii_lower_str(name)]
+            kept.push(far.clone())
+            if !gush.link.keep_computers(data, kept) { fail Wrong { why: "The list couldn't be saved in ${gush.link.computers_path(data)}." } }
+            say("Added $name")
+            hint("Its agents: gush agents --on $name. Start one there: gush new --on $name --project PROJECT \"what to do\"")
+            DONE
+        }
+        .Update(x) => {
+            let far = computer_called(all, x.computer)?
+            let seen = look_at(far)?
+            let (file, sum) = file_for(seen)?
+            if sum == seen.sum { say("${far.name} has this Gush already."); return DONE }
+            let _ = file
+            put_there(far, seen)?
+            say("Updated ${far.name}")
+            DONE
+        }
+        .Rm(x) => {
+            let far = computer_called(all, x.computer)?
+            if !gush.link.keep_computers(data, [k.clone() for k in all if k.name != far.name]) { fail Wrong { why: "The list couldn't be saved in ${gush.link.computers_path(data)}." } }
+            say("Took ${far.name} out of the list. Gush and its agents there go on as they were.")
+            DONE
+        }
+    }
+}
+
+priv fn place_there(c: gush.link.FarComputer) -> str { if c.system == "windows" { "%LOCALAPPDATA%\\Programs\\Gush" } else { "~/.local/bin" } }
+
+/// What a computer is, and the checksum of the Gush it has, or nothing.
+@derive(Eq, std.Show)
+struct Seen { system: str = "", chip: str = "", sum: str = "" }
+
+const LOOK_AT: str = "uname -s -m; f=\"$$HOME/.local/bin/gush\"; if [ -f \"$$f\" ]; then if command -v sha256sum >/dev/null; then sha256sum \"$$f\"; else shasum -a 256 \"$$f\"; fi; fi"
+
+priv fn look_at(c: gush.link.FarComputer) -> Seen needs { Everything } fails { Wrong } {
+    let said = over(c, "sh -c ${gush.link.posix_word(LOOK_AT)}", .None, 40)?
+    if read_seen(said.out) is .Some(s) { return s }
+    let ver = over(c, "cmd /d /c ver", .None, 40)?
+    if ver.out.contains("Windows") {
+        let chip = over(c, "cmd /d /c echo %PROCESSOR_ARCHITECTURE%", .None, 40)?
+        return Seen { system: "windows", chip: chip_word(chip.out.trim()), sum: hash_line(over(c, "cmd /d /s /c \"certutil -hashfile \"%LOCALAPPDATA%\\Programs\\Gush\\gush.exe\" SHA256\"", .None, 40)?.out) }
+    }
+    fail Wrong { why: "${c.name} answers, but Gush can't tell what it runs. It said: ${short(if said.err.trim().is_empty() { said.out } else { said.err }, 200)}" }
+}
+
+fn read_seen(text: str) -> Option<Seen> {
+    for l in text.split("\n") {
+        let w = [x.clone() for x in l.trim().split(" ") if !x.is_empty()]
+        if w.len() < 2 { continue }
+        let system = match w[0] { "Linux" => "linux", "Darwin" => "mac", _ => "" }
+        if !system.is_empty() { return .Some(Seen { system, chip: chip_word(w[1]), sum: hash_line(text) }) }
+    }
+    .None
+}
+
+priv fn chip_word(word: str) -> str { match std.text.ascii_lower_str(word) { "x86_64" | "amd64" => "x64", "aarch64" | "arm64" => "arm64", _ => word.clone() } }
+
+priv fn is_hex(w: str) -> bool {
+    for i in 0..w.len() { let b = w.byte(i); if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F') { return false } }
+    true
+}
+
+priv fn own_chip() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { return chip_word(std.sys.Env.var("PROCESSOR_ARCHITECTURE") ?? "") }
+    match std.os.host_arch() { .Some(.Aarch64) => "arm64", .Some(.X86_64) => "x64", _ => "" }
+}
+
+/// The first word that is a SHA-256.
+priv fn hash_line(text: str) -> str {
+    for l in text.split("\n") { for w in l.trim().split(" ") { if w.len() == 64 && is_hex(w) { return std.text.ascii_lower_str(w).clone() } } }
+    ""
+}
+
+/// The Gush for that computer, and its checksum: this program for the same kind, and otherwise one that lies beside it.
+priv fn file_for(s: Seen) -> (str, str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Wrong } {
+    let own = std.sys.Process.self_path() ?? ""
+    let same = match std.os.target() { .Windows => "windows", .MacOs => "mac", _ => "linux" } == s.system && own_chip() == s.chip
+    let path = if same { own } else { gush.link.join(gush.link.parent(own), "gush-${s.system}-${s.chip}${if s.system == "windows" { ".exe" } else { "" }}") }
+    let bytes = std.sys.Fs.read_regular_bounded(path, 200_000_000) catch { std.sys.IoError { .. } => fail Wrong { why: "It answered, but there's no ${match s.system { "linux" => "Linux", "mac" => "Mac", _ => "Windows" }} version of Gush for its ${s.chip} chip on this computer yet, so there's nothing to put there.\nIt would be $path" } }
+    (path, std.enc.hex_str(std.crypto.sha256(bytes.view_of())))
+}
+
+/// Copies Gush there, checks that all of it arrived and that it runs, and only then puts it in place. The engine there is
+/// started again, unless agents are working.
+priv fn put_there(c: gush.link.FarComputer, seen: Seen) needs { Everything } fails { Wrong } {
+    let (path, sum) = file_for(seen)?
+    let bytes = std.sys.Fs.read_regular_bounded(path, 200_000_000) catch { std.sys.IoError { .. } => fail Wrong { why: "$path can't be read." } }
+    if seen.system == "windows" { fail Wrong { why: "Gush can't copy itself to a Windows computer yet. Put gush.exe there yourself, in ${place_there(c)}, and add it again." } }
+    hint("Copying Gush to ${c.name}…")
+    let script = "d=\"$$HOME/.local/bin\"; mkdir -p \"$$d\" || exit 1; f=\"$$d/gush.new\"; cat > \"$$f\" || exit 1
+if command -v sha256sum >/dev/null; then s=$$(sha256sum \"$$f\"); else s=$$(shasum -a 256 \"$$f\"); fi
+case \"$$s\" in $sum*) ;; *) rm -f \"$$f\"; echo \"Not all of it arrived.\" >&2; exit 1;; esac
+chmod 755 \"$$f\"; \"$$f\" guide >/dev/null || { rm -f \"$$f\"; exit 1; }
+mv -f \"$$f\" \"$$d/gush\" && echo placed"
+    let r = over(c, "sh -c ${gush.link.posix_word(script)}", .Some(bytes), 600)?
+    if !r.out.contains("placed") { fail Wrong { why: "Gush couldn't be put on ${c.name}. ${short(if r.err.trim().is_empty() { "It didn't say why." } else { r.err }, 300)}" } }
+    let started = over(c, gush.link.far_command(c, "", ["engine", "restart", "--when-idle"]), .None, 60)?
+    if started.code != 0 { hint(plain(started.err.trim())) }
+}
+
+struct Said { code: u8, out: str, err: str }
+
+/// Runs a command there and waits for all it says.
+priv fn over(c: gush.link.FarComputer, command: str, put: Option<std.bytes.Bytes>, seconds: u64) -> Said needs { Everything } fails { Wrong } {
+    let cmd = std.sys.command(gush.link.ssh_program())
+    cmd.args = gush.link.ssh_words(c, command, .Program)
+    cmd.timeout_ns = seconds * SECOND
+    let gone = "The link to ${c.name} was lost."
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Wrong { why: "ssh couldn't be started. Is it installed?" } }
+    if put is .Some(b) {
+        let at: u64 = 0
+        while at < b.len() {
+            let end = std.num.min(b.len(), at + 262_144)
+            // When it ended early, what it says explains why.
+            if (try child.write_all(b.view_of()[at..end])).is_err() { break }
+            at = end
+        }
+    }
+    child.close_stdin()
+    let done = std.sys.IoChild.close(move child) catch { std.sys.IoError { kind, .. } => fail Wrong { why: if kind is .TimedOut { "${c.name} took too long to answer." } else { gone } } }
+    let code: u8 = if done.status is .Code { code } { code } else { 1 }
+    if code == 255 {
+        let why = short(gush.link.last_said(done.stderr), 300)
+        fail Wrong { why: "${c.name} can't be reached. ${if why.is_empty() { "ssh didn't say why." } else { why }}\nTry it yourself first: ssh ${c.host}" }
+    }
+    Said { code, out: done.stdout, err: done.stderr }
+}
+
+priv fn agrees(question: str) -> bool needs { std.sys.Stdio } {
+    say_part(question)
+    let word = std.text.ascii_lower_str((read_typed() ?? "").trim()).clone()
+    word == "yes" || word == "y"
+}

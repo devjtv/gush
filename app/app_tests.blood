@@ -1,0 +1,738 @@
+namespace gush
+
+test "opening a finished thread marks it seen" {
+    let s = sample(Look.graphite())
+    assert s.threads[4].status == .Finished
+    update(mut s, .Open(4))
+    assert s.threads[4].status == .Idle
+    assert s.shown() == 4
+}
+
+test "sending puts your message in the thread and empties the box" {
+    let s = sample(Look.graphite())
+    let before = s.threads[0].items.len()
+    s.threads[0].status = .Idle
+    s.threads[0].draft = "  check the 21:15 too  "
+    update(mut s, .Send(0))
+    assert s.threads[0].draft == ""
+    assert s.threads[0].items.len() == before + 1
+    assert s.threads[0].items[before] is .You { text } && text == "check the 21:15 too"
+}
+
+test "an empty message isn't sent" {
+    let s = sample(Look.graphite())
+    let before = s.threads[0].items.len()
+    s.threads[0].draft = "   "
+    update(mut s, .Send(0))
+    assert s.threads[0].items.len() == before
+}
+
+test "sending from the new-thread page starts a thread in the chosen project" {
+    let s = sample(Look.graphite())
+    let before = s.threads.len()
+    update(mut s, .NewIn(2))
+    s.fresh.draft = "Show cooking times"
+    update(mut s, .Send(0))
+    assert s.threads.len() == before + 1
+    assert s.shown() == before
+    assert s.threads[before].project == 2
+    assert s.threads[before].title == "Show cooking times"
+    assert s.page == .Threads
+}
+
+test "allowing carries on with the exact command, and denying doesn't run it" {
+    let s = sample(Look.graphite())
+    update(mut s, .Answer { thread: 1, ask: "", reply: .Once })
+    let last = s.threads[1].items.len() - 1
+    assert s.threads[1].items[last] is .Steps { steps, .. } && steps[0].what.contains("clear_jobs")
+    assert s.threads[1].status == .Working
+
+    let d = sample(Look.graphite())
+    let before = d.threads[1].items.len()
+    update(mut d, .Answer { thread: 1, ask: "", reply: .No })
+    assert d.threads[1].items.len() == before - 1
+    assert d.threads[1].status == .Idle
+}
+
+test "a different agent brings a model it can use" {
+    let s = sample(Look.graphite())
+    update(mut s, .ShowPage(.New))
+    update(mut s, .Pick(.Model))
+    update(mut s, .UseAgent(1))
+    assert s.fresh.agent == .Codex
+    assert s.fresh.model == "GPT-6.1"
+    // The menu stays, for choosing a model.
+    assert s.choosing_model()
+}
+
+test "threads side by side only as far as they stay readable" {
+    let s = sample(Look.graphite())
+    s.panes = [0, 1, 4]
+    s.focus = 2
+    assert s.layout(1440.0).count == 3
+    let small = s.layout(860.0)
+    assert small.count == 1
+    assert small.first == 2
+}
+
+test "in a small window the right side takes the conversation's place" {
+    let s = sample(Look.graphite())
+    s.side_open = true
+    assert s.layout(1440.0).panel == PANEL_W
+    let small = s.layout(860.0)
+    assert small.count == 0
+    assert small.panel == 860.0 - SIDE_W
+}
+
+test "search moves through results and wraps round" {
+    let s = sample(Look.graphite())
+    update(mut s, .ToggleSearch)
+    update(mut s, .Query("photo"))
+    assert s.hits().len() == 2
+    update(mut s, .Move { down: true })
+    update(mut s, .Move { down: true })
+    assert s.at == 0
+    update(mut s, .Move { down: false })
+    update(mut s, .Choose)
+    assert s.shown() == 7
+    assert s.over == .None
+}
+
+test "computers say what's happening on them" {
+    let s = sample(Look.graphite())
+    assert doing(s, 0) == "2 working, 1 finished"
+    assert doing(s, 1) == "1 needs you, 1 failed, 1 finished"
+    assert doing(s, 2) == "Nothing running"
+}
+
+test "a line break starts a new line, and is never drawn" {
+    let w = words("Outside the folder\nAlways covers: `a b`\r\n\r\nmore")
+    assert [x.text.clone() for x in w] == ["Outside", "the", "folder", "Always", "covers:", "a b", "more"]
+    assert [x.text.clone() for x in w if x.below] == ["Always", "more"]
+}
+
+test "words keep code in one piece and bold apart" {
+    let w = words("run `npm test` **now**.")
+    assert w.len() == 4
+    assert w[1].text == "npm test"
+    assert w[1].voice == .Code
+    assert w[2].voice == .Strong
+    assert !w[3].gap
+}
+
+/// The contrast between two colours, as the web accessibility rules measure it.
+priv fn light(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = light(a) + 0.05
+    let y = light(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+test "every theme's text is readable on all its surfaces, and on picked rows" {
+    for i in 0..THEMES {
+        for l in [theme(i).dark, theme(i).light] {
+            for under in [l.ground, l.sheet, l.raised, l.tint(l.ground, 0.05), l.tint(l.ground, 0.12)] {
+                for text in [l.ink, l.quiet, l.faint] { assert contrast(text, under) >= 4.5 }
+            }
+        }
+    }
+}
+
+test "every theme's status colours stand out from its surfaces and from each other" {
+    for i in 0..THEMES {
+        for l in [theme(i).dark, theme(i).light] {
+            let all = [l.needs, l.working, l.finished, l.failed]
+            for a in 0..4 {
+                for under in [l.ground, l.sheet, l.raised] { assert contrast(all[a], under) >= 3.0 }
+                for b in 0..a { assert apart(all[a], all[b]) >= 90.0 }
+            }
+        }
+    }
+}
+
+/// How different two colours look, from 0 to about 760, weighing red, green and blue the way eyes do.
+priv fn apart(a: ui.Color, b: ui.Color) -> f32 {
+    let ar = ui.linear_to_srgb_u8(a.r).to_f32()
+    let br = ui.linear_to_srgb_u8(b.r).to_f32()
+    let r = ar - br
+    let g = ui.linear_to_srgb_u8(a.g).to_f32() - ui.linear_to_srgb_u8(b.g).to_f32()
+    let u = ui.linear_to_srgb_u8(a.b).to_f32() - ui.linear_to_srgb_u8(b.b).to_f32()
+    let m = (ar + br) / 2.0
+    std.f32.sqrt((2.0 + m / 256.0) * r * r + 4.0 * g * g + (2.0 + (255.0 - m) / 256.0) * u * u)
+}
+
+test "picking a theme changes the colours and keeps dark or light" {
+    let s = sample(Look.paper())
+    update(mut s, .UseTheme(7))
+    assert s.theme == 7
+    assert !s.look.dark
+    assert s.look.ground == theme(7).light.ground
+    update(mut s, .SetColours(.Dark))
+    assert s.look.ink == theme(7).dark.ink
+}
+
+test "themes are found by name, and the menu by the word" {
+    let s = sample(Look.graphite())
+    update(mut s, .ToggleSearch)
+    update(mut s, .Query("dunes"))
+    assert s.hits().len() == 1
+    update(mut s, .Choose)
+    assert theme(s.theme).name == "Dunes"
+    assert s.over == .None
+    update(mut s, .ToggleSearch)
+    update(mut s, .Query("themes"))
+    update(mut s, .Choose)
+    assert s.page == .Settings && s.settings_page == .General
+}
+
+test "a change of theme starts at the old colours and ends at the new ones" {
+    let from = theme(0).dark
+    let to = theme(3).light
+    assert from.toward(to, 0.0).ground == from.ground
+    assert from.toward(to, 1.0).ground == to.ground
+    assert !from.toward(to, 0.5).dark
+}
+
+test "each thread keeps its own unsent message" {
+    let s = sample(Look.graphite())
+    s.panes = [0, 1]
+    update(mut s, .Draft { side: 1, text: "for the second" })
+    assert s.focus == 1
+    assert s.threads[1].draft == "for the second"
+    assert s.threads[0].draft == ""
+    update(mut s, .Open(4))
+    assert s.target().draft == ""
+}
+
+test "changing which server an environment points to makes it count as live again" {
+    let s = sample(Look.graphite())
+    update(mut s, .OpenSettings(0))
+    update(mut s, .PickPart(.Environment(0)))
+    assert !s.projects[0].site.environments[0].live
+    update(mut s, .EditEnv { field: .Host, text: "web1.harbour.example" })
+    assert s.projects[0].site.environments[0].live
+}
+
+test "nothing runs on a site until it's confirmed" {
+    let s = sample(Look.graphite())
+    update(mut s, .OpenTab(.Site))
+    update(mut s, .AskRun(.Deploy))
+    assert s.projects[0].site.run is .None
+    update(mut s, .StartRun { trial: false })
+    assert s.projects[0].site.run is .Some(_)
+}
+
+test "the right side can be dragged wider, but never squeezes the conversation out" {
+    let s = sample(Look.graphite())
+    s.side_open = true
+    update(mut s, .Widen { to: 600.0, window: 1440.0 })
+    assert s.layout(1440.0).panel == 600.0
+    update(mut s, .Widen { to: 5000.0, window: 1440.0 })
+    assert s.layout(1440.0).each >= PANE_MIN
+    update(mut s, .Widen { to: 10.0, window: 1440.0 })
+    assert s.layout(1440.0).panel == PANEL_MIN
+}
+
+test "a tab's shortcut opens it, switches to it, and closes it again" {
+    let s = sample(Look.graphite())
+    update(mut s, .OpenTab(.Files))
+    assert s.side_open
+    update(mut s, .OpenTab(.Changes))
+    assert s.side_open
+    update(mut s, .OpenTab(.Changes))
+    assert !s.side_open
+}
+
+test "going to another project doesn't keep the last one's file or site choices" {
+    let s = sample(Look.graphite())
+    s.env = 1
+    update(mut s, .Read("db/schema.sql"))
+    update(mut s, .Open(4))
+    assert s.reading == ""
+    assert s.env == 0
+}
+
+test "a project without a site can get one, and it counts as live" {
+    let s = sample(Look.graphite())
+    update(mut s, .Open(4))
+    update(mut s, .SetUpSite)
+    assert s.page == .SiteSettings
+    assert s.projects[1].site.environments[0].live
+}
+
+test "new threads start the way the settings say" {
+    let s = sample(Look.graphite())
+    update(mut s, .ShowSettings(.Agents))
+    update(mut s, .OpenAgent(.Codex))
+    update(mut s, .OpenRow("model"))
+    update(mut s, .PickEffort("low"))
+    update(mut s, .AgentPermission { agent: .Codex, at: 3 })
+    update(mut s, .AgentOn { agent: .Claude, on: false })
+    assert s.settings.agent == .Codex
+    update(mut s, .ShowPage(.New))
+    assert s.fresh.agent == .Codex
+    assert s.fresh.effort == "low"
+    assert s.fresh.permission == "Plan only"
+    assert s.agents().len() == AGENTS.len() - 1
+    // What's picked for this one thread stays, whatever else happens on the page.
+    update(mut s, .UseAgent(1))
+    update(mut s, .Draft { side: 0, text: "hello" })
+    assert s.fresh.agent == s.agents()[1]
+}
+
+test "a pressed shortcut is kept, a taken one says so, and Escape leaves it alone" {
+    let s = sample(Look.graphite())
+    update(mut s, .AskKeys(.Site))
+    update(mut s, .GotKeys { key: .Char { ch: 'K' }, mods: ui.Mods { cmd: true } })
+    assert s.over == .Keys
+    assert s.keys_said == "Ctrl+K is already used for Search."
+    update(mut s, .GotKeys { key: .Char { ch: 'G' }, mods: ui.Mods { cmd: true, shift: true } })
+    assert s.over == .None
+    assert s.settings.keys(.Site).said() == "Ctrl+Shift+G"
+    update(mut s, .AskKeys(.Site))
+    update(mut s, .GotKeys { key: .Escape, mods: ui.Mods {} })
+    assert s.settings.keys(.Site).said() == "Ctrl+Shift+G"
+    update(mut s, .AskKeys(.Site))
+    update(mut s, .GotKeys { key: .Backspace, mods: ui.Mods {} })
+    assert s.settings.keys(.Site).said() == ""
+}
+
+test "every key that can be kept can be found again" {
+    for name in ["k", "\\", ",", "F5", "F12", "7"] {
+        if key_of(name) is .Some(k) { assert key_name(k) == name } else { assert false }
+    }
+    assert key_of("") is .None
+}
+
+test "colours follow the setting, and the system when it's asked to" {
+    let s = sample(Look.graphite())
+    update(mut s, .SetColours(.Light))
+    assert !s.look.dark
+    update(mut s, .SetColours(.System))
+    assert s.look.dark
+    s.system_dark = false
+    update(mut s, .Beat(0))
+    assert !s.look.dark
+}
+
+test "the first start ends after its last step, or by going anywhere else" {
+    let s = sample(Look.graphite())
+    s.page = .Welcome
+    update(mut s, .Onward)
+    assert s.page == .Welcome && !s.settings.welcomed
+    update(mut s, .SetAgent(1))
+    update(mut s, .Onward)
+    assert s.page == .New && s.settings.welcomed
+    assert s.fresh.agent == .Codex
+    let t = sample(Look.graphite())
+    t.page = .Welcome
+    update(mut t, .Open(2))
+    assert t.settings.welcomed
+}
+
+test "nothing needs a beat when nothing moves" {
+    let s = sample(Look.graphite())
+    assert s.has_beat()
+    for i in 0..s.threads.len() { if s.threads[i].status == .Working { s.threads[i].status = .Idle } }
+    assert !s.has_beat()
+    update(mut s, .SetColours(.System))
+    assert s.has_beat()
+}
+
+test "pushing after a commit is only done when it's turned on" {
+    let s = sample(Look.graphite())
+    update(mut s, .FlipCode(true))
+    update(mut s, .Commit)
+    assert s.threads[0].unpushed() == 0
+}
+
+test "the window hears the keys pressed for a new shortcut" {
+    let s = sample(Look.graphite())
+    let scene = ui.Scene.open<Msg>(2048, 1440.0, 900.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    update(mut s, .ShowSettings(.Shortcuts))
+    update(mut s, .AskKeys(.Files))
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.eph.focus_to(s.field_id())
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .F { n: 6 }, mods: ui.Mods {} }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+    assert s.settings.keys(.Files).said() == "F6"
+}
+
+/// What the pointer is in the middle of something, `up` points higher.
+priv fn pointer_at(mut s: State, id: ui.Id, up: f32) -> ui.PointerCursor {
+    let scene = ui.Scene.open<Msg>(2048, 1440.0, 900.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    for _ in 0..2 { let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    let .Some(r) = scene.rect_of(id) else { return .Pointer }
+    scene.eph.pointer_x = r.x + r.w / 2.0
+    scene.eph.pointer_y = r.y + r.h / 2.0 - up
+    cursor_for(scene, s)
+}
+
+test "over anything you can type in, the pointer is the one for text" {
+    let s = sample(Look.graphite())
+    let message = s.field_id()
+    assert pointer_at(mut s, message, 0.0) == .Text && pointer_at(mut s, message, 200.0) == .Default
+    // A menu lies over it, so there's nothing to type in there.
+    update(mut s, .ShowProject(0))
+    s.menu.placed = true
+    assert pointer_at(mut s, message, 0.0) == .Default
+    update(mut s, .ProjectDo(.Rename))
+    assert pointer_at(mut s, s.field_id(), 0.0) == .Text
+    s.over = .None
+    for go in [Msg.ShowPage(.New), .ToggleSearch, .CloseOver, .ShowPage(.AddProject)] {
+        update(mut s, go.clone())
+        assert pointer_at(mut s, s.field_id(), 0.0) == .Text
+    }
+}
+
+/// Presses a key where someone is typing in `id`.
+priv fn press(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id, key: ui.KeyIn) {
+    let sh = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = scene.eph.focus_to(id)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key, mods: ui.Mods {} }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// Points at row `at` of the list in the window's middle or, with `side`, on its left side.
+priv fn point(mut scene: ui.Scene<Msg>, mut s: State, side: bool, at: u64) -> bool {
+    for list in s.point_rows() {
+        if list.side != side { continue }
+        let .Some(r) = scene.rect_of(list.id) else { return false }
+        scene.eph.pointer_x = r.x + 40.0
+        scene.eph.pointer_y = r.y + list.lead + list.step * at.to_f32() + list.high / 2.0 - scene.eph.scroll_of(list.id)
+        return mark_pointed(scene, mut s)
+    }
+    false
+}
+
+test "the arrows, the pointer and Enter work in the list for adding a project" {
+    let s = sample(Look.graphite())
+    let scene = ui.Scene.open<Msg>(2048, 1440.0, 900.0)
+    defer scene.close()
+    update(mut s, .ShowPage(.AddProject))
+    // Nothing is marked yet, so Enter does nothing. The first arrow shows where it starts.
+    let had = s.projects.len()
+    press(mut scene, mut s, s.field_id(), .Enter)
+    assert s.projects.len() == had && !s.marked
+    press(mut scene, mut s, s.field_id(), .Down)
+    assert s.marked && s.at == 0
+    press(mut scene, mut s, s.field_id(), .Down)
+    assert s.at == 1
+    press(mut scene, mut s, s.field_id(), .Up)
+    assert s.at == 0
+    assert point(mut scene, mut s, false, 2) && s.at == 2 && !point(mut scene, mut s, false, 2)
+    update(mut s, .Adding("t"))
+    let n = s.candidates().len()
+    assert n > 1 && s.marked && s.at == 0
+    press(mut scene, mut s, s.field_id(), .Up)
+    assert s.at == n - 1
+    assert point(mut scene, mut s, false, 1) && s.at == 1
+    let want = s.candidates()[1].name.clone()
+    press(mut scene, mut s, s.field_id(), .Enter)
+    assert s.projects.any({ p => p.name == want })
+}
+
+test "the arrows and the pointer work in the search and in an open folder of projects" {
+    let s = sample(Look.graphite())
+    let scene = ui.Scene.open<Msg>(2048, 1440.0, 900.0)
+    defer scene.close()
+    s.sample_sources()
+    s.many_projects()
+    s.peek = .Some("C:\\Sites")
+    let find = ui.Id.root().child("window").child("parts").child("side").child("over").child("asleep").child("f-C:\\Sites").child("rows").child("find").child("box").child("q")
+    // It takes a moment to unfold.
+    let sh = ui.FakeShell {}
+    for _ in 0..90 { scene.now_ns += 16_000_000; let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    update(mut s, .PeekFind("l"))
+    press(mut scene, mut s, find, .Down)
+    assert s.peek_at == 1
+    assert point(mut scene, mut s, true, 2) && s.peek_at == 2
+    let .Some((_, rows)) = s.peeked() else { assert false; return }
+    press(mut scene, mut s, find, .Enter)
+    assert s.page == .New && s.fresh.project == rows[2]
+    update(mut s, .ToggleSearch)
+    scene.invalidate()
+    for _ in 0..60 { scene.now_ns += 16_000_000; let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    press(mut scene, mut s, s.field_id(), .Down)
+    assert s.at == 1
+    assert point(mut scene, mut s, false, 3) && s.at == 3
+}
+
+priv fn with_a_project() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/code/ferry" }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.obey()
+    s.settle()
+    s
+}
+
+test "with nothing kept, a real window starts by adding a project" {
+    let s = begin(Look.graphite(), gush.core.Desk {}, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.settle()
+    assert s.page == .AddProject
+    s.add_folder("C:\\code\\ferry")
+    assert s.page == .New && s.projects[0].name == "ferry"
+    s.add_folder("C:\\code\\ferry")
+    assert s.projects.len() == 1
+}
+
+test "a first message opens a thread, follows it, and is sent once" {
+    let s = with_a_project()
+    s.take_models(gush.core.ModelList { agent: .Claude, models: [gush.core.Model { id: "claude-opus-5-6", name: "Opus 5.6", efforts: ["low", "high"] }], usual: "claude-opus-5-6" })
+    assert s.page == .New
+    update(mut s, .Draft { side: 0, text: "Fix the ferry" })
+    update(mut s, .Send(0))
+    assert s.orders.len() == 3
+    assert s.orders[0] is .Open(setup) && setup.folder == "/code/ferry" && setup.permission == .FullAccess && setup.model == "claude-opus-5-6" && setup.effort == "high"
+    assert s.orders[1] is .Follow { .. }
+    assert s.orders[2] is .Send { text, .. } && text == "Fix the ferry"
+    assert s.threads[0].status == .Working && s.threads[0].title == "Fix the ferry"
+    s.orders = []
+    update(mut s, .Draft { side: 0, text: "And the bus" })
+    update(mut s, .Send(0))
+    assert s.orders.len() == 1
+}
+
+test "a new permission starts the agent again with it, before the next message" {
+    let s = with_a_project()
+    update(mut s, .Draft { side: 0, text: "Hi" })
+    update(mut s, .Send(0))
+    s.orders = []
+    update(mut s, .PickIn { side: 0, what: .Model })
+    update(mut s, .UsePermission(1))
+    s.threads[0].status = .Idle
+    update(mut s, .Draft { side: 0, text: "Go on" })
+    update(mut s, .Send(0))
+    assert s.orders.len() == 3
+    assert s.orders[0] is .Close { .. }
+    assert s.orders[1] is .Open(setup) && setup.permission == .EditFreely
+}
+
+test "a yes goes to the engine, and the question stays until it's taken" {
+    let s = with_a_project()
+    update(mut s, .Draft { side: 0, text: "Hi" })
+    update(mut s, .Send(0))
+    let id = s.threads[0].id.clone()
+    s.hear([.Entry { entry: gush.core.Entry { thread: id.clone(), number: 1, at_ms: 1, what: .Asked { id: "q1", title: "Run?", command: "ls", why: "", can_always: true } } }])
+    assert s.threads[0].status == .NeedsYou
+    s.orders = []
+    update(mut s, .Answer { thread: 0, ask: "q1", reply: .Always })
+    assert s.orders == [.Answer { thread: id, ask: "q1", reply: .Always }]
+    assert s.threads[0].is_asking()
+}
+
+test "a real window comes back as it was, and says what finished meanwhile" {
+    let s = with_a_project()
+    update(mut s, .Draft { side: 0, text: "Hi" })
+    update(mut s, .Send(0))
+    update(mut s, .ShowPage(.New))
+    let kept = s.desk()
+    let again = begin(Look.graphite(), kept, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    assert again.desk() == kept
+    again.page = .New
+    let known = gush.link.ThreadStatus { setup: s.setup_of(0), running: false, working: false, last: 9 }
+    again.hear([.Status { status: gush.link.Status { process: 1, windows: 1, threads: [known] } }])
+    assert again.threads[0].status == .Finished
+}
+
+test "a folder is one project, however its capitals are typed" {
+    if std.os.target() is .Linux { return }
+    let s = with_a_project()
+    s.add_folder("/Code/Ferry")
+    assert s.projects.len() == 1
+}
+
+priv fn hears(mut s: State, number: u64, what: gush.core.Happening) { let id = s.threads[0].id.clone(); s.hear([.Entry { entry: gush.core.Entry { thread: id, number, at_ms: number, what: what.clone() } }]) }
+
+test "a message sent while it works waits, and can be taken back" {
+    let s = with_a_project()
+    update(mut s, .Draft { side: 0, text: "Hi" })
+    update(mut s, .Send(0))
+    hears(mut s, 1, .Sent { id: "m5000000-1", text: "Hi" })
+    s.orders = []
+    update(mut s, .Attach(0))
+    s.attach(0, "/tmp/plan.png")
+    update(mut s, .Draft { side: 0, text: "And this" })
+    update(mut s, .Send(0))
+    let said = s.threads[0].items.len()
+    assert s.threads[0].next.len() == 1 && s.threads[0].draft == "" && s.threads[0].files.is_empty()
+    let (id, text) = (s.threads[0].next[0].0.clone(), s.threads[0].next[0].1.clone())
+    assert text == "And this\n\nFiles:\n- /tmp/plan.png" && gush.core.without_files(text) == ("And this", ["/tmp/plan.png"])
+    // The engine says so too, and nothing doubles.
+    hears(mut s, 2, .Waits { id: id.clone(), text: text.clone() })
+    assert s.threads[0].next.len() == 1
+    s.orders = []
+    update(mut s, .TakeBack { side: 0, id: id.clone() })
+    assert s.threads[0].next.is_empty() && s.threads[0].draft == "And this" && s.threads[0].files == ["/tmp/plan.png"]
+    assert s.orders == [.TakeBack { thread: s.threads[0].id.clone(), id }]
+    // Sent again, it comes into the conversation once the agent has it.
+    update(mut s, .Send(0))
+    let again = s.threads[0].next[0].0.clone()
+    assert s.threads[0].items.len() == said
+    hears(mut s, 3, .Ended { stopped: false, problem: "" })
+    hears(mut s, 4, .Sent { id: again, text })
+    assert s.threads[0].next.is_empty() && s.threads[0].items.len() == said + 1 && s.threads[0].status == .Working
+}
+
+test "a message the window thought was sent, but that waits, leaves the conversation until it's its turn" {
+    let s = with_a_project()
+    update(mut s, .Draft { side: 0, text: "Hi" })
+    update(mut s, .Send(0))
+    let id = s.threads[0].sending[0].clone()
+    hears(mut s, 1, .Waits { id: id.clone(), text: "Hi" })
+    assert s.threads[0].items.is_empty() && s.threads[0].next.len() == 1
+    hears(mut s, 2, .Sent { id, text: "Hi" })
+    assert s.threads[0].items.len() == 1 && s.threads[0].next.is_empty()
+}
+
+test "saying what to do instead stops what it asked for" {
+    let s = with_a_project()
+    update(mut s, .Draft { side: 0, text: "Hi" })
+    update(mut s, .Send(0))
+    hears(mut s, 1, .Asked { id: "q1", title: "Run?", command: "rm a", why: "", can_always: true })
+    s.orders = []
+    update(mut s, .Draft { side: 0, text: "No, keep it" })
+    update(mut s, .Send(0))
+    assert s.orders.len() == 2 && s.orders[0] is .Send { .. } && s.orders[1] is .Stop { .. }
+}
+
+test "what a turn changed is shown once it's over, with every file once" {
+    let s = sample(Look.graphite())
+    let last = s.threads[0].items.len() - 1
+    assert s.changed_in(0, last).is_empty()
+    s.threads[0].status = .Finished
+    let files = s.changed_in(0, last)
+    assert files.len() == 3 && files[0].added == 21 && s.changed_in(0, last - 1).is_empty()
+}
+
+test "every scene keeps moving, however long the window stays open" {
+    // Every kind of place next to every other: nothing, a little and all of each colour.
+    let w: u64 = 96
+    let h: u64 = 80
+    let px: Vec<u8> = [(i * 37 % 256).to_u8() for i in 0..w * h * 4]
+    let places: Vec<u8> = [([0u64, 3, 128, 255][i * 7 / 5 % 4]).to_u8() for i in 0..w * h * 4]
+    for scene in [Scene.Mountains, Scene.Sea, Scene.Forest, Scene.NorthernLights, Scene.Dunes, Scene.Sky, Scene.BlackHole, Scene.Blood] {
+        for dark in [true, false] {
+            let stage = Stage.of(scene, dark, 0.32, w, h, px.clone(), places.clone())
+            let was: Vec<u8> = []
+            for t in [0.0f32, 3.0, 20_000.0, 400_000.0] {
+                let now: Vec<u8> = []
+                stage.at(t, mut now)
+                assert now.len() == w * h * 4
+                assert now != was
+                was = move now
+            }
+        }
+    }
+}
+
+/// How far a list has moved after a wheel or a trackpad moved over it.
+priv fn scrolled(mut s: State, id: ui.Id, precise: bool) -> f32 {
+    let scene = ui.Scene.open<Msg>(4096, 1440.0, 900.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    for _ in 0..90 { scene.now_ns += 16_000_000; scene.invalidate(); let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw); keep_in_view(mut scene, mut s, mut []) }
+    let r = scene.rect_of(id) ?? return -1.0
+    let before = scene.eph.scroll_of(id)
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    for i in 0..6 {
+        let phase = if !precise { ui.ScrollPhase.None } else if i == 0 { ui.ScrollPhase.Began } else { ui.ScrollPhase.Changed }
+        scene.input_with(mut s, .Wheel { x, y, dy: 24.0, phase, precise }, draw, { mut s, move msg, move cmds => update(mut s, move msg); move cmds })
+        scene.now_ns += 16_000_000
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        keep_in_view(mut scene, mut s, mut [])
+    }
+    scene.eph.scroll_of(id) - before
+}
+
+test "every list that floats above the window follows a wheel and a trackpad" {
+    for precise in [false, true] {
+        for typed in ["", "gem"] {
+            let s = sample(Look.graphite())
+            s.many_models()
+            update(mut s, .ShowPage(.New))
+            update(mut s, .Pick(.Model))
+            update(mut s, .MenuQuery(typed.clone()))
+            let id = s.models_id()
+            assert scrolled(mut s, id, precise) > 100.0
+        }
+        let s = sample(Look.graphite())
+        for i in 0..30 { let p = s.projects[0].clone(); p.name = "harbour $i"; p.folder = "/w/$i"; s.projects.push(move p) }
+        update(mut s, .ShowPage(.New))
+        update(mut s, .Pick(.Project))
+        let id = s.point_rows()[0].id
+        assert scrolled(mut s, id, precise) > 100.0
+    }
+}
+
+test "the pointer and the arrows move the same mark in the list of models" {
+    let s = sample(Look.graphite())
+    s.many_models()
+    update(mut s, .ShowPage(.New))
+    update(mut s, .Pick(.Model))
+    // Headings are in between, and aren't models.
+    for _ in 0..4 { let at = s.at; assert s.model_under(s.model_top() + 30.0) == .Some(at); update(mut s, .Move { down: true }) }
+}
+
+test "new threads may do what's set for every agent, unless it's set for theirs" {
+    let s = sample(Look.graphite())
+    s.settings = gush.core.Settings {}
+    s.obey()
+    assert s.fresh.permission == "Full access"
+    update(mut s, .SetPermission(1))
+    assert s.fresh.permission == "Edit freely"
+    // The first choice for one agent is the same as every other.
+    update(mut s, .AgentPermission { agent: s.settings.agent, at: 1 })
+    assert s.fresh.permission == "Ask first"
+    update(mut s, .AgentPermission { agent: s.settings.agent, at: 0 })
+    assert s.fresh.permission == "Edit freely"
+}
+
+test "moving through the search leaves the mark on the page behind it alone" {
+    let s = sample(Look.graphite())
+    update(mut s, .ShowPage(.AddProject))
+    for _ in 0..3 { update(mut s, .Move { down: true }) }
+    let had = s.at
+    assert had > 0 && s.marked
+    update(mut s, .ToggleSearch)
+    for _ in 0..4 { update(mut s, .Move { down: true }) }
+    assert s.at == 4 && s.page_at() == had
+    update(mut s, .CloseOver)
+    assert s.at == had
+    // Going to another page starts at its top.
+    update(mut s, .ToggleSearch)
+    update(mut s, .ShowPage(.AddProject))
+    assert !s.marked
+}
+
+test "a waiting message can go now, be left out, or be changed" {
+    let s = sample(Look.graphite())
+    s.live = true
+    s.page = .Threads
+    s.panes = [0]
+    s.threads[0].status = .Working
+    s.threads[0].next = [("a", "One"), ("b", "Two"), ("c", "Three")]
+    s.threads[0].draft = "Half a thought"
+    update(mut s, .SendNow { side: 0, id: "c" })
+    assert [n.0.clone() for n in s.threads[0].next] == ["c", "a", "b"]
+    assert s.orders == [.SendNow { thread: s.threads[0].id.clone(), id: "c" }]
+    update(mut s, .DropWaiting { side: 0, id: "a" })
+    assert s.threads[0].draft == "Half a thought" && s.threads[0].next.len() == 2
+    update(mut s, .TakeBack { side: 0, id: "b" })
+    assert s.threads[0].draft == "Two\n\nHalf a thought"
+    // The other way, every message goes at once.
+    update(mut s, .SetBusy(.Interrupt))
+    s.orders = []
+    update(mut s, .Send(0))
+    let sent = if s.orders[0] is .Send { id, .. } { id.clone() } else { "" }
+    assert s.orders.len() == 2 && !sent.is_empty() && s.orders[1] == .SendNow { thread: s.threads[0].id.clone(), id: sent }
+}

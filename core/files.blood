@@ -1,0 +1,68 @@
+/// A project's files as rows to show: folders first, and only what's inside the open ones.
+namespace gush.core
+
+@derive(Eq, std.Show)
+pub struct FileRow {
+    /// The whole path from the project's folder.
+    pub path: str
+    pub name: str
+    pub depth: u64 = 0
+    pub folder: bool = false
+    pub open: bool = false
+}
+
+/// The rows to show. With something typed in `find`, that's every matching file, whatever folder it's in.
+pub fn file_rows(files: [str], open: [str], find: str) -> Vec<FileRow> {
+    let out: Vec<FileRow> = []
+    let q = std.text.ascii_lower_str(find.trim()).clone()
+    if q.is_empty() { inside(files, open, "", 0, mut out); return out }
+    for f in files {
+        if out.len() >= 200 { break }
+        if std.text.ascii_lower_str(f).contains(q) { out.push(FileRow { path: f.clone(), name: last_part(f) }) }
+    }
+    out
+}
+
+/// The rows inside one folder, and inside the open ones below it. `folder` ends in "/", or is "" for the top.
+pub fn rows_inside(files: [str], open: [str], folder: str, depth: u64) -> Vec<FileRow> {
+    let out: Vec<FileRow> = []
+    inside(files, open, folder, depth, mut out)
+    out
+}
+
+/// Everything directly in the folder `at` ("" or ending in "/"), and in the open folders below it.
+priv fn inside(files: [str], open: [str], at: str, depth: u64, mut out: Vec<FileRow>) {
+    let folders: Vec<str> = []
+    let here: Vec<str> = []
+    for f in files {
+        if !f.starts_with(at) { continue }
+        let rest = f[at.len()..f.len()].clone()
+        let parts = rest.split("/")
+        if parts.len() > 1 {
+            let name = parts[0].clone()
+            if !folders.contains(name) { folders.push(move name) }
+        } else { here.push(move rest) }
+    }
+    folders.sort()
+    here.sort()
+    for name in folders {
+        let path = "$at$name"
+        let is_open = has(open, path)
+        out.push(FileRow { path: path.clone(), name: name.clone(), depth, folder: true, open: is_open })
+        if is_open { inside(files, open, "$path/", depth + 1, mut out) }
+    }
+    for name in here { out.push(FileRow { path: "$at$name", name: name.clone(), depth }) }
+}
+
+priv fn has(all: [str], one: str) -> bool {
+    for x in all { if x == one { return true } }
+    false
+}
+
+pub fn last_part(path: str) -> str {
+    let parts = path.split("/")
+    parts.pop() ?? path.clone()
+}
+
+/// The folder a file is in, ending in "/", or "" at the top.
+pub fn folder_of(path: str) -> str { path[0..path.len() - last_part(path).len()].clone() }

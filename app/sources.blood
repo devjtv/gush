@@ -1,0 +1,291 @@
+/// Folders that projects are taken from, and which projects are asleep. Only the rules: `line.blood` looks
+/// at the disk and hands over what it saw.
+namespace gush
+
+/// One folder inside a source.
+@derive(Eq)
+pub struct Inside { pub name: str, pub path: str, pub git: bool }
+
+/// What one look at a folder found. When it couldn't be read, `inside` says nothing.
+@derive(Eq)
+pub struct Looked { pub folder: str, pub read: bool, pub inside: Vec<Inside> = [] }
+
+/// A thread that's working or waiting for you is open, whatever was closed.
+pub fn State.is_open(s: State, at: u64) -> bool {
+    let t = s.threads[at]
+    !t.closed || t.status == .Working || t.status == .NeedsYou
+}
+
+pub fn State.is_asleep(s: State, project: u64) -> bool { !s.projects[project].awake && !s.has_open(project) }
+
+pub fn State.has_open(s: State, project: u64) -> bool {
+    for i in 0..s.threads.len() { if s.threads[i].project == project && s.is_open(i) { return true } }
+    false
+}
+
+/// The projects nobody has open, by name. The others stay in the order they were added.
+pub fn State.sleeping(s: State) -> Vec<u64> {
+    let out: Vec<u64> = [p for p in 0..s.projects.len() if s.is_asleep(p)]
+    let named: Vec<(str, u64)> = [(std.text.ascii_lower_str(s.projects[p].name).clone(), p) for p in out]
+    named.sort()
+    [n.1 for n in named]
+}
+
+/// A folded line at the bottom of the list: a source with its projects, or with an empty `folder` the others that sleep.
+@derive(Eq)
+pub struct Folded { pub folder: str, pub rows: Vec<u64> }
+
+/// What's folded away. A source's projects always are, so a folder with a hundred of them takes one line.
+pub fn State.folded(s: State) -> Vec<Folded> {
+    let out: Vec<Folded> = [Folded { folder: x.folder.clone(), rows: [] } for x in s.settings.sources]
+    out.push(Folded { folder: "", rows: [] })
+    for p in s.sleeping() { out[s.home_of(p) ?? out.len() - 1].rows.push(p) }
+    if !s.settings.hide_sleeping { out.truncate(out.len() - 1) }
+    [f.clone() for f in out if !f.rows.is_empty()]
+}
+
+/// The source a project is in.
+pub fn State.home_of(s: State, project: u64) -> Option<u64> {
+    let p = s.projects[project]
+    if p.folder.is_empty() { return .None }
+    s.source_in(if p.source.is_empty() { gush.link.parent(p.folder) } else { p.source })
+}
+
+/// The open line's projects, or those of them that fit what's typed there, best first.
+pub fn State.folded_found(s: State, f: Folded) -> Vec<u64> {
+    let q = s.peek_find.trim()
+    if q.is_empty() || !f.has_search() { return f.rows.clone() }
+    let near: Vec<(i64, u64)> = []
+    for i in 0..f.rows.len() { if gush.core.fits(s.projects[f.rows[i]].name, q) is .Some(n) { near.push((0 - n, i)) } }
+    near.sort()
+    [f.rows[n.1] for n in near]
+}
+
+/// The open line, and the projects it shows.
+pub fn State.peeked(s: State) -> Option<(Folded, Vec<u64>)> {
+    for f in s.folded() { if s.peek == .Some(f.folder.clone()) { return .Some((f.clone(), s.folded_found(f))) } }
+    .None
+}
+
+pub fn Folded.has_search(f: Folded) -> bool { f.rows.len() > 8 }
+
+/// For choosing a project: the awake ones first.
+pub fn State.projects_in_order(s: State) -> Vec<u64> {
+    let out: Vec<u64> = [p for p in 0..s.projects.len() if !s.is_asleep(p)]
+    for p in s.sleeping() { out.push(p) }
+    out
+}
+
+/// With only a few projects a search box would be in the way.
+priv const FEW: u64 = 6
+
+pub fn State.menu_has_search(s: State) -> bool { s.picking == .Project && s.projects.len() > FEW }
+
+/// What the project menu shows: everything, or what fits the letters typed there, best first.
+pub fn State.projects_offered(s: State) -> Vec<u64> {
+    let order = s.projects_in_order()
+    if s.menu_query.trim().is_empty() || !s.menu_has_search() { return order }
+    // Equal fits keep their order, so awake ones stay in front.
+    let near: Vec<(i64, u64)> = []
+    for i in 0..order.len() { if gush.core.fits(s.projects[order[i]].name, s.menu_query) is .Some(n) { near.push((0 - n, i)) } }
+    near.sort()
+    [order[n.1] for n in near]
+}
+
+pub fn State.look_at(s: State, folder: str) -> Option<Looked> {
+    for l in s.looks { if gush.core.same_folder(l.folder, folder) { return .Some(l.clone()) } }
+    .None
+}
+
+pub fn State.source_in(s: State, folder: str) -> Option<u64> {
+    for i in 0..s.settings.sources.len() { if gush.core.same_folder(s.settings.sources[i].folder, folder) { return .Some(i) } }
+    .None
+}
+
+/// The folders to keep an eye on: the sources, and where projects usually are while someone's adding some.
+pub fn State.wanted(s: State) -> Vec<str> {
+    let out: Vec<str> = [x.folder.clone() for x in s.settings.sources]
+    if s.page == .AddProject || (s.page == .Settings && s.settings_page == .Projects) {
+        for u in s.usual { if !out.any({ o => gush.core.same_folder(o, u) }) { out.push(u.clone()) } }
+    }
+    out
+}
+
+/// Folders worth offering as a source: they hold projects, and aren't one yet.
+pub fn State.offers(s: State) -> Vec<(str, u64)> {
+    [(l.folder.clone(), git_in(l)) for l in s.looks if s.source_in(l.folder) is .None && git_in(l) > 1]
+}
+
+fn git_in(l: Looked) -> u64 {
+    let n: u64 = 0
+    for i in l.inside { if i.git { n += 1 } }
+    n
+}
+
+/// A folder the add-a-project page can offer. `known` is set when it's a project already.
+@derive(Eq)
+pub struct Candidate { pub name: str, pub path: str, pub known: Option<u64> = .None }
+
+/// What fits the words in the box, best first. Before anything is typed: every project that isn't added yet.
+pub fn State.candidates(s: State) -> Vec<Candidate> {
+    let q = s.adding.trim().clone()
+    if q.is_empty() || is_path(q) { return [Candidate { name: f.0.clone(), path: f.1.clone() } for f in s.found] }
+    let all: Vec<(i64, Candidate)> = []
+    for f in s.found { if gush.core.fits(f.0, q) is .Some(n) { all.push((n + 1, Candidate { name: f.0.clone(), path: f.1.clone() })) } }
+    for i in 0..s.projects.len() {
+        let p = s.projects[i]
+        if gush.core.fits(p.name, q) is .Some(n) { all.push((n, Candidate { name: p.name.clone(), path: if p.folder.is_empty() && !p.places.is_empty() { "On ${p.places[0].on}" } else { p.folder.clone() }, known: .Some(i) })) }
+    }
+    // A folder without git isn't offered by itself, but it can be asked for by name.
+    for l in s.looks {
+        for i in l.inside {
+            if i.git || s.project_in(i.path) is .Some(_) { continue }
+            if gush.core.fits(i.name, q) is .Some(n) { all.push((n - 2, Candidate { name: i.name.clone(), path: i.path.clone() })) }
+        }
+    }
+    let order: Vec<(i64, u64)> = [(0 - all[i].0, i) for i in 0..all.len()]
+    order.sort()
+    order.truncate(40)
+    [all[o.1].1.clone() for o in order]
+}
+
+/// Whether what's typed is a place rather than part of a name.
+pub fn is_path(text: str) -> bool { text.contains("/") || text.contains("\\") || text.starts_with("~") || (text.len() > 1 && text.byte(1) == ':') }
+
+/// Adds the highlighted folder, or goes to it when it's a project already.
+pub fn State.choose_candidate(mut s: State, at: u64) {
+    let all = s.candidates()
+    if at >= all.len() { return }
+    let c = all[at].clone()
+    if c.known is .Some(p) { s.projects[p].awake = true; s.adding = ""; s.fresh.project = p; s.page = .New; s.to_field = true; return }
+    if s.live { s.add_folder(c.path); return }
+    s.projects.push(gush.core.Project { name: c.name.clone(), folder: c.path.clone() })
+    s.found = [(f.0.clone(), f.1.clone()) for f in s.found if f.1 != c.path]
+}
+
+pub fn State.add_source(mut s: State, folder: str) {
+    s.adding = ""
+    s.add_said = ""
+    if s.source_in(folder) is .Some(_) { s.add_said = "That folder is in the list already."; return }
+    s.holds = .None
+    // Where nothing has git, every folder is meant.
+    let every = s.look_at(folder) is .Some(look) && look.read && !look.inside.is_empty() && git_in(look) == 0
+    s.settings.sources.push(gush.core.Source { folder: folder.clone(), every })
+    s.peek = .Some(folder.clone())
+    s.peek_find = ""
+    s.sort_projects()
+}
+
+/// Takes a source off the list. Its projects go too, except those with threads.
+pub fn State.drop_source(mut s: State, at: u64) {
+    if at >= s.settings.sources.len() { return }
+    s.settings.sources = [s.settings.sources[i].clone() for i in 0..s.settings.sources.len() if i != at]
+    s.open_row = ""
+    s.sort_projects()
+}
+
+/// Puts one folder of a source in the list, or takes it out.
+pub fn State.flip_inside(mut s: State, source: u64, name: str) {
+    if source >= s.settings.sources.len() { return }
+    let from = s.settings.sources[source].folder.clone()
+    let .Some(look) = s.look_at(from) else { return }
+    for i in look.inside {
+        if i.name != name { continue }
+        let on = !s.settings.sources[source].takes(name, i.git)
+        s.settings.sources[source].set(name, on)
+        // Someone who switches off a project they once added by hand means it.
+        if !on && s.project_in(i.path) is .Some(p) { s.projects[p].source = from.clone() }
+    }
+    s.sort_projects()
+}
+
+pub fn State.take_look(mut s: State, look: Looked) {
+    s.looks = [l.clone() for l in s.looks if !gush.core.same_folder(l.folder, look.folder)]
+    s.looks.push(look.clone())
+    s.sort_projects()
+}
+
+/// Brings the list of projects in line with the sources and what was last seen in them.
+pub fn State.sort_projects(mut s: State) {
+    if !s.live { return }
+    let at = s.projects.len()
+    while at > 0 {
+        at -= 1
+        if !s.should_stay(at) { s.drop_project(at) }
+    }
+    for x in s.settings.sources.clone() {
+        let .Some(look) = s.look_at(x.folder) else { continue }
+        for i in look.inside {
+            if x.takes(i.name, i.git) && s.project_in(i.path) is .None {
+                s.projects.push(gush.core.Project { name: i.name.clone(), folder: i.path.clone(), source: x.folder.clone() })
+            }
+        }
+    }
+    s.found = []
+    for l in s.looks {
+        if s.source_in(l.folder) is .Some(_) { continue }
+        for i in l.inside {
+            let known = s.project_in(i.path) is .Some(_) || s.found.any({ f => gush.core.same_folder(f.1, i.path) })
+            if i.git && !known { s.found.push((i.name.clone(), i.path.clone())) }
+        }
+    }
+}
+
+/// Only a project that came from a source can go, and only when nothing would be lost with it.
+priv fn State.should_stay(s: State, at: u64) -> bool {
+    let p = s.projects[at]
+    if p.source.is_empty() || !p.places.is_empty() || s.threads.any({ t => t.project == at }) { return true }
+    if p.awake || (s.page == .New && s.fresh.project == at) { return true }
+    let .Some(source) = s.source_in(p.source) else { return false }
+    // A drive that's away for a moment isn't a project that's gone.
+    let .Some(look) = s.look_at(p.source) else { return true }
+    if !look.read { return true }
+    for i in look.inside { if gush.core.same_folder(i.path, p.folder) { return s.settings.sources[source].takes(i.name, i.git) } }
+    false
+}
+
+/// Takes a project without threads out of the list. Everything else points at projects by their place, so
+/// what comes after it moves up.
+fn State.drop_project(mut s: State, at: u64) {
+    s.projects = [s.projects[i].clone() for i in 0..s.projects.len() if i != at]
+    for t in mut s.threads { if t.project > at { t.project -= 1 } }
+    if s.fresh.project == at { s.fresh.project = 0 } else if s.fresh.project > at { s.fresh.project -= 1 }
+    if s.site_of == at { s.site_of = 0 } else if s.site_of > at { s.site_of -= 1 }
+}
+
+/// Puts a thread away. Its agent ends, and what was said stays.
+pub fn State.close_thread(mut s: State, at: u64) {
+    if at >= s.threads.len() || s.threads[at].status == .Working || s.threads[at].status == .NeedsYou { return }
+    s.threads[at].closed = true
+    s.end_terminal(at, .Agent)
+    s.end_terminal(at, .Shell)
+    if s.live { s.orders.push(.Close { thread: s.threads[at].id.clone() }) }
+    let project = s.threads[at].project
+    // Closing the last one is closing the project.
+    if !s.has_open(project) { s.projects[project].awake = false }
+    if s.panes.contains(at) { s.leave(at) }
+}
+
+/// Takes a thread off the screen, and shows the next one.
+fn State.leave(mut s: State, at: u64) {
+    let project = s.threads[at].project
+    s.panes = [p for p in s.panes if p != at]
+    s.focus = 0
+    if s.panes.is_empty() {
+        let next = s.newest_open(.Some(project))
+        if next is .None { next = s.newest_open(.None) }
+        if next is .Some(n) { s.panes = [n]; s.to_end = true } else if s.page == .Threads { s.fresh.project = project; s.page = .New }
+    }
+    s.to_field = true
+}
+
+/// The open thread where something happened last, in one project or anywhere.
+pub fn State.newest_open(s: State, project: Option<u64>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..s.threads.len() {
+        if !s.is_open(i) || (project is .Some(p) && s.threads[i].project != p) { continue }
+        if best is .Some(b) && s.threads[b].at_ms > s.threads[i].at_ms { continue }
+        best = .Some(i)
+    }
+    best
+}

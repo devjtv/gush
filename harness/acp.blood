@@ -1,0 +1,500 @@
+/// Agents that speak the Agent Client Protocol: OpenCode, Oh My Pi, Antigravity, and any other that follows it.
+/// Checked against real sessions with OpenCode 1.17.18, Oh My Pi 19.8.10 and Antigravity CLI 1.6.5, kept in `recordings/`.
+namespace gush.harness
+
+priv fn acp_command(setup: gush.core.Setup, tools: Tools) -> Launch {
+    match setup.agent {
+        .OhMyPi => {
+            let args: Vec<str> = ["acp"]
+            for a in omp_choices(setup) { args.push(a.clone()) }
+            if tools.any() { args.push("--append-system-prompt=$INSIDE") }
+            Launch { program: "omp", args }
+        }
+        .OpenCode => {
+            let rules = opencode_rules(setup.permission)
+            if !tools.any() { return Launch { program: "opencode", args: ["acp"], env: [rules] } }
+            // It reads what it should know from files.
+            rules.value = "{\"instructions\":[\"$HELPER\"],${rules.value[1..rules.value.len()]}"
+            Launch { program: "opencode", args: ["acp"], env: [rules], helper: "inside.md", helper_text: INSIDE }
+        }
+        // Its own modes do the rest: they're set once it runs. Windows' Temp folder is free to write in for it, always.
+        _ => Launch { program: "agy", args: if setup.permission == .FullAccess { ["acp", "--dangerously-skip-permissions"] } else { ["acp"] } }
+    }
+}
+
+priv fn acp_terminal(setup: gush.core.Setup) -> Launch {
+    if setup.agent == .OpenCode {
+        let args: Vec<str> = ["--session", setup.session.clone()]
+        if !setup.model.is_empty() { args.push("--model"); args.push(setup.model.clone()) }
+        if setup.permission == .PlanOnly { args.push("--agent"); args.push("plan") }
+        return Launch { program: "opencode", args, env: [opencode_rules(setup.permission)] }
+    }
+    if setup.agent == .Antigravity {
+        let args: Vec<str> = ["--conversation", setup.session.clone()]
+        if !setup.model.is_empty() { args.push("--model"); args.push(if setup.effort.is_empty() { setup.model.clone() } else { "${setup.model}-${setup.effort}" }) }
+        // Left alone it starts in a mode that runs whatever looks safe. Asking first has no name, only an empty setting.
+        match setup.permission { .AskFirst => { args.push("--settings"); args.push("{\"agentMode\":\"\"}") }, .EditFreely => { args.push("--mode"); args.push("accept-edits") }, .PlanOnly => { args.push("--mode"); args.push("plan") }, .FullAccess => args.push("--dangerously-skip-permissions") }
+        return Launch { program: "agy", args }
+    }
+    let args: Vec<str> = ["--session", setup.session.clone()]
+    for a in omp_choices(setup) { args.push(a.clone()) }
+    Launch { program: "omp", args }
+}
+
+priv fn omp_choices(setup: gush.core.Setup) -> Vec<str> {
+    let mode = match setup.permission { .AskFirst | .PlanOnly => "always-ask", .EditFreely => "write", .FullAccess => "yolo" }
+    let args: Vec<str> = ["--approval-mode", mode]
+    if !setup.model.is_empty() { args.push("--model"); args.push(setup.model.clone()) }
+    args
+}
+
+/// OpenCode does nearly everything without asking unless its settings say otherwise, and it has no flag for that.
+/// The rules go on its own two agents, whose rules come last and so win over looser ones in the person's settings.
+/// Its helpers can't ask: a question from one never gets out of OpenCode and the turn hangs for good. So whatever
+/// would need a question is refused to a helper, and the main agent has to do it itself.
+priv fn opencode_rules(p: gush.core.Permission) -> EnvVar {
+    let (edit, run) = match p { .AskFirst => ("ask", "ask"), .EditFreely => ("allow", "ask"), .PlanOnly => ("deny", "ask"), .FullAccess => ("allow", "allow") }
+    let own = opencode_rule(edit, run)
+    let helper = opencode_rule(if edit == "ask" { "deny" } else { edit }, if run == "ask" { "deny" } else { run })
+    let agents = "{\"build\":{$own},\"plan\":{$own},\"general\":{$helper},\"explore\":{$helper}}"
+    EnvVar { name: "OPENCODE_CONFIG_CONTENT", value: "{$helper,\"agent\":$agents}" }
+}
+
+priv fn opencode_rule(edit: str, run: str) -> str {
+    "\"permission\":{\"edit\":\"$edit\",\"bash\":\"$run\",\"webfetch\":\"$run\",\"external_directory\":\"$run\",\"doom_loop\":\"$run\"}"
+}
+
+priv fn acp_request(mut t: Talk, what: CallKind, method: str, params: str) -> str {
+    let id = number_call(mut t, what)
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${quoted(method)},\"params\":$params}"
+}
+
+priv fn acp_hello(mut t: Talk) -> Vec<str> {
+    [acp_request(mut t, .Hello, "initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{},\"clientInfo\":{\"name\":\"gush\",\"title\":\"Gush\",\"version\":\"${gush.core.VERSION}\"}}")]
+}
+
+/// Opens the conversation. An earlier one is resumed quietly where the agent can; `session/load` works too, but
+/// first plays the whole conversation back, which is ignored because Gush keeps its own.
+priv fn acp_start(mut t: Talk, mut h: Heard) {
+    let servers = if t.tools.any() { "{\"name\":\"gush\",\"command\":${quoted(t.tools.program)},\"args\":[\"tools\"],\"env\":[{\"name\":\"${gush.core.THREAD_ENV}\",\"value\":${quoted(t.tools.key)}},{\"name\":\"${gush.core.DATA_ENV}\",\"value\":${quoted(t.tools.data)}}]}" } else { "" }
+    let place = "\"cwd\":${quoted(t.setup.folder)},\"mcpServers\":[$servers]"
+    if t.tools.any() && t.setup.agent == .Antigravity { place.push(",\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":${quoted(INSIDE)}}}}") }
+    t.settings_done = 0
+    if t.session.is_empty() {
+        h.replies.push(acp_request(mut t, .Start, "session/new", "{$place}"))
+        return
+    }
+    t.replaying = true
+    let method = if t.can_resume { "session/resume" } else { "session/load" }
+    let session = quoted(t.session)
+    h.replies.push(acp_request(mut t, .Start, method, "{\"sessionId\":$session,$place}"))
+}
+
+priv fn acp_send(mut t: Talk, text: str, mut h: Heard) {
+    let params = "{\"sessionId\":${quoted(t.session)},\"prompt\":[{\"type\":\"text\",\"text\":${quoted(text)}}]}"
+    h.replies.push(acp_request(mut t, .Turn, "session/prompt", params))
+}
+
+/// Open questions have to be answered as cancelled too, or the turn never ends.
+priv fn acp_stop(mut t: Talk) -> Vec<str> {
+    let out: Vec<str> = ["{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${quoted(t.session)}}}"]
+    for a in t.asks { out.push(acp_picked(a.call, "")) }
+    out
+}
+
+/// The answer to a question. No option means it was cancelled.
+priv fn acp_picked(id: str, option: str) -> str {
+    let outcome = if option.is_empty() { "{\"outcome\":\"cancelled\"}" } else { "{\"outcome\":\"selected\",\"optionId\":${quoted(option)}}" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":$outcome}}"
+}
+
+priv fn acp_take(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let method = text_at(v, ["method"])
+    let id = json_at(v, ["id"])
+    if method.is_empty() {
+        if !id.is_empty() { acp_answered(mut t, v, mut h) }
+    } else if method == "session/update" {
+        // Some say this before the earlier conversation is in.
+        if text_at(v, ["params", "update", "sessionUpdate"]) == "available_commands_update" { h.skills = .Some(acp_skills(part_at(v, ["params", "update"]))); return }
+        if t.replaying || text_at(v, ["params", "sessionId"]) != t.session { return }
+        acp_update(mut t, part_at(v, ["params", "update"]), mut h)
+    } else if method == "session/request_permission" && !id.is_empty() {
+        acp_asks(mut t, v, id, mut h)
+    } else if method == "$$/cancel_request" {
+        withdraw_ask(mut t, mut h, json_at(v, ["params", "requestId"]))
+    } else if !id.is_empty() {
+        // OpenCode offers each edit to the editor it thinks it's in, then makes the change itself.
+        h.replies.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Gush doesn't offer this\"}}")
+    }
+}
+
+priv fn acp_answered(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let what = answered_call(mut t, number_at(v, ["id"])) ?? return
+    let failed = v.get_view("error").is_some()
+    let problem = if failed { plain_problem(t, text_at(v, ["error", "message"])) } else { "" }
+    match what {
+        .Hello => {
+            if failed { cannot_start(mut t, mut h, problem); return }
+            t.can_resume = !json_at(v, ["result", "agentCapabilities", "sessionCapabilities", "resume"]).is_empty()
+            acp_start(mut t, mut h)
+        }
+        .Start => {
+            t.replaying = false
+            if failed { cannot_start(mut t, mut h, problem); return }
+            let session = text_at(v, ["result", "sessionId"])
+            if !session.is_empty() { t.session = session }
+            acp_settle(mut t, list_at(v, ["result", "configOptions"]), mut h)
+        }
+        .Setting { must } => {
+            if failed && must { cannot_start(mut t, mut h, problem); return }
+            if failed { h.happenings.push(.Notice { text: "${t.setup.agent.title()} didn't take a setting: $problem" }) }
+            acp_settle(mut t, list_at(v, ["result", "configOptions"]), mut h)
+        }
+        .Turn => {
+            if failed { end_turn(mut t, mut h, false, problem); return }
+            let why = text_at(v, ["result", "stopReason"])
+            let name = t.setup.agent.title()
+            let said = match why {
+                "refusal" => "The model refused to go on."
+                "max_tokens" => "The model ran out of room for its answer."
+                "max_turn_requests" => "$name reached its limit of steps for one turn."
+                _ => ""
+            }
+            end_turn(mut t, mut h, why == "cancelled", said)
+        }
+        .Stop => ()
+    }
+}
+
+/// Sets the model, then the mode, then the effort, each after the one before: the choices of a later one can
+/// depend on an earlier one. `options` is what the agent offers now.
+priv fn acp_settle(mut t: Talk, options: [std.json.Value], mut h: Heard) {
+    while t.settings_done < 3 {
+        let step = t.settings_done
+        t.settings_done += 1
+        let category = ["model", "mode", "thought_level"][step].clone()
+        let option = acp_option(options, category)
+        let now = text_at(option, ["currentValue"])
+        let want = match step { 0 => t.setup.model.clone(), 1 => acp_mode(t.setup, option), _ => t.setup.effort.clone() }
+        if want.is_empty() || want == now { continue }
+        let offered = false
+        for o in list_at(option, ["options"]) { if text_at(o, ["value"]) == want { offered = true } }
+        if !offered {
+            let name = t.setup.agent.title()
+            // Oh My Pi was given its model when it started, and takes a short name for it.
+            if step == 0 && t.setup.agent == .OhMyPi { continue }
+            if step == 0 { cannot_start(mut t, mut h, "$name doesn't have the model $want."); return }
+            if step == 1 { cannot_start(mut t, mut h, "$name doesn't have its $want mode, which this permission needs."); return }
+            h.happenings.push(.Notice { text: "$name doesn't offer $want effort with this model, so it uses its own." })
+            continue
+        }
+        let params = "{\"sessionId\":${quoted(t.session)},\"configId\":${quoted(text_at(option, ["id"]))},\"value\":${quoted(want)}}"
+        h.replies.push(acp_request(mut t, .Setting { must: step < 2 }, "session/set_config_option", params))
+        return
+    }
+    t.model = text_at(acp_option(options, "model"), ["currentValue"])
+    if t.model.is_empty() { t.model = t.setup.model.clone() }
+    t.ready = true
+    h.happenings.push(.Began { session: t.session.clone(), model: t.model.clone() })
+    give_next(mut t, mut h)
+}
+
+priv fn acp_option(options: [std.json.Value], category: str) -> std.json.Value {
+    for o in options { if text_at(o, ["category"]) == category { return o.clone() } }
+    std.json.Value.Null
+}
+
+/// OpenCode's rules are set on its own `build` agent, so nothing else will do. Elsewhere, a resumed conversation
+/// can still be in plan mode from before, so leaving it has to be asked for as well.
+priv fn acp_mode(setup: gush.core.Setup, option: std.json.Value) -> str {
+    if setup.permission == .PlanOnly { return "plan" }
+    if setup.agent == .OpenCode { return "build" }
+    if setup.agent == .Antigravity { return if setup.permission == .EditFreely { "accept-edits" } else { "default" } }
+    if text_at(option, ["currentValue"]) != "plan" { return "" }
+    for o in list_at(option, ["options"]) {
+        let value = text_at(o, ["value"])
+        if value != "plan" { return value }
+    }
+    ""
+}
+
+priv fn acp_update(mut t: Talk, u: std.json.Value, mut h: Heard) {
+    let kind = text_at(u, ["sessionUpdate"])
+    if kind == "agent_message_chunk" || kind == "agent_thought_chunk" {
+        let more = text_at(u, ["content", "text"])
+        if more.is_empty() { return }
+        let id = text_at(u, ["messageId"])
+        if id.is_empty() {
+            // Not every agent names its messages. Whatever comes without a break belongs together.
+            if t.apart { t.part += 1; t.apart = false }
+            id = "${t.message}/${t.part}"
+        }
+        h.happenings.push(if kind == "agent_message_chunk" { gush.core.Happening.Said { id, more } } else { gush.core.Happening.Thought { id: "$id/t", more } })
+    } else if kind == "tool_call" || kind == "tool_call_update" {
+        t.apart = true
+        acp_step(mut t, u, mut h)
+    } else if kind == "usage_update" {
+        // OpenCode says 0 after a stopped turn, which isn't true.
+        let tokens = number_at(u, ["used"])
+        if tokens == 0 { return }
+        t.tokens = tokens
+        t.limit = number_at(u, ["size"])
+        h.happenings.push(.Used { tokens, limit: t.limit, cost_usd: money_at(u, ["cost", "amount"]) })
+    }
+}
+
+/// Adds what an update says about a step to what was known. OpenCode names a step before saying what it's about,
+/// and Oh My Pi only says which file an edit is for later on.
+priv fn acp_known(t: Talk, u: std.json.Value) -> gush.core.Step {
+    let had = step_of(t, text_at(u, ["toolCallId"])) ?? gush.core.Step { kind: .Tool, what: "" }
+    let kind = match text_at(u, ["kind"]) {
+        "read" => gush.core.StepKind.Read
+        "search" => gush.core.StepKind.Search
+        "edit" | "delete" | "move" => gush.core.StepKind.Edit
+        "execute" => gush.core.StepKind.Run
+        "fetch" => gush.core.StepKind.Web
+        "" => had.kind
+        _ => gush.core.StepKind.Tool
+    }
+    let input = part_at(u, ["rawInput"])
+    if text_at(u, ["name"]) == "call_mcp_tool" && !text_at(input, ["ToolName"]).is_empty() { return gush.core.Step { kind: .Tool, what: "${text_at(input, ["ServerName"])}: ${text_at(input, ["ToolName"])}" } }
+    let what = match kind {
+        .Run => any_text(input, ["command", "code", "CommandLine"])
+        .Read | .Edit => {
+            let path = any_text(input, ["filePath", "filepath", "file_path", "Path"])
+            for l in list_at(u, ["locations"]) { if path.is_empty() { path = text_at(l, ["path"]) } }
+            for c in list_at(u, ["content"]) { if path.is_empty() { path = text_at(c, ["path"]) } }
+            if path.is_empty() { path = text_at(input, ["path"]) }
+            near(t.setup.folder, path)
+        }
+        .Search => any_text(input, ["pattern", "query", "Query", "Pattern"])
+        .Web => any_text(input, ["url", "query", "Url", "Query"])
+        .Tool | .Answer => text_at(u, ["title"])
+    }
+    gush.core.Step { kind, what: if what.is_empty() { had.what } else { what } }
+}
+
+/// Whether this is about the agent's own helpers, and what it says about them.
+priv fn acp_helper(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -> bool {
+    match t.setup.agent {
+        .OhMyPi => omp_helpers(mut t, id, u, mut h)
+        .OpenCode => opencode_helper(mut t, id, u, mut h)
+        .Antigravity => agy_helper(mut t, id, u, mut h)
+        _ => false
+    }
+}
+
+/// One call can start several, and they go on after it's answered. Later the same call tells how each is doing, and `wait` has
+/// their whole answers.
+priv fn omp_helpers(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -> bool {
+    let name = text_at(u, ["name"])
+    if name == "wait" { let _ = t.asides.insert(id.clone()) }
+    if name == "task" || !list_at(u, ["rawInput", "tasks"]).is_empty() { let _ = t.asides.insert(id.clone()) }
+    if !t.asides.contains(id) { return false }
+    for p in list_at(u, ["rawOutput", "details", "progress"]) {
+        let own = text_at(p, ["id"])
+        let status = text_at(p, ["status"])
+        if own.is_empty() { continue }
+        let task = any_text(p, ["assignment", "task"])
+        begin_helper(mut t, mut h, own, gush.core.Helper { agent: .OhMyPi, name: plain_name(own), task, model: omp_model(text_at(p, ["resolvedModel"])), effort: text_at(p, ["resolvedThinkingLevel"]) })
+        let recent = list_at(p, ["recentTools"])
+        if !recent.is_empty() { helper_does(mut t, mut h, own, omp_doing(recent[0])) }
+        // The newest line comes first.
+        let lines: Vec<str> = []
+        for l in list_at(p, ["recentOutput"]) { lines.insert(0, l.as_str() ?? "") ?? () }
+        match status {
+            "completed" => end_helper(mut t, mut h, own, std.text.join(lines, "\n"), "", false)
+            "failed" | "error" => end_helper(mut t, mut h, own, "", both(text_at(p, ["error"]), if lines.is_empty() { "It didn't say what went wrong." } else { lines[lines.len() - 1].clone() }), false)
+            "aborted" | "cancelled" => end_helper(mut t, mut h, own, "", "", true)
+            _ => ()
+        }
+    }
+    for r in list_at(u, ["rawOutput", "details", "results"]) { end_helper(mut t, mut h, text_at(r, ["id"]), text_at(r, ["output"]), text_at(r, ["error"]), true_at(r, ["aborted"])) }
+    for j in list_at(u, ["rawOutput", "details", "jobs"]) {
+        let whole = between(text_at(j, ["resultText"]), "<output>", "</output>")
+        if !whole.is_empty() { end_helper(mut t, mut h, text_at(j, ["id"]), whole, "", false) }
+    }
+    // A call that failed before there was anyone to show.
+    if text_at(u, ["status"]) == "failed" && name != "wait" && !t.helpers.any({ o => !o.over }) { return false }
+    true
+}
+
+/// "openrouter/meta/muse-ember-1.1:low" without the effort.
+priv fn omp_model(name: str) -> str {
+    let at = name.rfind(":") ?? return name.clone()
+    let levels: Vec<str> = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    if levels.contains(name[at + 1..name.len()].clone()) { name[0..at].clone() } else { name.clone() }
+}
+
+priv fn omp_doing(tool: std.json.Value) -> str {
+    let what = text_at(tool, ["args"])
+    let kind = match text_at(tool, ["tool"]) { "read" => gush.core.StepKind.Read, "grep" | "find" | "ast_grep" => gush.core.StepKind.Search, "edit" | "write" => gush.core.StepKind.Edit, "bash" => gush.core.StepKind.Run, "web_search" | "fetch" => gush.core.StepKind.Web, _ => gush.core.StepKind.Tool }
+    gush.core.step_doing(gush.core.Step { kind, what: if what.is_empty() || kind == .Tool { text_at(tool, ["tool"]) } else { first_line(what) } })
+}
+
+priv fn opencode_helper(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -> bool {
+    let task = text_at(u, ["rawInput", "prompt"])
+    let named = text_at(u, ["title"]) == "task" && text_at(u, ["kind"]) == "think"
+    if !t.asides.contains(id) {
+        if !named && (task.is_empty() || text_at(u, ["rawInput", "subagent_type"]).is_empty()) { return false }
+        let _ = t.asides.insert(id.clone())
+    }
+    if !task.is_empty() {
+        let name = text_at(u, ["rawInput", "description"])
+        begin_helper(mut t, mut h, id, gush.core.Helper { agent: .OpenCode, name: if name.is_empty() { "Helper" } else { name }, task })
+    }
+    let status = text_at(u, ["status"])
+    if status != "completed" && status != "failed" { return true }
+    if helper_of(t, id) is .Some(known) {
+        let model = text_at(u, ["rawOutput", "metadata", "model", "modelID"])
+        if !model.is_empty() { known.model = "${text_at(u, ["rawOutput", "metadata", "model", "providerID"])}/$model"; begin_helper(mut t, mut h, id, known) }
+    }
+    let said = text_at(u, ["rawOutput", "output"])
+    let answer = between(said, "<task_result>", "</task_result>")
+    end_helper(mut t, mut h, id, if answer.is_empty() { said } else { answer }, if status == "failed" && !t.stopping { acp_failure(u) } else { "" }, status == "failed" && t.stopping)
+    true
+}
+
+/// It only says that it starts one. What came of it is in the agent's own words, so the card closes with the turn.
+priv fn agy_helper(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -> bool {
+    if text_at(u, ["name"]) != "invoke_subagent" && !t.asides.contains(id) { return false }
+    let _ = t.asides.insert(id.clone())
+    let task = text_at(u, ["rawInput", "Prompt"])
+    if !task.is_empty() { begin_helper(mut t, mut h, id, gush.core.Helper { agent: .Antigravity, name: plain_name(text_at(u, ["rawInput", "Role"])), task }) }
+    if text_at(u, ["status"]) == "failed" { end_helper(mut t, mut h, id, "", acp_failure(u), false) }
+    true
+}
+
+/// Which of Gush's own tools a question is about, or "". Names alone would be easy to borrow, so the whole shape has to fit.
+priv fn acp_our_tool(t: Talk, call: std.json.Value) -> str {
+    if !t.tools.any() { return "" }
+    let tool = match t.setup.agent {
+        .OhMyPi => { let title = text_at(call, ["title"]); if title.starts_with("gush/") && text_at(call, ["toolCallId"]).starts_with("omp-side:") { title["gush/".len()..title.len()].clone() } else { "" } }
+        .Antigravity => if text_at(call, ["name"]) == "call_mcp_tool" && text_at(call, ["rawInput", "ServerName"]) == "gush" { text_at(call, ["rawInput", "ToolName"]) } else { "" }
+        .OpenCode => { let title = text_at(call, ["title"]); if title.starts_with("gush_") { title["gush_".len()..title.len()].clone() } else { "" } }
+        _ => ""
+    }
+    if our_tools().contains(tool) { tool } else { "" }
+}
+
+priv fn acp_step(mut t: Talk, u: std.json.Value, mut h: Heard) {
+    let id = text_at(u, ["toolCallId"])
+    if id.is_empty() || acp_helper(mut t, id, u, mut h) { return }
+    let status = text_at(u, ["status"])
+    let step = acp_known(t, u)
+    acp_keep(mut t, id, step, u)
+    if status != "completed" && status != "failed" {
+        if !step.what.is_empty() { begin_step(mut t, mut h, id, step) }
+        return
+    }
+    if step.what.is_empty() { step.what = text_at(u, ["title"]) }
+    if step.what.is_empty() { step.what = "Something it didn't name" }
+    let code = std.num.max(number_at(u, ["rawOutput", "metadata", "exit"]), number_at(u, ["rawOutput", "exit_code"]))
+    if status == "failed" || code > 0 {
+        step.failed = true
+        step.note = if was_refused(t, id) { "Refused" } else if t.stopping { "Stopped" } else if code > 0 { "Exit code $code" } else { first_line(acp_failure(u)) }
+    } else if step.kind == .Edit {
+        let (added, removed) = acp_counts(u)
+        step.added = added
+        step.removed = removed
+    }
+    end_step(mut t, mut h, id, step)
+}
+
+/// Remembers a step that isn't clear enough to show yet, and exactly what it would do.
+priv fn acp_keep(mut t: Talk, id: str, step: gush.core.Step, u: std.json.Value) {
+    let exact = acp_exact(u)
+    for s in mut t.steps {
+        if s.id == id {
+            s.step = step.clone()
+            if !exact.is_empty() { s.exact = exact.clone() }
+            return
+        }
+    }
+    t.steps.push(OpenStep { id: id.clone(), step: step.clone(), exact })
+}
+
+/// Exactly what a step would do, whole, or "" when the agent hasn't said.
+priv fn acp_exact(u: std.json.Value) -> str {
+    let input = part_at(u, ["rawInput"])
+    let command = any_text(input, ["command", "CommandLine"])
+    if !command.is_empty() { return command }
+    let code = text_at(input, ["code"])
+    if !code.is_empty() { return both(text_at(input, ["language"]), code) }
+    let diff = text_at(input, ["diff"])
+    if !diff.is_empty() { return diff }
+    let edit = text_at(input, ["input"])
+    if !edit.is_empty() { return edit }
+    let changes = ""
+    for c in list_at(u, ["content"]) {
+        if text_at(c, ["type"]) == "diff" { changes = both(changes, change_said(text_at(c, ["path"]), text_at(c, ["oldText"]), text_at(c, ["newText"]))) }
+    }
+    if !changes.is_empty() { return changes }
+    if input is .Object { keys, .. } && keys.len() > 0 { input.encode() } else { "" }
+}
+
+priv fn acp_counts(u: std.json.Value) -> (u64, u64) {
+    let diff = text_at(u, ["rawOutput", "metadata", "diff"])
+    if diff.is_empty() { diff = text_at(u, ["rawOutput", "details", "diff"]) }
+    if !diff.is_empty() { return count_changes(diff) }
+    let added: u64 = 0
+    let removed: u64 = 0
+    for c in list_at(u, ["content"]) {
+        if text_at(c, ["type"]) != "diff" { continue }
+        // A file that's new or now empty has no lines on that side, not one empty line.
+        let (before, after) = (text_at(c, ["oldText"]), text_at(c, ["newText"]))
+        let old: Vec<str> = if before.is_empty() { [] } else { lines_of(before) }
+        let new: Vec<str> = if after.is_empty() { [] } else { lines_of(after) }
+        let top: u64 = 0
+        while top < old.len() && top < new.len() && old[top] == new[top] { top += 1 }
+        let end: u64 = 0
+        while top + end < old.len() && top + end < new.len() && old[old.len() - 1 - end] == new[new.len() - 1 - end] { end += 1 }
+        added += new.len() - top - end
+        removed += old.len() - top - end
+    }
+    (added, removed)
+}
+
+priv fn acp_failure(u: std.json.Value) -> str {
+    let said = text_at(u, ["rawOutput", "error"])
+    for c in list_at(u, ["rawOutput", "content"]) { if said.is_empty() { said = text_at(c, ["text"]) } }
+    for c in list_at(u, ["content"]) { if said.is_empty() { said = text_at(c, ["content", "text"]) } }
+    said
+}
+
+priv fn acp_asks(mut t: Talk, v: std.json.Value, id: str, mut h: Heard) {
+    let call = part_at(v, ["params", "toolCall"])
+    let tool = text_at(call, ["toolCallId"])
+    let once = ""
+    let always = ""
+    let no = ""
+    for o in list_at(v, ["params", "options"]) {
+        let option = text_at(o, ["optionId"])
+        match text_at(o, ["kind"]) { "allow_once" => once = option, "allow_always" => always = option, "reject_once" => no = option, _ => () }
+    }
+    if t.stopping { h.replies.push(acp_picked(id, "")); return }
+    if !acp_our_tool(t, call).is_empty() && !once.is_empty() { h.replies.push(acp_picked(id, once)); return }
+    let step = acp_known(t, call)
+    let known = acp_exact(call)
+    if !tool.is_empty() {
+        acp_keep(mut t, tool, step, call)
+        for s in t.steps { if s.id == tool { known = s.exact.clone() } }
+        if !step.what.is_empty() { begin_step(mut t, mut h, tool, step) }
+    }
+    let name = t.setup.agent.title()
+    let title = if step.what.is_empty() { "Let $name do this?" } else { question_for(step) }
+    let said = text_at(call, ["title"])
+    let command = if known.is_empty() { "$name didn't say exactly what: ${if said.is_empty() { json_at(v, ["params"]) } else { said }}" } else { known }
+    // Oh My Pi's edits don't always start with the file they're for.
+    if step.kind == .Edit && !step.what.is_empty() && !command.contains(step.what) { command = "${step.what}\n$command" }
+    let why = ""
+    let folder = any_text(part_at(call, ["rawInput"]), ["workdir", "cwd"])
+    if step.kind == .Run && !folder.is_empty() && !is_same_folder(folder, t.setup.folder) { why = "It would run in $folder" }
+    // It numbers its questions from 0 every time it starts, so the step's name keeps them apart.
+    let ask = "$tool/$id"
+    h.happenings.push(.Asked { id: ask.clone(), title, command, why, can_always: !always.is_empty() })
+    t.asks.push(OpenAsk {
+        id: ask, call: id.clone(), step: tool, once: acp_picked(id, once)
+        always: if always.is_empty() { "" } else { acp_picked(id, always) }, no: acp_picked(id, no)
+    })
+}

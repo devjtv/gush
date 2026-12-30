@@ -1,0 +1,62 @@
+namespace gush.terminal
+
+priv fn list() -> gush.core.ModelList {
+    gush.core.ModelList { agent: .Claude, models: [
+        gush.core.Model { id: "claude-opus-5-6", name: "Opus 5.6", efforts: ["low", "high", "xhigh"] }, gush.core.Model { id: "claude-opus-4-9", name: "Opus 4.9", older: true }
+        gush.core.Model { id: "claude-sonnet-5-6", name: "Sonnet 5.6" }, gush.core.Model { id: "claude-sonnet-5-6-long", name: "Sonnet 5.6 long" }
+    ] }
+}
+
+priv fn why(r: Result<gush.core.Model, Wrong>) -> str { match r { .Err(Wrong { why }) => why.clone(), .Ok(m) => "took ${m.id}" } }
+
+test "a model by what people call it" {
+    let l = list()
+    for word in ["claude-opus-5-6", "Opus 5.6", "opus", "OPUS 5.6"] { assert model_called(l, word)?.id == "claude-opus-5-6" }
+    // The exact name wins over one that only begins like it.
+    assert model_called(l, "sonnet 5.6")?.id == "claude-sonnet-5-6"
+    assert why(try model_called(l, "sonnet")) == "Claude Code has 2 models that fit \"sonnet\". Closest: claude-sonnet-5-6, claude-sonnet-5-6-long. All of them: gush agents claude"
+    assert why(try model_called(l, "opus7")).contains("no model called \"opus7\". Closest: claude-opus-5-6.")
+    assert why(try model_called(l, "grok")) == "Claude Code has no model called \"grok\". All of them: gush agents claude"
+}
+
+test "efforts and permissions in the words people use" {
+    let m = list().models[0].clone()
+    assert effort_called(m, "Extra high")? == "xhigh" && effort_called(m, "LOW")? == "low"
+    assert (try effort_called(m, "medium")) is .Err(Wrong { why }) && why.contains("low, high, xhigh")
+    assert permission_called("Full")? == .FullAccess
+    for a in AGENTS { assert agent_called(agent_word(a))? == a && agent_called(a.title())? == a }
+}
+
+test "nothing an agent says can act on the terminal" {
+    assert plain("a\u{1b}[31mb\u{7}\u{9b}2J\tc\r\nd\u{202e}e") == "ab2J\tc\nde"
+    assert short("one\n two   three", 9) == "one two…"
+}
+
+test "columns line up, also with letters that take more bytes" {
+    assert table([["a", "", "né"], ["bbb", "", "c"]]) == "a    né\nbbb  c\n"
+}
+
+test "a thread by its name, and what it's doing" {
+    let l = gush.core.List {}
+    for (id, title) in [("a", "Fix login"), ("b", "Fix logout"), ("c", "Readme")] { let _ = l.change(.Thread { thread: gush.core.ListedThread { id: id.clone(), title: title.clone(), folder: "/w", agent: .Pi } }) }
+    assert thread_called(l, "T2")?.id == "b" && thread_called(l, "readme")?.id == "c"
+    assert (try thread_called(l, "fix")) is .Err(Wrong { why }) && why.contains("t1, t2")
+    let t = l.threads[0].clone()
+    t.last = 4
+    assert doing_word(t) == "done"
+    t.paused_ms = 9
+    assert doing_word(t) == "waits for its limit"
+}
+
+test "every page and every command's examples are there" {
+    for t in TOPICS { assert guide_page(t.0)?.len() > 200 }
+    assert guide_page("choosing")?.contains("never asks")
+    assert examples_for("models") == examples_for("agents") && examples_for("nothing").is_empty()
+}
+
+test "what happens reads well as it comes in" {
+    let s = Shown {}
+    let out = ""
+    for h in [gush.core.Happening.Said { id: "a", more: "Looking" }, .StepEnded { id: "1", step: gush.core.Step { kind: .Read, what: "src/a.ts" } }, .Said { id: "b", more: "Done" }, .Ended { stopped: false, problem: "" }] { out.push(s.piece(h)) }
+    assert out == "\nLooking\n  read src/a.ts\n\nDone\n"
+}

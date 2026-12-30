@@ -1,0 +1,397 @@
+/// Things no recording shows, with made-up messages: bad input, bad timing, and an agent that dies.
+namespace gush.harness
+
+priv fn hear(mut t: Talk, lines: [str]) -> str {
+    let all: Vec<gush.core.Happening> = []
+    for line in lines { for x in t.take(line).happenings { all.push(x.clone()) } }
+    told(all)
+}
+
+/// An agent that's ready for work, with everything it was sent so far thrown away.
+priv fn ready(agent: gush.core.Agent) -> Talk {
+    let t = Talk.new(a_setup(agent))
+    let _ = t.hello()
+    match agent {
+        .Claude => { let _ = t.take("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"m\"}") }
+        .Codex => { let _ = hear(mut t, ["{\"id\":1,\"result\":{}}", "{\"id\":2,\"result\":{\"thread\":{\"id\":\"s1\"},\"model\":\"m\"}}"]) }
+        .Pi => { let _ = hear(mut t, [PI_LOADED, PI_READY]) }
+        .Antigravity => { let _ = hear(mut t, ["{\"id\":1,\"result\":{}}", ACP_READY.replace("build", "default")]) }
+        _ => { let _ = hear(mut t, ["{\"id\":1,\"result\":{}}", ACP_READY]) }
+    }
+    t
+}
+
+priv const ACP_READY: str = "{\"id\":2,\"result\":{\"sessionId\":\"s1\",\"configOptions\":[{\"id\":\"mode\",\"category\":\"mode\",\"currentValue\":\"build\",\"options\":[{\"value\":\"build\"}]}]}}"
+
+priv const PI_LOADED: str = "{\"type\":\"extension_ui_request\",\"id\":\"u\",\"method\":\"setStatus\",\"statusKey\":\"gush\",\"statusText\":\"asks:all\"}"
+priv const PI_READY: str = "{\"id\":\"1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{\"model\":{\"id\":\"m\",\"provider\":\"p\"},\"sessionId\":\"s1\"}}"
+
+priv const TALKERS: [gush.core.Agent; 6] = [.Claude, .Codex, .OpenCode, .OhMyPi, .Pi, .Antigravity]
+
+priv fn many(text: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times { out.push(text) }
+    out
+}
+
+test "words that aren't JSON become a notice, and the talk goes on" {
+    for a in TALKERS {
+        let t = ready(a)
+        assert !t.say("m1", "hello").is_empty()
+        assert hear(mut t, ["{\"type\":\"assis"]) == "notice: ${a.title()} sent something Gush couldn't read: {\"type\":\"assis"
+        assert hear(mut t, ["Warning: update available"]).starts_with("notice: ")
+        assert hear(mut t, [many("[", 5000)]).starts_with("notice: ")
+        assert hear(mut t, ["", "   "]) == ""
+        assert t.working
+    }
+}
+
+test "messages of an unknown kind or shape are left alone" {
+    let odd: Vec<str> = [
+        "null", "7", "\"text\"", "[]", "{}", "{\"type\":\"brand_new\"}", "{\"type\":7}", "{\"method\":\"brand/new\",\"params\":[1,2]}",
+        "{\"type\":\"assistant\"}", "{\"type\":\"assistant\",\"message\":{\"content\":\"text\"}}", "{\"type\":\"user\",\"message\":{\"content\":[null,3,{}]}}",
+        "{\"type\":\"stream_event\",\"event\":null}", "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":-1}}",
+        "{\"method\":\"item/started\",\"params\":{\"item\":3}}", "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"fileChange\",\"changes\":\"x\"}}}",
+        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\"}}}",
+        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"plan\",\"entries\":[]}}}",
+        "{\"id\":999,\"result\":{}}", "{\"id\":\"x\",\"error\":{\"message\":\"no\"}}", "{\"type\":\"control_cancel_request\",\"request_id\":\"none\"}",
+    ]
+    for a in TALKERS {
+        let t = ready(a)
+        std.test.assert_eq(a.title(), hear(mut t, odd), "")
+    }
+}
+
+test "something asked that Gush doesn't offer is turned down, not left waiting" {
+    let c = ready(.Codex)
+    assert c.take("{\"id\":4,\"method\":\"item/tool/call\",\"params\":{}}").replies[0].contains("\"id\":4,\"error\"")
+    let o = ready(.OpenCode)
+    assert o.take("{\"id\":\"q\",\"method\":\"terminal/create\",\"params\":{}}").replies[0].contains("\"id\":\"q\",\"error\"")
+    let k = ready(.Claude)
+    assert k.take("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"hook_callback\"}}").replies[0].contains("\"subtype\":\"error\",\"request_id\":\"r\"")
+}
+
+test "a message waits until the agent is ready, and the next until the turn is over" {
+    let t = Talk.new(a_setup(.Codex))
+    assert t.hello().len() == 1
+    assert t.say("m1", "first").is_empty()
+    let h = t.take("{\"id\":1,\"result\":{}}")
+    assert h.replies.len() == 2
+    assert h.replies[1].contains("thread/start")
+    let begun = t.take("{\"id\":2,\"result\":{\"thread\":{\"id\":\"s1\"},\"model\":\"m\"}}")
+    assert begun.replies.len() == 1
+    assert begun.replies[0].contains("first")
+    assert t.say("m2", "second").is_empty()
+    let over = t.take("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"s1\",\"turn\":{\"id\":\"x\",\"status\":\"completed\"}}}")
+    assert told(over.happenings) == "done"
+    assert over.replies[0].contains("second")
+}
+
+test "stopping before the agent is ready means the message never goes" {
+    let t = Talk.new(a_setup(.OpenCode))
+    let _ = t.hello()
+    assert t.say("m1", "first").is_empty()
+    assert t.stop().is_empty()
+    let _ = t.take("{\"id\":1,\"result\":{}}")
+    let h = t.take(ACP_READY)
+    assert told(h.happenings) == "began s1 with \nstopped"
+    assert h.replies.is_empty()
+    assert t.say("m2", "second").len() == 1
+}
+
+test "Codex is stopped as soon as it has named the turn" {
+    let t = ready(.Codex)
+    let _ = t.say("m1", "go")
+    assert t.stop().is_empty()
+    let h = t.take("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"s1\",\"turn\":{\"id\":\"x\"}}}")
+    assert h.replies.len() == 1
+    assert h.replies[0].contains("turn/interrupt")
+    assert h.replies[0].contains("\"turnId\":\"x\"")
+    assert t.stop().is_empty()
+}
+
+test "stopping with nothing going on does nothing" {
+    for a in TALKERS { let t = ready(a); assert t.stop().is_empty() }
+}
+
+test "an agent that dies ends its turn, its steps and its questions" {
+    let t = ready(.Claude)
+    let _ = t.say("m1", "go")
+    let _ = hear(mut t, [
+        "{\"type\":\"assistant\",\"message\":{\"id\":\"a\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"},\"tool_use_id\":\"t1\"}}",
+    ])
+    std.test.assert_eq("gone", told(t.gone("")), "settled no without a person\nends run ls FAILED: Not finished\nfailed: Claude Code closed before it was done.")
+    assert t.gone("").is_empty()
+    assert t.answer("r1", .Once).is_empty()
+}
+
+test "an agent that dies says why when that's known, even before it was ready" {
+    let t = Talk.new(a_setup(.Codex))
+    let _ = t.hello()
+    let _ = t.say("m1", "go")
+    assert told(t.gone("Codex isn't installed on this computer.")) == "failed: Codex isn't installed on this computer."
+}
+
+test "an agent that dies while idle is no news" {
+    for a in TALKERS { let t = ready(a); assert t.gone("exit code 1").is_empty() }
+}
+
+test "a failed start says why, and the next message tries again" {
+    let t = Talk.new(a_setup(.Codex))
+    let _ = t.hello()
+    let _ = t.say("m1", "go")
+    std.test.assert_eq("why", hear(mut t, ["{\"id\":1,\"result\":{}}", "{\"id\":2,\"error\":{\"code\":-32600,\"message\":\"You aren't signed in.\"}}"]), "failed: You aren't signed in.")
+    let again = t.say("m2", "go on")
+    assert again.len() == 1
+    assert again[0].contains("thread/start")
+    let h = t.take("{\"id\":3,\"result\":{\"thread\":{\"id\":\"s1\"},\"model\":\"m\"}}")
+    assert h.replies[0].contains("go on")
+}
+
+test "a question is answered once" {
+    let t = ready(.OhMyPi)
+    let _ = t.say("m1", "go")
+    let _ = t.take(ACP_ASK)
+    assert t.answer("t1/0", .No) == ["{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"n\"}}}"]
+    assert t.answer("t1/0", .Once).is_empty()
+    assert t.answer("unknown", .Once).is_empty()
+}
+
+priv const ACP_ASK: str = "{\"id\":0,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t1\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"ls\",\"cwd\":\"D:\\\\other\"}},\"options\":[{\"optionId\":\"y\",\"kind\":\"allow_once\"},{\"optionId\":\"n\",\"kind\":\"reject_once\"}]}}"
+
+test "a question says when only once is possible, and when it's for another folder" {
+    let t = ready(.OhMyPi)
+    let _ = t.say("m1", "go")
+    std.test.assert_eq("asks", hear(mut t, [ACP_ASK]), "begins run ls\nasks Run this command? [ls] [It would run in D:\\other] only once")
+}
+
+test "a long command is shown whole" {
+    let command = "echo ${many("0123456789", 3000)} && rm -rf build"
+    let said = quoted(command)
+    let k = ready(.Claude)
+    assert hear(mut k, ["{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":$said}}}"]).contains("[$command]")
+    let c = ready(.Codex)
+    assert hear(mut c, ["{\"id\":1,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"itemId\":\"i\",\"command\":$said,\"cwd\":\"C:/work/\"}}"]).contains("[$command] []")
+    let o = ready(.OpenCode)
+    assert hear(mut o, ["{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":{\"toolCallId\":\"i\",\"kind\":\"execute\",\"rawInput\":{\"command\":$said}},\"options\":[]}}"]).contains("[$command]")
+}
+
+test "a question that doesn't say what it's for says so" {
+    let o = ready(.OpenCode)
+    let asked = hear(mut o, ["{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":{\"toolCallId\":\"i\",\"title\":\"read\",\"kind\":\"read\",\"rawInput\":{}},\"options\":[]}}"])
+    std.test.assert_eq("asks", asked, "asks Let OpenCode do this? [OpenCode didn't say exactly what: read] [] only once")
+    let c = ready(.Codex)
+    assert hear(mut c, ["{\"id\":1,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"itemId\":\"i\"}}"]).contains("Codex didn't say exactly what")
+}
+
+test "always, for Claude Code, is only what was asked about" {
+    let t = ready(.Claude)
+    let _ = t.take(
+        "{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"make\"},\"permission_suggestions\":[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"make\"}],\"behavior\":\"allow\",\"destination\":\"localSettings\"},{\"type\":\"addDirectories\",\"directories\":[\"C:/\"],\"destination\":\"session\"},{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]}}"
+    )
+    let sent = t.answer("r", .Always)[0].clone()
+    assert sent.contains("\"updatedPermissions\":[{\"type\":\"addRules\",\"rules\":[{\"toolName\":\"Bash\",\"ruleContent\":\"make\"}],\"behavior\":\"allow\",\"destination\":\"session\"}]")
+    assert !sent.contains("acceptEdits")
+    assert !sent.contains("localSettings")
+}
+
+test "Claude Code is asked to put questions in a message" {
+    let t = ready(.Claude)
+    let h = t.take("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"input\":{}}}")
+    assert h.happenings.is_empty()
+    assert h.replies[0].contains("\"behavior\":\"deny\"")
+}
+
+test "leaving the sandbox, a plan and an unknown tool are spelled out" {
+    let t = ready(.Claude)
+    assert hear(mut t, ["{\"type\":\"control_request\",\"request_id\":\"a\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"x\",\"dangerouslyDisableSandbox\":true}}}"])
+        == "asks Run this command? [x] [This would run outside the sandbox.] only once"
+    assert hear(mut t, ["{\"type\":\"control_request\",\"request_id\":\"b\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"ExitPlanMode\",\"input\":{\"plan\":\"1. Do it\"}}}"])
+        == "asks Start on this plan? [1. Do it] [] only once"
+    assert hear(mut t, ["{\"type\":\"control_request\",\"request_id\":\"c\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"mcp__notes__find\",\"input\":{\"q\":1.50}}}"])
+        == "asks Use notes: find? [mcp__notes__find {\"q\":1.50}] [] only once"
+}
+
+priv fn piece(id: str, more: str) -> str {
+    "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"s1\",\"itemId\":\"$id\",\"delta\":${quoted(more)}}}"
+}
+
+test "text keeps its order when messages take turns" {
+    let t = ready(.Codex)
+    let out: Vec<gush.core.Happening> = []
+    for line in [piece("a", "one "), piece("a", "two "), piece("b", "three "), piece("a", "four é")] { for x in t.take(line).happenings { out.push(x.clone()) } }
+    assert out == [
+        gush.core.Happening.Said { id: "a", more: "one " }, gush.core.Happening.Said { id: "a", more: "two " },
+        gush.core.Happening.Said { id: "b", more: "three " }, gush.core.Happening.Said { id: "a", more: "four é" },
+    ]
+}
+
+test "an agent that doesn't name its messages still gets one for each" {
+    let t = ready(.OpenCode)
+    let _ = t.say("m1", "go")
+    let said = "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"a\"}}}}"
+    let did = "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"kind\":\"read\",\"rawInput\":{\"path\":\"x\"}}}}"
+    std.test.assert_eq("said", hear(mut t, [said.clone(), said.clone(), did, said.clone()]), "says: aa\nbegins read x\nsays: a")
+}
+
+test "what another conversation says is left out" {
+    let t = ready(.Codex)
+    let _ = t.say("m1", "go")
+    assert hear(mut t, [
+        "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"helper\",\"itemId\":\"a\",\"delta\":\"x\"}}",
+        "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"helper\",\"turn\":{\"id\":\"y\",\"status\":\"completed\"}}}",
+    ]) == ""
+    assert t.working
+}
+
+test "plan limits are mentioned once" {
+    let c = ready(.Codex)
+    let line = "{\"method\":\"account/rateLimits/updated\",\"params\":{\"rateLimits\":{\"primary\":{\"usedPercent\":85,\"windowDurationMins\":300},\"secondary\":{\"usedPercent\":100,\"windowDurationMins\":10080}}}}"
+    assert hear(mut c, [line.clone(), line.clone()]) == "notice: 85% of Codex's 5-hour limit is used.\nnotice: Codex's weekly limit is used up."
+    let k = ready(.Claude)
+    let full = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\"}}"
+    assert hear(mut k, [full.clone(), full.clone()]) == "notice: Claude's 5-hour limit is used up."
+}
+
+test "Codex asking for more access gives back exactly what it asked for" {
+    let t = ready(.Codex)
+    let h = t.take("{\"id\":5,\"method\":\"item/permissions/requestApproval\",\"params\":{\"itemId\":\"i\",\"permissions\":{\"network\":{\"enabled\":true}}}}")
+    assert told(h.happenings) == "asks Allow more access? [{\"network\":{\"enabled\":true}}] [] or always"
+    assert t.answer("i/5", .Once)[0] == "{\"id\":5,\"result\":{\"permissions\":{\"network\":{\"enabled\":true}},\"scope\":\"turn\"}}"
+}
+
+priv fn two_files(what: str, status: str) -> str {
+    "{\"method\":\"item/$what\",\"params\":{\"threadId\":\"s1\",\"item\":{\"type\":\"fileChange\",\"id\":\"i\",\"status\":\"$status\",\"changes\":[{\"path\":\"C:/work/a.txt\",\"kind\":{\"type\":\"add\"},\"diff\":\"one\\ntwo\\n\"},{\"path\":\"C:/work/b.txt\",\"kind\":{\"type\":\"delete\"},\"diff\":\"old\\n\"}]}}}"
+}
+
+test "Codex changing several files makes a step for each" {
+    let t = ready(.Codex)
+    let ask = "{\"id\":0,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"itemId\":\"i\"}}"
+    std.test.assert_eq("asks", hear(mut t, [two_files("started", "inProgress"), ask]),
+        "begins edit a.txt\nbegins edit b.txt\nasks Change a.txt? [New file: C:/work/a.txt\n+ one\n+ two\nDelete: C:/work/b.txt\n- old] [] or always")
+    let _ = t.answer("i/0", .No)
+    assert hear(mut t, [two_files("completed", "declined")]) == "ends edit a.txt FAILED: Refused\nends edit b.txt FAILED: Refused"
+    let u = ready(.Codex)
+    assert hear(mut u, [two_files("completed", "completed")]) == "begins edit a.txt\nends edit a.txt +2 -0\nbegins edit b.txt\nends edit b.txt +0 -1"
+}
+
+test "a command that fails says how" {
+    let t = ready(.Claude)
+    let _ = t.take("{\"type\":\"assistant\",\"message\":{\"id\":\"a\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"make\"}}]}}")
+    assert hear(mut t, ["{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":true,\"content\":\"Exit code 2\\nno rule\"}]}}"])
+        == "ends run make FAILED: Exit code 2"
+}
+
+test "an effort the model doesn't have is mentioned, and a missing plan mode stops the start" {
+    let s = a_setup(.OhMyPi)
+    s.effort = "max"
+    let t = Talk.new(s)
+    let _ = t.hello()
+    let _ = t.take("{\"id\":1,\"result\":{}}")
+    let offers = "{\"id\":2,\"result\":{\"sessionId\":\"s1\",\"configOptions\":[{\"id\":\"e\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[{\"value\":\"low\"}]}]}}"
+    assert hear(mut t, [offers.clone()]) == "notice: Oh My Pi doesn't offer max effort with this model, so it uses its own.\nbegan s1 with "
+    s.permission = .PlanOnly
+    let p = Talk.new(s)
+    let _ = p.hello()
+    let _ = p.say("m1", "go")
+    let _ = p.take("{\"id\":1,\"result\":{}}")
+    let h = p.take(offers)
+    assert told(h.happenings) == "failed: Oh My Pi doesn't have its plan mode, which this permission needs."
+    assert h.replies.is_empty()
+}
+
+test "each permission starts each agent the right way" {
+    let s = gush.core.Setup { thread: "t", agent: .Claude, folder: "C:\\work", model: "haiku", effort: "low", permission: .FullAccess, session: "abc" }
+    let claude = std.text.join(command_for(s).args, " ")
+    assert claude.ends_with("--permission-mode bypassPermissions --model haiku --effort low --resume abc")
+    assert terminal_for(s) == .Some(Launch { program: "claude", args: ["--permission-mode", "bypassPermissions", "--model", "haiku", "--effort", "low", "--resume", "abc"] })
+    s.permission = .PlanOnly
+    s.agent = .OhMyPi
+    assert command_for(s) == Launch { program: "omp", args: ["acp", "--approval-mode", "always-ask", "--model", "haiku"] }
+    assert terminal_for(s) == .Some(Launch { program: "omp", args: ["--session", "abc", "--approval-mode", "always-ask", "--model", "haiku"] })
+    s.agent = .OpenCode
+    assert terminal_for(s) is .Some(o) && std.text.join(o.args, " ") == "--session abc --model haiku --agent plan" && o.env.len() == 1
+    s.agent = .Codex
+    s.permission = .AskFirst
+    assert terminal_for(s) == .Some(Launch { program: "codex", args: ["resume", "--ask-for-approval", "on-request", "--sandbox", "read-only", "--model", "haiku", "abc"] })
+    assert command_for(s) == Launch { program: "codex", args: ["app-server"] }
+    s.session = ""
+    for a in TALKERS { s.agent = a; assert terminal_for(s).is_none() }
+}
+
+test "OpenCode asks unless told otherwise, and its helpers are refused instead" {
+    let rules = parsed(opencode_rules(.AskFirst).value)
+    assert text_at(rules, ["agent", "build", "permission", "bash"]) == "ask"
+    assert text_at(rules, ["agent", "build", "permission", "edit"]) == "ask"
+    assert text_at(rules, ["agent", "general", "permission", "bash"]) == "deny"
+    assert text_at(rules, ["permission", "edit"]) == "deny"
+    assert text_at(parsed(opencode_rules(.PlanOnly).value), ["agent", "plan", "permission", "edit"]) == "deny"
+    assert text_at(parsed(opencode_rules(.FullAccess).value), ["permission", "bash"]) == "allow"
+}
+
+test "paths are said from the project's folder" {
+    assert near("C:\\Work\\", "c:/work/src/a.txt") == "src/a.txt"
+    assert near("C:\\Work", "C:\\Workshop\\a.txt") == "C:\\Workshop\\a.txt"
+    assert near("C:\\Work", "C:\\Work") == "Work"
+    assert near("/home/me/app", "/home/me/app/é/b") == "é/b"
+    assert near("", "a.txt") == "a.txt"
+}
+
+test "text is never cut inside a letter" { assert start_of("ééé", 3) == "é…" }
+
+test "Pi gets no work until it has loaded what asks first, in the way this thread wants" {
+    for loaded in ["", PI_LOADED.replace("asks:all", "asks:none"), PI_LOADED.replace("gush", "other")] {
+        let t = Talk.new(a_setup(.Pi))
+        let _ = t.hello()
+        assert t.say("m1", "go").is_empty()
+        let _ = t.take(loaded)
+        let h = t.take(PI_READY)
+        assert h.replies.is_empty() && told(h.happenings).starts_with("failed: Pi didn't load the part of Gush that asks")
+    }
+    let t = ready(.Pi)
+    assert t.say("m1", "go").len() == 1
+}
+
+test "Antigravity is started with what each permission needs, in a terminal too" {
+    let s = a_setup(.Antigravity)
+    s.session = "abc"
+    s.model = "gemini-helium"
+    s.effort = "low"
+    let base = "--conversation abc --model gemini-helium-low"
+    assert command_for(s) == Launch { program: "agy", args: ["acp"] }
+    assert terminal_for(s) is .Some(o) && std.text.join(o.args, " ") == "$base --settings {\"agentMode\":\"\"}"
+    s.permission = .EditFreely
+    assert terminal_for(s) is .Some(p) && std.text.join(p.args, " ") == "$base --mode accept-edits"
+    s.permission = .PlanOnly
+    s.effort = ""
+    assert terminal_for(s) is .Some(q) && std.text.join(q.args, " ") == "--conversation abc --model gemini-helium --mode plan"
+    s.permission = .FullAccess
+    assert command_for(s).args == ["acp", "--dangerously-skip-permissions"]
+}
+
+test "Pi is started with what each permission needs, in a terminal too" {
+    let s = gush.core.Setup { thread: "t", agent: .Pi, folder: "C:\\work", model: "p/m:free", effort: "low", session: "abc" }
+    for (p, asks) in [(gush.core.Permission.AskFirst, "all"), (.EditFreely, "commands"), (.PlanOnly, "plan"), (.FullAccess, "none")] {
+        s.permission = p
+        let l = command_for(s)
+        assert l.env == [EnvVar { name: "GUSH_PI_ASKS", value: asks.clone() }] && l.helper_text.contains("tool_call")
+        std.test.assert_eq("chat", std.text.join(l.args, " "), "--mode rpc -e $HELPER --session abc --model p/m:free --thinking low${if p == .PlanOnly { " --tools read,grep,find,ls" } else { "" }}")
+        assert terminal_for(s) is .Some(o) && o.env == l.env && o.args[0] == "-e"
+    }
+}
+
+test "Pi's own commands end at once, a model that's missing is said, and other extensions can ask" {
+    let t = ready(.Pi)
+    let _ = t.say("m1", "/name x")
+    assert told(t.take("{\"id\":\"2\",\"type\":\"response\",\"command\":\"prompt\",\"success\":true,\"data\":{\"disposition\":\"handled\"}}").happenings) == "done"
+    let _ = t.say("m2", "go")
+    assert hear(mut t, ["{\"type\":\"extension_ui_request\",\"id\":\"q\",\"method\":\"confirm\",\"title\":\"Sure?\",\"message\":\"It's big\"}"]) == "asks Sure? [Sure?\nIt's big] [] only once"
+    assert t.answer("q", .No) == ["{\"type\":\"extension_ui_response\",\"id\":\"q\",\"confirmed\":false}"]
+    let h = t.take("{\"type\":\"extension_ui_request\",\"id\":\"i\",\"method\":\"input\",\"title\":\"Name?\"}")
+    assert h.replies == ["{\"type\":\"extension_ui_response\",\"id\":\"i\",\"cancelled\":true}"]
+    let n = Talk.new(a_setup(.Pi))
+    let _ = n.hello()
+    assert n.say("m1", "go").is_empty()
+    assert hear(mut n, [PI_LOADED, "{\"id\":\"1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{\"sessionId\":\"s\"}}"]).contains("Pi has no model it can use")
+}

@@ -1,0 +1,178 @@
+/// The window's own loop. It's Blood's `run_with`, taken apart into its three steps, because only between them can
+/// what's in view be moved: `Cmds.animate(.., .Scroll, ..)` does nothing for a `v.scroll`.
+namespace gush
+
+/// What a chat looked like at the last frame.
+struct Talk { id: ui.Id, thread: str, most: f32 }
+
+/// Nearer to the end than this counts as being there.
+priv const AT_END: f32 = 24.0
+
+pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |State, mut ui.View<Msg>| -> () from { draw }, on: |mut State, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on }) needs { ui.WindowHost, Watch } {
+    let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = std.buf.filled<ui.engine.HostEvent>(32, nothing)
+    let talks: Vec<Talk> = []
+    let was_active = false
+    let was_cursor = ui.PointerCursor.Default
+    let was_sized = s.sized
+    let on_link = false
+    let was_at: (f32, f32) = (-1.0, -1.0)
+    while sh.is_open() {
+        if s.sized != was_sized {
+            // Blood keeps how wide words were at the old size. Naming a font again makes it forget that.
+            was_sized = s.sized
+            let (slot, name) = FONT_FILES[0]
+            let _ = sh.font(slot, "${s.art.folder}/fonts/$name.ttf", 0)
+            s.widths = Widths {}
+            w.invalidate()
+        }
+        // A menu opens where the pointer is.
+        if s.over == .Project && !s.menu.placed { s.menu.x = w.eph.pointer_x; s.menu.y = w.eph.pointer_y; s.menu.placed = true }
+        // Words that are new after a click are only guessed at until the next time everything is drawn. Without this
+        // they'd first show at the wrong width and then jump, or stay that way.
+        if s.offer_leaves && w.eph.press.is_none() { s.offer_leaves = false; if s.offer is .Some(_) { s.offer = .None; w.invalidate() } }
+        if std.mem.take(mut s.changed) { w.invalidate() }
+        s.learn_widths(sh.host_handle())
+        let kind = w.step_host_with(s, mut sh, draw)
+        if !(kind is .Idle) { keep_in_view(mut w, mut s, mut talks) }
+        let active = w.wants_frame()
+        // One more when everything has come to rest, or the screen keeps asking for frames.
+        if !(kind is .Idle) || sh.has_pending_submit() || (was_active && !active) { let _ = sh.present(mut w, kind, active) }
+        was_active = active
+        let cursor = cursor_for(w, s)
+        // Finding out costs a little, so only on text, and only when nothing's being selected.
+        if cursor == .Text && s.over == .None && s.page == .Threads && !(s.pick is .Some(p) && p.held) && (w.eph.pointer_x, w.eph.pointer_y) != was_at { on_link = !s.link_under(w, sh.host_handle(), w.eph.pointer_x, w.eph.pointer_y).is_empty() }
+        if cursor == .Text && on_link { cursor = .Pointer } else { on_link = false }
+        if cursor != was_cursor { let _ = ui.WindowHost.set_cursor(sh.host_handle(), cursor.raw()); was_cursor = cursor }
+        for i in 0..32 { events.set(i, nothing) }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        if !sh.poll_inputs_with(16, mut into, mut w, mut s, ui.OutlineText {}, draw, on) { return }
+        if (w.eph.pointer_x, w.eph.pointer_y) != was_at { was_at = (w.eph.pointer_x, w.eph.pointer_y); if mark_pointed(w, mut s) { w.invalidate() } }
+        if follow_pick(mut w, mut s, sh.host_handle()) { w.invalidate() }
+        if s.live && follow_drag(w, mut s, sh.host_handle()) { w.invalidate() }
+        // Linux may have hidden the window by itself.
+        for i in 0..32 { if events.get(i).kind == ui.EV_HIDDEN && ui.WindowHost.set_visible(sh.host_handle(), 1) == 1 { w.invalidate(); break } }
+    }
+}
+
+/// The pointer says what a press would do: type in a text box, or change how wide the right side is.
+priv fn cursor_for(w: ui.Scene<Msg>, s: State) -> ui.PointerCursor {
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    if x < 0.0 || y < 0.0 { return .Default }
+    // What's behind an open menu can't be typed in.
+    if s.over != .None { return if is_over(w, s.field_id(), x, y, 3.0) { .Text } else { .Default } }
+    if is_over(w, grip_id(), x, y, 0.0) { return .ResizeEW }
+    for f in w.slab.v.fields { if is_over(w, f.id, x, y, 3.0) { return .Text } }
+    for id in s.write_ids() { if is_over(w, id, x, y, 8.0) { return .Text } }
+    if s.over_text(w, x, y) { return .Text }
+    .Default
+}
+
+/// Whether a place is on something, or no more than `near` above or below it.
+priv fn is_over(w: ui.Scene<Msg>, id: ui.Id, x: f32, y: f32, near: f32) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    x >= r.x && x < r.x + r.w && y >= r.y - near && y < r.y + r.h + near
+}
+
+/// How far from its end a chat has to be before there's a button to go back.
+priv const AWAY: f32 = 160.0
+
+/// Chats follow their newest message as long as you're at the end of them, and the row that's marked in a menu stays in sight.
+fn keep_in_view(mut w: ui.Scene<Msg>, mut s: State, mut talks: Vec<Talk>) {
+    if s.page == .Threads {
+        let seen: Vec<Talk> = []
+        for i in 0..s.panes.len() {
+            let id = s.talk_id(i)
+            let .Some(range) = w.scroll_range_of(id) else { continue }
+            let thread = s.threads[s.panes[i]].id.clone()
+            let before: Option<f32> = .None
+            for t in talks { if t.id == id && t.thread == thread { before = .Some(t.most) } }
+            let sent = s.to_end && i == s.focus
+            if sent || goes_to_end(before, range.most, w.eph.scroll_of(id), s.opened_part) {
+                // Far away, or another thread: it's simply there.
+                let far = before is .None || range.most - w.eph.scroll_of(id) > range.height * 1.5
+                glide(mut w, id, range.most, range.most, far)
+            }
+            if sent { s.to_end = false }
+            if i == s.focus && s.find is .Some(f) && f.moves {
+                // A third of the way down, so what's said before it shows too.
+                if s.hit_at(i, f) is .Some(at) && w.rect_of(at) is .Some(r) && w.rect_of(id) is .Some(view) {
+                    let to = w.eph.scroll_of(id) + r.y - view.y
+                    let sees = r.y >= view.y + 60.0 && r.y + 40.0 <= view.y + view.h
+                    if !sees { glide(mut w, id, std.f32.clamp(to - view.h / 3.0, 0.0, range.most), range.most, false) }
+                }
+                let next = f.clone()
+                next.moves = false
+                s.find = .Some(next)
+            }
+            // It's on its way there, or following: not away.
+            let away = !sent && range.most - w.eph.scroll_of(id) > AWAY && !goes_to_end(before, range.most, w.eph.scroll_of(id), false)
+            let was = s.away.find_index({ a => a.0 == thread })
+            if away && was is .None { s.away.push((thread.clone(), s.threads[s.panes[i]].items.len())); w.invalidate() }
+            if !away && was is .Some(_) { s.away = [a.clone() for a in s.away if a.0 != thread]; w.invalidate() }
+            seen.push(Talk { id, thread, most: range.most })
+        }
+        s.opened_part = false
+        talks = move seen
+    }
+    if s.to_row && s.marked_row() is .Some((id, top, high)) && w.scroll_range_of(id) is .Some(range) {
+        s.to_row = false
+        glide(mut w, id, std.num.min(row_in_view(w.eph.scroll_of(id), top, high, range.height), range.most), range.most, false)
+    }
+    if s.to_peek && s.peeked() is .Some((f, _)) {
+        let id = peek_id(f.folder)
+        if w.scroll_range_of(id) is .Some(range) { s.to_peek = false; glide(mut w, id, std.num.min(row_in_view(w.eph.scroll_of(id), s.peek_at.to_f32() * 31.0, 30.0, range.height), range.most), range.most, false) }
+    }
+}
+
+/// The pointer moves the same mark as the arrows. Only when it moves itself: a list that scrolls under it changes nothing.
+fn mark_pointed(w: ui.Scene<Msg>, mut s: State) -> bool {
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    if s.choosing_model() {
+        let id = s.models_id()
+        let .Some(r) = w.rect_of(id) else { return false }
+        if s.how_open is .Some(_) || !is_over(w, id, x, y, 0.0) { return false }
+        let at = s.model_under(y - r.y + w.eph.scroll_of(id)) ?? return false
+        if s.at == at { return false }
+        s.at = at
+        return true
+    }
+    for list in s.point_rows() {
+        let .Some(r) = w.rect_of(list.id) else { continue }
+        if x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h { continue }
+        let down = y - r.y + w.eph.scroll_of(list.id) - list.lead
+        if down < 0.0 { continue }
+        let at = (down / list.step).to_u64()
+        if at >= list.n || down - at.to_f32() * list.step > list.high { continue }
+        if list.side { if s.peek_at == at { return false }; s.peek_at = at; return true }
+        if s.at == at && s.marked { return false }
+        s.at = at
+        s.marked = true
+        return true
+    }
+    false
+}
+
+/// `before` is how far the chat could be scrolled at the last frame, if it was the same one, and `at` how far it is.
+fn goes_to_end(before: Option<f32>, most: f32, at: f32, opened_part: bool) -> bool {
+    let .Some(was) = before else { return true }
+    // Opening something in the chat makes it longer too, and that should stay where it was clicked.
+    most > was + 0.5 && at >= was - AT_END && !opened_part
+}
+
+/// Where a list has to be for the row at `top` to be seen, with one more beside it. It moves no more than that takes.
+fn row_in_view(at: f32, top: f32, high: f32, view: f32) -> f32 { std.num.max(0.0, if top - high < at { top - high } else if top + 2.0 * high > at + view { top + 2.0 * high - view } else { at }) }
+
+fn glide(mut w: ui.Scene<Msg>, id: ui.Id, to: f32, most: f32, at_once: bool) {
+    let now = w.now_ns
+    let from = w.eph.scroll_at(id, now)
+    if from.x == to { return }
+    let spring: Option<motion.Spring> = if at_once { .None } else { w.motion.spring(.Scroll) }
+    // This also makes sure that there's an entry for it.
+    let _ = w.eph.scroll_by(id, to - from.x, most, now)
+    if spring is .Some(_) {
+        for i in 0..w.eph.scroll.len() { if w.eph.scroll[i].id == id { w.eph.scroll[i].y = ui.engine.Sprung.from(spring, from, to, now, 0.01) } }
+    }
+    w.scroll_moved = true
+    w.pending = w.pending.join(ui.engine.FrameKind.Paint)
+}

@@ -1,0 +1,3 @@
+The shapes in os-*.svg come from Simple Icons (https://simpleicons.org), given to the public domain under CC0 1.0. os-windows.svg was drawn for Gush.
+The names and logos stay trademarks of their owners and only say which system a computer runs.
+The shapes in pc-*.svg were drawn for Gush.

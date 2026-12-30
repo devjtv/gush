@@ -1,0 +1,180 @@
+/// Which account an agent uses, how full its plan is, and signing in. The agent does all of it itself: Gush only asks,
+/// and never sees a password or a key. Checked with Claude Code 2.1.358 and Codex 0.180.0.
+namespace gush.harness
+
+/// None of these questions reaches a model, so they use nothing of a plan. Claude Code's isn't in its documentation, so it may
+/// stop answering one day. Then there are simply no numbers.
+pub fn account_question(agent: gush.core.Agent) -> Option<Question> {
+    match agent {
+        .Claude => .Some(Question {
+            launch: claude_asked()
+            say: "{\"type\":\"control_request\",\"request_id\":\"who\",\"request\":{\"subtype\":\"initialize\"}}\n{\"type\":\"control_request\",\"request_id\":\"usage\",\"request\":{\"subtype\":\"get_usage\"}}\n"
+            until: "\"request_id\":\"usage\""
+        })
+        .Codex => .Some(Question {
+            launch: Launch { program: "codex", args: ["app-server"] }
+            say: "$CODEX_HI{\"id\":2,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n{\"id\":3,\"method\":\"account/rateLimits/read\"}\n"
+            until: "\"id\":3"
+        })
+        _ => .None
+    }
+}
+
+/// Claude Code for a question about itself. Without the person's hooks: they're for real sessions, and this runs every few minutes.
+priv fn claude_asked() -> Launch {
+    Launch { program: "claude", args: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--no-session-persistence", "--settings", "{\"disableAllHooks\":true}"] }
+}
+
+/// What it answered. `at_ms` and `account` are for the caller to fill in.
+pub fn read_account(agent: gush.core.Agent, text: str) -> gush.core.AccountLook {
+    let a = gush.core.AccountLook { agent }
+    for line in text.lines() {
+        if !line.contains("\"id\"") && !line.contains("\"request_id\"") { continue }
+        let v = value_of(line)
+        if agent == .Claude {
+            let answer = part_at(v, ["response", "response"])
+            if text_at(v, ["response", "request_id"]) == "who" {
+                a.who = text_at(answer, ["account", "email"])
+                a.plan = plan_name(text_at(answer, ["account", "subscriptionType"]))
+                a.signed_in = !a.who.is_empty()
+                a.signed_out = text_at(answer, ["account", "tokenSource"]) == "none"
+            } else if text_at(v, ["response", "request_id"]) == "usage" {
+                for (key, span) in [("five_hour", gush.core.Span.Hours), ("seven_day", .Week)] {
+                    let limit = part_at(answer, ["rate_limits", key.clone()])
+                    let used = limit.get_view("utilization") ?? continue
+                    if used.as_f64() is .None { continue }
+                    let exact = money_at(limit, ["utilization_precise"])
+                    a.limits.push(gush.core.Limit { span, used: if exact > 0.0 { exact } else { money_at(limit, ["utilization"]) }, resets_ms: when(text_at(limit, ["resets_at"])) })
+                }
+            }
+        } else if agent == .Codex {
+            if number_at(v, ["id"]) == 2 {
+                a.who = text_at(v, ["result", "account", "email"])
+                a.plan = plan_name(text_at(v, ["result", "account", "planType"]))
+                a.signed_in = text_at(v, ["result", "account", "type"]) == "chatgpt"
+                // Set up for another maker it needs no one to sign in.
+                a.signed_out = part_at(v, ["result", "account"]).is_null() && true_at(v, ["result", "requiresOpenaiAuth"])
+            } else if number_at(v, ["id"]) == 3 {
+                for key in ["primary", "secondary"] {
+                    let limit = part_at(v, ["result", "rateLimits", key.clone()])
+                    if limit.is_null() { continue }
+                    let minutes = number_at(limit, ["windowDurationMins"])
+                    let span: gush.core.Span = if minutes == 0 { if key == "primary" { .Hours } else { .Week } } else if minutes > 1440 { .Week } else { .Hours }
+                    a.limits.push(gush.core.Limit { span, used: money_at(limit, ["usedPercent"]), resets_ms: number_at(limit, ["resetsAt"]) * 1000 })
+                }
+            }
+        }
+    }
+    a
+}
+
+/// "max" and "claude_max" are both "Max".
+priv fn plan_name(id: str) -> str {
+    let out = ""
+    for word in id.replace("claude_", "").replace("_", " ").split(" ") {
+        if word.is_empty() || !word.is_char_boundary(1) { continue }
+        out.push("${if out.is_empty() { "" } else { " " }}${word[0..1].upper()}${word[1..word.len()]}")
+    }
+    out
+}
+
+/// Signing in, over the same way in as a chat. The agent gives the page and waits for it. It keeps what it gets to itself.
+pub fn sign_in_question(agent: gush.core.Agent) -> Question {
+    if agent == .Codex {
+        return Question { launch: Launch { program: "codex", args: ["app-server"] }, say: "$CODEX_HI{\"id\":2,\"method\":\"account/login/start\",\"params\":{\"type\":\"chatgpt\"}}\n", until: "" }
+    }
+    Question { launch: claude_asked(), say: "{\"type\":\"control_request\",\"request_id\":\"who\",\"request\":{\"subtype\":\"initialize\"}}\n{\"type\":\"control_request\",\"request_id\":\"page\",\"request\":{\"subtype\":\"claude_authenticate\",\"loginWithClaudeAi\":true}}\n", until: "" }
+}
+
+/// What a line means while someone signs in, and what to say back to the agent.
+pub fn sign_in_heard(agent: gush.core.Agent, line: str) -> (Option<gush.core.AccountSays>, str) {
+    let v = value_of(line)
+    if agent == .Codex {
+        if text_at(v, ["method"]) == "account/login/completed" {
+            if true_at(v, ["params", "success"]) { return (.Some(.SignedIn), "") }
+            return (.Some(.Failed { why: sign_in_problem(text_at(v, ["params", "error"])) }), "")
+        }
+        if number_at(v, ["id"]) != 2 { return (.None, "") }
+        let page = text_at(v, ["result", "authUrl"])
+        return (.Some(if page.starts_with("https://") { .Waiting { page } } else { .Failed { why: sign_in_problem(text_at(v, ["error", "message"])) } }), "")
+    }
+    let about = text_at(v, ["response", "request_id"])
+    let good = text_at(v, ["response", "subtype"]) == "success"
+    if about == "page" {
+        let page = text_at(v, ["response", "response", "automaticUrl"])
+        if !good || !page.starts_with("https://") { return (.Some(.Failed { why: sign_in_problem(text_at(v, ["response", "error"])) }), "") }
+        return (.Some(.Waiting { page }), "{\"type\":\"control_request\",\"request_id\":\"done\",\"request\":{\"subtype\":\"claude_oauth_wait_for_completion\"}}\n")
+    }
+    if about != "done" { return (.None, "") }
+    (.Some(if good { .SignedIn } else { .Failed { why: sign_in_problem(text_at(v, ["response", "error"])) } }), "")
+}
+
+priv fn sign_in_problem(said: str) -> str { if said.is_empty() { "The sign-in didn't work." } else { "The sign-in didn't work: ${said.trim()}" } }
+
+/// Signing in at a terminal. With the browser on another computer Codex needs its code for devices. Claude Code always shows its
+/// address and takes a code.
+pub fn sign_in_command(agent: gush.core.Agent, far: bool) -> Launch {
+    if agent == .Codex { Launch { program: "codex", args: if far { ["login", "--device-auth"] } else { ["login"] } } } else { Launch { program: "claude", args: ["auth", "login"] } }
+}
+
+pub fn sign_out_command(agent: gush.core.Agent) -> Launch {
+    if agent == .Codex { Launch { program: "codex", args: ["logout"] } } else { Launch { program: "claude", args: ["auth", "logout"] } }
+}
+
+/// The agent's own folder in the person's, and what tells it to use another one.
+pub fn home_folder(agent: gush.core.Agent) -> str { if agent == .Codex { ".codex" } else { ".claude" } }
+pub fn home_name(agent: gush.core.Agent) -> str { if agent == .Codex { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" } }
+
+/// Folders every account shares: what someone added to the agent, and the chats.
+pub fn shared_folders(agent: gush.core.Agent) -> Vec<str> {
+    if agent == .Codex { ["sessions", "archived_sessions", "skills", "prompts", "rules", "plugins", "memories"] }
+    else { ["projects", "skills", "agents", "commands", "rules", "output-styles", "plugins", "hooks", "plans", "file-history", "todos"] }
+}
+
+/// Files every account gets a fresh copy of, without what would sign in as someone else.
+pub fn copied_files(agent: gush.core.Agent) -> Vec<str> { if agent == .Codex { ["config.toml", "AGENTS.md"] } else { ["settings.json", "settings.local.json", "CLAUDE.md"] } }
+
+/// Settings from the environment that would be used instead of an account's own sign-in.
+pub const OTHER_KEYS: [str; 5] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]
+
+/// A copied file as another account needs it. A key in Claude Code's settings would be used instead of the account, so it
+/// goes. Someone's own Codex may be set to a different maker. An account signed in to ChatGPT has to use OpenAI, so
+/// what chooses the maker and its models goes.
+pub fn copied_text(agent: gush.core.Agent, file: str, text: str) -> str {
+    if agent == .Claude && file.ends_with(".json") { return without_keys(value_of(text)).encode() }
+    if agent != .Codex || file != "config.toml" || codex_maker(text) == "openai" { return text.clone() }
+    let out = ""
+    let top = true
+    for line in text.lines() {
+        if line.trim().starts_with("[") { top = false }
+        let key = line.split("=")[0].trim()
+        if top && (key == "model" || key == "model_provider" || key == "model_catalog_json" || key == "model_reasoning_effort") { continue }
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn without_keys(v: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = v else { return std.json.ObjectBuilder.finish(std.json.object()) }
+    let out = std.json.object()
+    for i in 0..keys.len() {
+        if keys[i] == "apiKeyHelper" { continue }
+        if keys[i] == "env" && values[i] is .Object { keys: names, values: held } {
+            let kept = std.json.object()
+            for k in 0..names.len() { if !OTHER_KEYS.any({ o => o == names[k] }) { kept.push(names[k], held[k].clone()) } }
+            out.push("env", std.json.ObjectBuilder.finish(move kept))
+        } else { out.push(keys[i], values[i].clone()) }
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// Whose models Codex uses by its settings.
+pub fn codex_maker(text: str) -> str {
+    for line in text.lines() {
+        if line.trim().starts_with("[") { break }
+        let parts = line.split("=")
+        if parts.len() >= 2 && parts[0].trim() == "model_provider" { return parts[1].split("#")[0].trim().replace("\"", "").replace("'", "").clone() }
+    }
+    "openai"
+}

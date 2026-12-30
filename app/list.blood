@@ -1,0 +1,156 @@
+/// The window's part of the list of projects and threads. The engine keeps it, and what changes here goes there, so every
+/// window and the command line show the same.
+namespace gush
+
+/// What this window and the engine agree on.
+pub struct Agreed {
+    pub projects: Vec<gush.core.ListedProject>
+    pub threads: Vec<gush.core.ListedThread>
+}
+
+priv fn listed_project(p: gush.core.Project) -> gush.core.ListedProject {
+    gush.core.ListedProject { folder: p.folder.clone(), name: p.name.clone(), source: p.source.clone(), awake: p.awake, folded: p.folded, picture: p.picture.clone() }
+}
+
+fn State.listed_thread(s: State, at: u64) -> gush.core.ListedThread {
+    let t = s.threads[at]
+    gush.core.ListedThread {
+        id: t.id.clone(), title: t.title.clone(), folder: s.folder_on(t.project, t.computer), agent: t.agent, model: t.model.clone(), effort: t.effort.clone()
+        permission: t.permission.clone(), seen: t.seen, closed: t.closed, at_ms: t.at_ms
+    }
+}
+
+/// Whether nothing a window can change is different. While an agent talks every word would count as seen, so that waits.
+fn State.is_listed(s: State, at: u64, l: gush.core.ListedThread) -> bool {
+    let t = s.threads[at]
+    let seen = t.seen <= l.seen || t.status == .Working
+    seen && t.closed == l.closed && t.agent == l.agent && t.title == l.title && t.model == l.model && t.effort == l.effort && t.permission == l.permission
+        && s.folder_on(t.project, t.computer) == l.folder
+}
+
+priv fn State.tell_list(mut s: State, key: str, ask: gush.core.ListAsk) {
+    s.list_count += 1
+    s.list_sent = [(x.0.clone(), x.1) for x in s.list_sent if x.0 != key]
+    s.list_sent.push((key.clone(), s.list_count))
+    s.asks.push(.List { ask: ask.clone(), change: s.list_count })
+}
+
+/// Tells the engine what's different here.
+pub fn State.send_list(mut s: State) {
+    if s.engine_old || !s.list_ready { return }
+    let Agreed { projects, threads } = std.mem.replace(mut s.agreed, Agreed { projects: [], threads: [] })
+    for p in projects.clone() {
+        if s.project_in(p.folder) is .Some(_) { continue }
+        s.tell_list(p.folder, .DropProject { folder: p.folder.clone() })
+        projects = [x.clone() for x in projects if x.folder != p.folder]
+    }
+    for i in 0..s.projects.len() {
+        let p = s.projects[i]
+        if p.folder.is_empty() { continue }
+        let at = projects.find_index({ x => x.folder == p.folder })
+        if at is .Some(k) && projects[k].name == p.name && projects[k].awake == p.awake && projects[k].folded == p.folded && projects[k].source == p.source && projects[k].picture == p.picture { continue }
+        let mine = listed_project(p)
+        if at is .Some(k) { projects[k] = mine.clone() } else { projects.push(mine.clone()) }
+        s.tell_list(mine.folder, .Project { project: mine.clone() })
+    }
+    for i in 0..s.threads.len() {
+        if s.threads[i].id.is_empty() || s.threads[i].computer != 0 { continue }
+        let at = threads.find_index({ x => x.id == s.threads[i].id })
+        if at is .Some(k) && s.is_listed(i, threads[k]) { continue }
+        let mine = s.listed_thread(i)
+        if at is .Some(k) { mine.number = threads[k].number; threads[k] = mine.clone() } else { threads.push(mine.clone()) }
+        s.tell_list(mine.id, .Thread { thread: mine.clone() })
+    }
+    s.agreed = Agreed { projects, threads }
+}
+
+/// Asks for the list. The line asks again by itself whenever it was lost, and what was sent meanwhile is worked out from the answer.
+pub fn State.ask_list(mut s: State) {
+    s.asks.push(.List { ask: .Watch })
+}
+
+pub fn State.take_list(mut s: State, news: gush.core.ListNews) {
+    // Something changed here that the engine hasn't seen: then it's the engine that has to follow.
+    if !news.whole { s.list_sent = [(x.0.clone(), x.1) for x in s.list_sent if x.1 > news.heard] }
+    let ours = [x.0.clone() for x in s.list_sent]
+    if s.list_ready || news.whole {
+        for p in s.agreed.projects { if s.project_in(p.folder) is .Some(i) && listed_project(s.projects[i]) != p { ours.push(p.folder.clone()) } }
+        for t in s.agreed.threads { if s.thread_called(t.id) is .Some(i) && !s.is_listed(i, t) { ours.push(t.id.clone()) } }
+    }
+    if news.whole {
+        s.list_sent = []
+        s.agreed = Agreed { projects: news.projects.clone(), threads: news.threads.clone() }
+        s.list_ready = true
+    }
+    for p in news.projects {
+        if ours.contains(p.folder) { continue }
+        s.agreed.projects = [x.clone() for x in s.agreed.projects if x.folder != p.folder]
+        s.agreed.projects.push(p.clone())
+        s.take_project(p)
+    }
+    for f in news.gone {
+        if ours.contains(f) { continue }
+        s.agreed.projects = [x.clone() for x in s.agreed.projects if x.folder != f]
+        if s.project_in(f) is .Some(at) && !s.threads.any({ t => t.project == at }) && !(s.page == .New && s.fresh.project == at) { s.drop_project(at) }
+    }
+    for t in news.threads {
+        if !ours.contains(t.id) {
+            s.agreed.threads = [x.clone() for x in s.agreed.threads if x.id != t.id]
+            s.agreed.threads.push(t.clone())
+            let project = s.project_in(t.folder) ?? {
+                s.projects.push(gush.core.Project { name: gush.core.folder_name(t.folder), folder: t.folder.clone(), awake: true })
+                s.projects.len() - 1
+            }
+            s.take_thread(t, 0, project)
+        }
+        s.take_doing(t)
+    }
+}
+
+priv fn State.take_project(mut s: State, p: gush.core.ListedProject) {
+    let at = s.project_in(p.folder) ?? {
+        s.projects.push(gush.core.Project { name: p.name.clone(), folder: p.folder.clone() })
+        s.projects.len() - 1
+    }
+    s.projects[at].name = p.name.clone()
+    s.projects[at].source = p.source.clone()
+    s.projects[at].awake = p.awake
+    s.projects[at].folded = p.folded
+    s.projects[at].picture = p.picture.clone()
+    s.found = [(f.0.clone(), f.1.clone()) for f in s.found if !gush.core.same_folder(f.1, p.folder)]
+}
+
+/// `project` is where it goes when it's new to this window.
+fn State.take_thread(mut s: State, t: gush.core.ListedThread, computer: u64, project: u64) {
+    let at = s.thread_called(t.id) ?? {
+        // Someone started it somewhere else.
+        s.threads.push(gush.core.Thread { id: t.id.clone(), title: "", project, agent: t.agent, model: "", effort: "", permission: "", computer, status: .Idle, when: "", at_ms: t.at_ms })
+        s.threads.len() - 1
+    }
+    s.threads[at].agent = t.agent
+    s.threads[at].number = t.number
+    s.threads[at].parent = t.parent.clone()
+    s.threads[at].title = t.title.clone()
+    s.threads[at].model = t.model.clone()
+    s.threads[at].effort = t.effort.clone()
+    s.threads[at].permission = t.permission.clone()
+    s.threads[at].seen = std.num.max(s.threads[at].seen, t.seen)
+    if t.closed && !s.threads[at].closed && s.panes.contains(at) { s.leave(at) }
+    s.threads[at].closed = t.closed
+}
+
+/// What a thread does shows in the list, also for one whose history isn't here.
+fn State.take_doing(mut s: State, t: gush.core.ListedThread) {
+    let .Some(at) = s.thread_called(t.id) else { return }
+    if s.threads[at].followed {
+        // Someone looked at it in another window.
+        if s.threads[at].status == .Finished && s.threads[at].seen >= s.threads[at].last { s.threads[at].status = .Idle }
+        return
+    }
+    s.threads[at].at_ms = std.num.max(s.threads[at].at_ms, t.at_ms)
+    match t.doing {
+        .Working | .NeedsYou => s.follow_thread(at)
+        .Failed => s.threads[at].status = if t.last > s.threads[at].seen { .Failed } else { .Idle }
+        .Nothing => s.threads[at].status = if t.last > s.threads[at].seen { .Finished } else { .Idle }
+    }
+}

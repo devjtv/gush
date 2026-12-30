@@ -1,0 +1,44 @@
+namespace gush.harness
+
+const CLAUDE_CHAT: str = "{\"type\":\"mode\",\"sessionId\":\"abc\"}\n{\"type\":\"user\",\"isMeta\":true,\"message\":{\"role\":\"user\",\"content\":\"a note\"}}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<command-name>/clear</command-name>\"}}\n{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:00.500Z\",\"message\":{\"role\":\"user\",\"content\":\"Fix the timetable\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:02Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\"},{\"type\":\"text\",\"text\":\"Looking.\"},{\"type\":\"tool_use\",\"name\":\"Read\"}]}}\n{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"file\"}]}}\n{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]}}\n{\"type\":\"ai-title\",\"aiTitle\":\"Timetable fix\"}\n{\"type\":\"user\",\"message\":{\"role\":\"us"
+
+test "a chat of Claude Code gives its name, its model, and only what was really said" {
+    let .Some(c) = read_past(.Claude, "abc", CLAUDE_CHAT, CLAUDE_CHAT) else { assert false; return }
+    assert c.session == "abc" && c.title == "Timetable fix" && c.model == "claude-opus-5-6"
+    let w = past_words(.Claude, CLAUDE_CHAT)
+    assert w.len() == 2 && w[0].mine && w[0].text == "Fix the timetable" && w[0].at_ms == 1_796_119_200_500
+    assert !w[1].mine && w[1].text == "Looking.\n\nDone."
+}
+
+test "without a name it's called after the first message, and broken or empty files are left out" {
+    let bare = "{\"type\":\"session\",\"id\":\"p1\",\"cwd\":\"C:\\\\work\"}\n{\"type\":\"model_change\",\"provider\":\"anthropic\",\"modelId\":\"haiku\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Rename it\\nplease\"}]}}\n"
+    let .Some(c) = read_past(.Pi, "x_p1", bare, bare) else { assert false; return }
+    assert c.session == "p1" && c.title == "Rename it" && c.model == "anthropic/haiku"
+    assert past_folder(bare) == "C:\\work"
+    for bad in ["", "not json at all\n{]\n", "{\"type\":\"session\",\"id\":\"p2\"}\n", "\u{0}\u{1}\n{\"type\":\"message\"}\n{\"type\":\"message\",\"message\":7}\n"] {
+        for a in [gush.core.Agent.Claude, .Pi, .OhMyPi] {
+            assert read_past(a, "n", bad, bad) is .None
+            assert past_words(a, bad).is_empty()
+        }
+    }
+}
+
+test "answers that are cut short or odd give no chats" {
+    for bad in ["", "[", "{\"id\":2}\n", "{\"id\":2,\"result\":{\"data\":[null,3,{}]}}\n", "{\"id\":2,\"error\":{\"message\":\"no\"}}\n"] {
+        for a in [gush.core.Agent.Codex, .OpenCode] {
+            assert read_past_list(a, bad, "/work").is_empty()
+            assert past_words(a, bad).is_empty()
+        }
+    }
+}
+
+test "OpenCode's chats of other folders are left out" {
+    let said = "[{\"id\":\"a\",\"title\":\"Mine\",\"updated\":5,\"directory\":\"/work\"},{\"id\":\"b\",\"title\":\"Theirs\",\"updated\":6,\"directory\":\"/work/inner\"}]"
+    let all = read_past_list(.OpenCode, said, "/work")
+    assert all.len() == 1 && all[0].session == "a" && all[0].at_ms == 5
+}
+
+test "Claude Code's folder for a project" {
+    let .Some(p) = past_place(.Claude, "C:\\Users\\sam\\my.site ü") else { assert false; return }
+    assert p.exact && p.folder == ".claude/projects/C--Users-sam-my-site--"
+}

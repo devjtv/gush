@@ -1,0 +1,157 @@
+/// One command's connection to the engine.
+namespace gush.terminal
+
+bundle Everything = { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.sys.Stdio }
+
+const SECOND: u64 = 1_000_000_000
+
+linear struct Line {
+    client: gush.link.Client
+    data: str
+    /// What whoever asks calls this computer, when they're on another one.
+    place: str
+    /// The thread whose agent uses this command, or empty for a person.
+    asker: str
+    settings: gush.core.Settings
+    list: gush.core.List
+    listed: bool
+    models: Vec<gush.core.ModelList>
+    accounts: Vec<gush.core.AccountLook>
+    /// How adding and taking out accounts went.
+    account_news: Vec<(str, gush.core.AccountSays)>
+    /// Entries of followed threads that nobody has taken yet.
+    entries: Vec<gush.core.Entry>
+    /// What the engine couldn't do: about which message, and why.
+    problems: Vec<(str, str)>
+    /// What the agent's own terminal drew.
+    drawn: Vec<gush.core.TermSays>
+}
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("$text\n")) ?? false }
+
+fn say_part(text: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(text)) ?? false }
+
+/// Beside the answer, so whoever reads only the answer doesn't get it.
+fn hint(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// A person is there to read and type.
+fn has_person() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) }
+
+fn data_folder() -> str needs { std.sys.Env, std.sys.Fs } fails { Wrong } { gush.engine.data_folder() catch { gush.engine.Trouble { why } => fail Wrong { why: "$why." } } }
+
+/// Starts the engine when it isn't running, and hears what there is.
+fn reach() -> Line needs { Everything } fails { Wrong } {
+    let data = data_folder()?
+    let own = std.sys.Process.self_path() catch { _ => fail Wrong { why: "Gush can't find its own program." } }
+    let _ = gush.engine.start_engine(own, data) catch { gush.engine.Trouble { why } => fail Wrong { why: "The engine couldn't be started: $why." } }
+    let client = gush.link.Client.new(data) catch { std.sys.IoError { .. } => fail Wrong { why: "Gush couldn't set up its line to the engine." } }
+    // The engine knows an agent in one of its threads by this, and counts its helpers as that thread's.
+    let key = std.sys.Env.var_non_empty(gush.core.THREAD_ENV) ?? ""
+    client.comes_from(key)
+    let text = std.sys.Fs.read_text(gush.link.join(data, "settings.json")) ?? ""
+    let settings = if text.is_empty() { gush.core.Settings {} } else { (try gush.core.read_settings(text)).ok() ?? gush.core.Settings {} }
+    let l = Line { client: move client, data, place: std.sys.Env.var_non_empty("GUSH_PLACE") ?? "", asker: key.split(".")[0].clone(), settings: move settings, list: gush.core.List {}, listed: false, models: [], accounts: [], account_news: [], entries: [], problems: [], drawn: [] }
+    errdefer l.close()
+    l.client.ask(.List { ask: .Watch })
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while !l.listed {
+        l.look(SECOND / 10)
+        if l.client.reach() is .Refused { why } { fail Wrong { why } }
+        if l.client.reach() is .Ready && l.client.engine_level() < gush.link.LEVEL { fail Wrong { why: "An older engine is still running. When its agents are done: gush engine restart" } }
+        if std.sys.Clock.now() > until { fail Wrong { why: "The engine doesn't answer. Try: gush engine restart" } }
+    }
+    move l
+}
+
+fn Line.close(move l: Line) needs { std.sys.Net, std.sys.Poll, std.sys.Process } {
+    let Line { client, .. } = move l
+    client.close()
+}
+
+/// Takes in what the engine says, for up to `wait_ns`.
+fn Line.look(mut l: Line, wait_ns: u64) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    for m in l.client.wait(wait_ns) {
+        match m {
+            .List { news } => {
+                if news.whole { l.list = gush.core.List { projects: news.projects.clone(), threads: news.threads.clone(), gone: news.gone.clone() }; l.listed = true; l.name_place(); continue }
+                for p in news.projects { l.list.projects = [x.clone() for x in l.list.projects if x.folder != p.folder]; l.list.projects.push(p.clone()) }
+                for t in news.threads { l.list.threads = [x.clone() for x in l.list.threads if x.id != t.id]; l.list.threads.push(t.clone()) }
+                l.name_place()
+                l.list.projects = [p.clone() for p in l.list.projects if !news.gone.contains(p.folder)]
+            }
+            .Entry { entry } => l.entries.push(entry.clone())
+            .Term { kind, says, .. } => if kind == .Agent { l.drawn.push(says.clone()) }
+            .Problem { about, text, .. } => l.problems.push((about.clone(), text.clone()))
+            .Models { list } => { l.models = [x.clone() for x in l.models if x.agent != list.agent]; l.models.push(list.clone()) }
+            .Account { look } => { l.accounts = [x.clone() for x in l.accounts if !(x.agent == look.agent && x.account == look.account)]; l.accounts.push(look.clone()) }
+            .AccountSays { account, says, .. } => l.account_news.push((account.clone(), says.clone()))
+            _ => {}
+        }
+    }
+}
+
+/// Waits until the engine has done everything it was told so far. It answers in order.
+fn Line.catch_up(mut l: Line) needs { Everything } {
+    l.listed = false
+    l.client.ask(.List { ask: .Watch })
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while !l.listed && std.sys.Clock.now() < until { l.look(SECOND / 20) }
+}
+
+priv fn Line.name_place(mut l: Line) { if !l.place.is_empty() { for t in mut l.list.threads { t.place = l.place.clone() } } }
+
+/// Fails with what the engine couldn't do, if there was anything.
+fn Line.no_problem(l: Line) fails { Wrong } { if !l.problems.is_empty() { fail Wrong { why: plain(l.problems[0].1) } } }
+
+/// Tells the engine to change its list, and waits until it has.
+fn Line.change(mut l: Line, ask: gush.core.ListAsk) needs { Everything } {
+    let told = ask.clone()
+    if ask is .Thread { thread } { let bare = thread.clone(); bare.place = ""; told = .Thread { thread: bare } }
+    l.client.ask(.List { ask: told, change: 1 })
+    let had = l.list.clone()
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while l.list == had && std.sys.Clock.now() < until { l.look(SECOND / 20) }
+}
+
+/// An agent's models. The first time an agent is asked can take a while.
+fn Line.models_of(mut l: Line, a: gush.core.Agent) -> gush.core.ModelList needs { Everything } {
+    l.client.ask(.Models { agent: .None })
+    let until = std.sys.Clock.now() + 45 * SECOND
+    loop {
+        for m in l.models { if m.agent == a { return m.clone() } }
+        if std.sys.Clock.now() > until { return gush.core.ModelList { agent: a, problem: "${a.title()} didn't say which models it has in time." } }
+        l.look(SECOND / 10)
+    }
+}
+
+fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+fn fresh_word() -> str needs { std.sys.Random, std.sys.Clock } { let bytes = std.sys.Random.bytes(5) catch { std.os.Errno { .. } => return "${wall_ms()}" }; std.enc.hex_str(bytes.view_of()) }
+
+/// Where this command was called from.
+fn here() -> str needs { std.sys.Fs } fails { Wrong } { std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => fail Wrong { why: "The folder you're in can't be read." } } }
+
+/// The project's folder for a new thread: the one that was named, or the one this folder is in.
+fn Line.home_for(l: Line, wanted: Option<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { Wrong } {
+    if wanted is .Some(w) {
+        if project_called(l.list, w) is .Some(p) { return p.folder }
+        let folder = std.sys.Fs.resolve(at_home(w)) ?? ""
+        if folder.is_empty() || !((try std.sys.Fs.list(folder)) is .Ok(_)) { fail Wrong { why: "There's no project or folder called \"${short(w, 80)}\". ${if l.list.projects.is_empty() { "There are none yet: gush project add FOLDER" } else { "There are: ${std.text.join([l.list.projects[i].name.clone() for i in 0..std.num.min(l.list.projects.len(), 8)], ", ")}${if l.list.projects.len() > 8 { " and ${l.list.projects.len() - 8} more" } else { "" }}. See them all: gush project ls" }}" } }
+        return top_of(l, folder)
+    }
+    top_of(l, here()?)
+}
+
+/// A folder inside a project belongs to that one, and one inside a git repository to all of it.
+priv fn top_of(l: Line, folder: str) -> str needs { std.sys.Fs } {
+    if l.list.project_around(folder) is .Some(i) { return l.list.projects[i].folder.clone() }
+    let at = folder.clone()
+    loop {
+        if std.sys.Fs.exists(gush.link.join(at, ".git")) ?? false { return at }
+        let up = gush.link.parent(at)
+        if up.is_empty() || up == at || up.len() >= at.len() { return folder.clone() }
+        at = up
+    }
+}
+
+fn Line.project_name(l: Line, folder: str) -> str { if l.list.project_at(folder) is .Some(i) { l.list.projects[i].name.clone() } else { gush.core.folder_name(folder) } }

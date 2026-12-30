@@ -1,0 +1,228 @@
+/// Finds the chats agents had in a project before, also outside Gush, and what was said in them. It only ever reads
+/// an agent's own files. Looking happens on tasks of its own, because some of those files are huge.
+namespace gush.engine
+
+/// Without a `session` it looks for every chat in the folder. With one, it reads what was said in that chat.
+struct PastJob { folder: str, env: Vec<str>, data: str, asks: Vec<(gush.core.Agent, Option<gush.harness.Question>)>, session: str = "", thread: u64 = 0 }
+
+enum PastDone {
+    List(gush.core.PastList)
+    /// `cut` when there was more before it.
+    Words { thread: u64, words: Vec<gush.core.PastWords>, cut: bool }
+    Over
+}
+
+/// The newest ones of each agent.
+const MOST_CHATS: u64 = 50
+/// How much of the start and the end of a file is read to list it.
+const HEAD: u64 = 393_216
+const TAIL: u64 = 65_536
+/// How much of its end is read to show it, and how many turns of that.
+const WORDS_BYTES: u64 = 8_388_608
+const MOST_WORDS: u64 = 120
+const PAST_NS: u64 = 30_000_000_000
+const MOST_ANSWER: u64 = 67_108_864
+const DIGS: u64 = 2
+
+fn past_task(jobs: std.sync.Channel<PastJob>, done: std.sync.Channel<PastDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    if !j.session.is_empty() {
+        let (words, cut) = words_of(j)
+        let _ = done.send(.Words { thread: j.thread, words, cut })
+    } else {
+        let known = known_sessions(j.data)
+        for (agent, ask) in j.asks {
+            let chats = match ask {
+                .Some(a) => gush.harness.read_past_list(agent, hear_answer(a, j.folder, j.data, j.env) ?? "", j.folder),
+                .None => chats_in_files(agent, j),
+            }
+            let fresh = [c.clone() for c in chats if !known.contains(c.session)]
+            let _ = done.send(.List(gush.core.PastList { folder: j.folder.clone(), agent, chats: fresh }))
+            waker.wake()
+        }
+    }
+    let _ = done.send(.Over)
+    waker.wake()
+}
+
+/// Asks a program and gives what it said. It gets its input closed only when its answer is in: Codex stops at once otherwise.
+fn hear_answer(a: gush.harness.Question, folder: str, data: str, env: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Ok(started) = move (try start_program(a.launch, folder, data, env)) else { return .None }
+    let child = move started
+    let until = std.sys.Clock.now() + PAST_NS
+    if a.say.is_empty() { child.close_stdin() } else { (try child.write_all(std.bytes.of_str(a.say))).ok() ?? () }
+    let said = std.bytes.Bytes.new()
+    let good = false
+    let seen: u64 = 0
+    while std.sys.Clock.now() < until && said.len() < MOST_ANSWER {
+        match try child.read_stdout_within(mut said, 200_000_000) {
+            .Ok(0) => { good = true; break },
+            .Ok(_) => {},
+            .Err(e) => if !(e.kind is .TimedOut) { break } else { continue },
+        }
+        if a.until.is_empty() { continue }
+        // Whole lines only: the answer has to be there up to its end.
+        let end = std.bytes.rfind_byte(said.view_of(), 10) ?? continue
+        if end <= seen { continue }
+        if std.text.from_utf8_lossy(said.view_of()[seen..end]).contains(a.until) { good = true; break }
+        seen = end
+    }
+    end_program(move child)
+    if good { .Some(std.text.from_utf8_lossy(said.view_of())) } else { .None }
+}
+
+/// Part of a file as text. Letters that are cut through at the edges are replaced.
+priv fn part_of(path: str, from: u64, most: u64) -> str needs { std.sys.Fs } {
+    let .Ok(opened) = move (try std.sys.Fs.open(path, .Read)) else { return "" }
+    let fd = move opened
+    let held = std.bytes.Bytes.new()
+    while held.len() < most {
+        let n = (try std.sys.Fs.read_at(fd, from + held.len(), most - held.len(), mut held)).ok() ?? 0
+        if n == 0 { break }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    std.text.from_utf8_lossy(held.view_of())
+}
+
+@derive(Eq)
+priv struct ChatFile { path: str, name: str, at_ms: u64, len: u64 }
+
+priv fn chat_files(folder: str) -> Vec<ChatFile> needs { std.sys.Fs } {
+    let out: Vec<ChatFile> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.ends_with(".jsonl") { continue }
+        let path = gush.link.join(folder, e.name)
+        let .Ok(s) = (try std.sys.Fs.stat(path)) else { continue }
+        if !(s.kind is .File) { continue }
+        out.push(ChatFile { path, name: e.name[0..e.name.len() - 6].clone(), at_ms: (std.num.max(0, s.modified.ns) / 1_000_000).to_u64(), len: s.len })
+    }
+    out
+}
+
+/// The folders where `agent` keeps the chats of this project.
+priv fn chat_folders(agent: gush.core.Agent, j: PastJob) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(place) = gush.harness.past_place(agent, j.folder) else { return [] }
+    let root = gush.link.join(env_value(j.env, if on_windows() { "USERPROFILE" } else { "HOME" }), place.folder)
+    if place.exact { return [root] }
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(root) ?? [] {
+        let inside = gush.link.join(root, e.name)
+        // All chats in one folder are of the same project, so any of them tells.
+        for f in chat_files(inside) {
+            let theirs = gush.harness.past_folder(part_of(f.path, 0, TAIL))
+            if theirs.is_empty() { continue }
+            if gush.core.same_folder(theirs, j.folder) { out.push(inside.clone()) }
+            break
+        }
+    }
+    out
+}
+
+priv fn chats_in_files(agent: gush.core.Agent, j: PastJob) -> Vec<gush.core.PastChat> needs { std.sys.Fs } {
+    let files: Vec<ChatFile> = []
+    for folder in chat_folders(agent, j) { for f in chat_files(folder) { files.push(f.clone()) } }
+    files.sort_by_key({ f => 0 - f.at_ms.to_i64() })
+    let out: Vec<gush.core.PastChat> = []
+    for f in files {
+        if out.len() >= MOST_CHATS { break }
+        let head = part_of(f.path, 0, HEAD)
+        let tail = if f.len > HEAD { part_of(f.path, f.len - std.num.min(f.len, TAIL), TAIL) } else { head.clone() }
+        if gush.harness.read_past(agent, f.name, head, tail) is .Some(c) { c.at_ms = f.at_ms; out.push(c) }
+    }
+    out
+}
+
+/// What was said in one chat, and whether there was more before that.
+priv fn words_of(j: PastJob) -> (Vec<gush.core.PastWords>, bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let (agent, ask) = j.asks[0]
+    let text = ""
+    let cut = false
+    if ask is .Some(a) { text = hear_answer(a, j.folder, j.data, j.env) ?? "" } else {
+        for folder in chat_folders(agent, j) { for f in chat_files(folder) {
+            // Claude Code's file has the chat's name, and the others end with it.
+            if !text.is_empty() || !(f.name == j.session || f.name.ends_with("_${j.session}")) { continue }
+            let from = f.len - std.num.min(f.len, WORDS_BYTES)
+            text = part_of(f.path, from, WORDS_BYTES)
+            cut = from > 0
+        } }
+    }
+    let words = gush.harness.past_words(agent, text)
+    if words.len() > MOST_WORDS { cut = true; words = words[words.len() - MOST_WORDS..words.len()].to_vec() }
+    (words, cut)
+}
+
+/// The agents' own names for every conversation Gush has already.
+priv fn known_sessions(data: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(gush.link.join(data, "threads")) ?? [] {
+        if !e.name.starts_with("thread-") { continue }
+        let id = e.name["thread-".len()..].clone()
+        if read_setup(data, id) is .Some(s) && !s.session.is_empty() { out.push(s.session.clone()) }
+        let path = history_path(thread_folder(data, id))
+        let len = if (try std.sys.Fs.stat(path)) is .Ok(s) { s.len } else { 0 }
+        // The agent says it when it starts, so it's near the start, and near the end when it changed.
+        let places: Vec<u64> = if len > TAIL { [0, len - TAIL] } else { [0] }
+        for from in places {
+            for line in part_of(path, from, TAIL).lines() {
+                if !line.contains("\"Began\"") { continue }
+                if gush.link.read_line<gush.link.FromEngine>(line) is .Some(.Entry { entry }) && entry.what is .Began { session, .. } && !out.contains(session) { out.push(session.clone()) }
+            }
+        }
+    }
+    out
+}
+
+// The engine's side
+
+fn Hub.want_past<T: Speaks>(mut h: Hub, folder: str) {
+    // Two windows asking for the same one get one answer, because everyone hears it.
+    if h.digs.any({ d => d.session.is_empty() && d.folder == folder }) { return }
+    let asks: Vec<(gush.core.Agent, Option<gush.harness.Question>)> = []
+    // The quick ones first.
+    for a in [gush.core.Agent.Claude, .Pi, .OhMyPi, .Codex, .OpenCode] { asks.push((a, Speaks.past<T>(a, folder, ""))) }
+    h.digs.push(PastJob { folder: folder.clone(), env: h.env.clone(), data: h.data.clone(), asks })
+}
+
+fn Hub.next_dig(mut h: Hub) -> Option<PastJob> {
+    if h.stopping || h.digging >= DIGS || h.digs.is_empty() { return .None }
+    h.digging += 1
+    .Some(h.digs.remove(0) ?? return .None)
+}
+
+/// Makes a thread of a chat from outside Gush.
+fn Hub.bring_back<T: Speaks>(mut h: Hub, conn: u64, setup: gush.core.Setup) needs { std.sys.Fs, std.sys.Clock } {
+    let plain = !setup.session.is_empty() && !std.bytes.of_str(setup.session).any({ b => !(std.text.is_ascii_alnum(b) || b == '-' || b == '_') })
+    if !is_plain_id(setup.thread) || !plain || !T.works_with(setup.agent) {
+        h.say(conn, .Problem { thread: setup.thread.clone(), text: "This chat can't be opened here." })
+        return
+    }
+    if h.find(setup.thread) is .Some(_) { return }
+    let saved = try {
+        std.sys.Fs.make_dir_all(thread_folder(h.data, setup.thread))?
+        std.sys.Fs.write_atomic(setup_path(h.data, setup.thread), std.bytes.of_str(gush.link.write_line(setup)))?
+    }
+    let at: Option<u64> = if saved is .Err(_) { .None } else { h.load(setup) }
+    let .Some(place) = at else {
+        h.say(conn, .Problem { thread: setup.thread.clone(), text: "The thread couldn't be saved in ${h.data}." })
+        return
+    }
+    h.list_opened(setup)
+    h.threads[place].bringing = true
+    h.digs.push(PastJob { folder: setup.folder.clone(), env: h.env.clone(), data: h.data.clone(), asks: [(setup.agent, Speaks.past<T>(setup.agent, setup.folder, setup.session))], session: setup.session.clone(), thread: place })
+}
+
+fn Hub.past_done(mut h: Hub, d: PastDone) needs { std.sys.Fs, std.sys.Clock } {
+    match d {
+        .Over => h.digging -= 1,
+        .List(list) => for c in 0..h.conns.len_linear() { if h.conns[c].is_open() { h.say(c, .Past { list: list.clone() }) } },
+        .Words { thread, words, cut } => {
+            let who = h.threads[thread].setup.agent.title()
+            let first = if words.is_empty() { 0 } else { words[0].at_ms }
+            let why = if words.is_empty() { "What was said before can't be shown here. $who still knows it." } else if cut { "This is the last part. $who still knows what came before." } else { "" }
+            if !why.is_empty() { h.write_at(thread, .Notice { text: why }, first) }
+            for w in words { if !h.write_at(thread, .Earlier { mine: w.mine, text: w.text.clone() }, w.at_ms) { break } }
+            h.threads[thread].bringing = false
+            h.send_next(thread)
+        },
+    }
+}

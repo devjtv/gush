@@ -1,0 +1,160 @@
+namespace gush.engine
+
+/// How a thread's conversation stands, and what of it is worth writing down when. It has no access to
+/// anything, so it can be tested on its own.
+pub struct Turn {
+    /// The agent's own name for the conversation, to carry on with later.
+    pub session: str = ""
+    /// A turn is under way.
+    pub working: bool = false
+    /// Questions nobody has answered yet.
+    pub asks: Vec<str> = []
+    /// Messages that came while the agent was busy, oldest first.
+    pub next: Vec<(str, str)> = []
+    /// Nothing goes to the agent before this time, or 0.
+    pub paused_ms: u64 = 0
+    /// The last turn went wrong.
+    pub failed: bool = false
+    pub problem: str = ""
+    /// The id of the message it works on, or worked on last, and the last thing the agent said about it.
+    pub on: str = ""
+    pub said: str = ""
+    priv saying: str = ""
+    /// Helpers its agent runs by itself that aren't done.
+    pub helpers: Vec<str> = []
+    priv sent: Set<str> = Set.new<str>()
+    /// Streamed text that's waiting for more, so windows get a few updates a second and not hundreds.
+    priv held: Option<gush.core.Happening> = .None
+    /// When streamed text was last written down.
+    priv last_text: u64 = 0
+}
+
+/// How long streamed text is gathered.
+pub const GATHER_NS: u64 = 150_000_000
+/// More than this isn't gathered any longer.
+const GATHER_BYTES: u64 = 16_384
+
+/// Whether this message was already sent. A window repeats one when it can't tell if it arrived.
+pub fn Turn.was_sent(t: Turn, id: str) -> bool { t.sent.contains(id) }
+
+pub fn Turn.waits(t: Turn, id: str) -> bool { t.next.any({ n => n.0 == id }) }
+
+/// Takes in something the agent reported at `now`, and gives back what should be written down now.
+pub fn Turn.hear(mut t: Turn, what: gush.core.Happening, now: u64) -> Vec<gush.core.Happening> {
+    let out: Vec<gush.core.Happening> = []
+    if piece_of(what) is .Some((kind, id, more)) {
+        if more.is_empty() { return [] }
+        let joined = false
+        if t.held is .Some(before) && piece_of(before) is .Some((old_kind, old_id, old_more)) && old_kind == kind && old_id == id {
+            let both = "$old_more$more"
+            t.held = .Some(if kind == 0 { gush.core.Happening.Said { id: id.clone(), more: both } } else { gush.core.Happening.Thought { id: id.clone(), more: both } })
+            joined = true
+        }
+        if !joined {
+            out = t.release()
+            t.held = .Some(what.clone())
+        }
+        // The first words after a pause go out at once.
+        let size = if t.held is .Some(h) && piece_of(h) is .Some((_, _, all)) { all.len() } else { 0 }
+        if now >= t.due_at() || size >= GATHER_BYTES {
+            t.last_text = now
+            for h in t.release() { out.push(h.clone()) }
+        }
+        return out
+    }
+    let wanted = match what {
+        .Sent { id, .. } => !t.was_sent(id),
+        .Waits { id, .. } => !t.was_sent(id) && !t.waits(id),
+        .TakenBack { id } => t.waits(id),
+        .First { id } => t.waits(id) && t.next[0].0 != id,
+        .Paused { until_ms } => t.paused_ms != until_ms,
+        // A person's answer is written down when they give it, not again when the agent has it.
+        .Answered { id, .. } => t.asks.contains(id),
+        _ => true,
+    }
+    if !wanted { return [] }
+    out = t.release()
+    t.remember(what)
+    out.push(what.clone())
+    out
+}
+
+/// Streamed text whose time has come.
+pub fn Turn.ripe(mut t: Turn, now: u64) -> Vec<gush.core.Happening> {
+    if t.held is .None || now < t.due_at() { return [] }
+    t.last_text = now
+    t.release()
+}
+
+/// When `ripe` will have something, if it will.
+pub fn Turn.due(t: Turn) -> Option<u64> { if t.held is .None { .None } else { .Some(t.due_at()) } }
+
+priv fn Turn.due_at(t: Turn) -> u64 { t.last_text + GATHER_NS }
+
+priv fn Turn.release(mut t: Turn) -> Vec<gush.core.Happening> {
+    let had = std.mem.replace<Option<gush.core.Happening>>(mut t.held, .None)
+    if had is .Some(h) {
+        t.remember(h)
+        return [h.clone()]
+    }
+    []
+}
+
+/// Notes what an entry means for the thread, both when it happens and when the history is read again.
+pub fn Turn.remember(mut t: Turn, what: gush.core.Happening) {
+    match what {
+        .Began { session, .. } => if !session.is_empty() { t.session = session.clone() },
+        .Sent { id, .. } => {
+            let _ = t.sent.insert(id.clone())
+            t.next = [(n.0.clone(), n.1.clone()) for n in t.next if n.0 != id]
+            t.working = true
+            t.failed = false
+            // A word from Gush itself only carries on with what it was at.
+            if !(gush.core.sent_by(id) is .Some(from) && from == "gush") { t.on = id.clone() }
+            t.said = ""
+        },
+        .Waits { id, text } => t.next.push((id.clone(), text.clone())),
+        .Paused { until_ms } => t.paused_ms = until_ms,
+        // It mustn't come back when the window sends it again.
+        .TakenBack { id } => {
+            let _ = t.sent.insert(id.clone())
+            t.next = [(n.0.clone(), n.1.clone()) for n in t.next if n.0 != id]
+        },
+        .First { id } => {
+            let first = [n.clone() for n in t.next if n.0 == id]
+            for n in t.next { if n.0 != id { first.push(n.clone()) } }
+            t.next = first
+        },
+        .Said { id, more } => {
+            t.working = true
+            if id != t.saying { t.saying = id.clone(); t.said = "" }
+            t.said.push(more)
+        },
+        .Thought { .. } | .StepBegan { .. } => t.working = true,
+        .Asked { id, .. } => {
+            if !id.starts_with(OWN_ASK) { t.working = true }
+            t.asks.push(id.clone())
+        },
+        .Answered { id, .. } => t.asks.retain({ a => a != id }),
+        .Ended { problem, .. } => {
+            t.working = false
+            t.failed = !problem.is_empty()
+            t.problem = problem.clone()
+            // Gush's own questions stay: their answer isn't for this turn alone.
+            t.asks = [a.clone() for a in t.asks if a.starts_with(OWN_ASK)]
+            t.saying = ""
+        },
+        .HelperBegan { id, helper } => if helper.thread.is_empty() && !t.helpers.contains(id) { t.helpers.push(id.clone()) },
+        .HelperEnded { id, .. } => t.helpers.retain({ x => x != id }),
+        .StepEnded { .. } | .Used { .. } | .Notice { .. } | .Earlier { .. } | .HelperDoes { .. } => {},
+    }
+}
+
+/// Text and thinking come in pieces. Which of the two it is, whose, and the piece itself.
+priv fn piece_of(what: gush.core.Happening) -> Option<(u64, str, str)> {
+    match what {
+        .Said { id, more } => .Some((0, id.clone(), more.clone())),
+        .Thought { id, more } => .Some((1, id.clone(), more.clone())),
+        _ => .None,
+    }
+}

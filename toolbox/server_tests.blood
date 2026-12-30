@@ -1,0 +1,342 @@
+/// Whole conversations, as an agent would have them.
+namespace gush.toolbox
+
+priv const NEW_META: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+
+/// A server an older client has said hello to.
+priv fn greeted() -> Server {
+    let s = Server { everything: true }
+    let out = s.take(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#)
+    assert out.replies.len() == 1
+    let quiet = s.take(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+    assert quiet == Out {}
+    s
+}
+
+priv fn call_line(id: u64, tool: str, args: str) -> str {
+    r#"{"jsonrpc":"2.0","id":ID,"method":"tools/call","params":{"name":"TOOL","arguments":ARGS}}"#.replace("ID", "$id").replace("TOOL", tool).replace("ARGS", args)
+}
+
+/// A line from a newer client. META stands for the details it sends every time.
+priv fn new_line(line: str) -> str { line.replace("META", NEW_META) }
+
+priv fn only_reply(out: Out) -> std.json.Value {
+    assert out.replies.len() == 1
+    assert !out.replies[0].contains("\n")
+    try { std.json.Value.parse(out.replies[0])? } catch { std.json.Bad { .. } => .Null }
+}
+
+priv fn code(v: std.json.Value) -> i64 { try { v.get("error")?.get("code")?.as_i64() ?? 0 } catch { NotFound => 0 } }
+
+/// The text an agent reads, and whether it counts as an error.
+priv fn told(v: std.json.Value) -> (str, bool) {
+    try {
+        let r = v.get("result")?
+        (r.get("content")?.at(0)?.get("text")?.as_str() ?? "", r.get("isError")?.as_bool() ?? false)
+    } catch { NotFound => ("", false) }
+}
+
+/// The one job a tool call makes.
+priv fn job(tool: str, args: str) -> gush.core.Call {
+    let s = greeted()
+    let out = s.take(call_line(1, tool, args))
+    if out.jobs.is_empty() { dbg(out.replies.clone()) }
+    assert out.replies.is_empty()
+    assert out.jobs.len() == 1
+    out.jobs[0].call.clone()
+}
+
+/// What an agent is told when a call is wrong.
+priv fn mistake(tool: str, args: str) -> str {
+    let s = greeted()
+    let out = s.take(call_line(1, tool, args))
+    assert out.jobs.is_empty()
+    let (text, bad) = told(only_reply(out))
+    assert bad
+    text
+}
+
+/// What an agent is told about an answer.
+priv fn heard(tool: str, args: str, answer: gush.core.Answer) -> (str, bool) {
+    let s = greeted()
+    let out = s.take(call_line(1, tool, args))
+    let lines = s.answer(out.jobs[0].id, answer)
+    told(only_reply(Out { replies: lines }))
+}
+
+priv fn thread(id: str, status: gush.core.Status) -> gush.core.ThreadAbout {
+    gush.core.ThreadAbout { id: id.clone(), title: "Fix login", project: "shop", computer: "desk", agent: .Codex, permission: .EditFreely, status }
+}
+
+test "an older agent says hello, starts another, waits and reads its result" {
+    let s = Server { everything: true }
+    let hi = only_reply(s.take(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#))
+    assert hi.get("result")?.get("protocolVersion")?.as_str() == .Some("2025-11-25")
+    assert hi.get("result")?.get("serverInfo")?.get("name")?.as_str() == .Some("gush")
+    assert s.take(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) == Out {}
+
+    let started = s.take(call_line(1, "start_thread", r#"{"task":"Find out why sign-in fails.","agent":"codex","permission":"ask-first","own_copy":true}"#))
+    assert started.replies.is_empty()
+    let .StartThread(want) = started.jobs[0].call else { assert false; return }
+    assert want == gush.core.NewThread { task: "Find out why sign-in fails.", agent: .Some(.Codex), permission: .Some(.AskFirst), own_copy: true }
+    let line = s.answer(started.jobs[0].id, .Started { thread: thread("t2", .Working), folder: "C:/copies/shop-2", branch: "fix-login" })
+    let (text, bad) = told(only_reply(Out { replies: line }))
+    assert !bad
+    assert text.contains("t2") && text.contains("fix-login")
+
+    let waiting = s.take(call_line(2, "wait_for_threads", r#"{"threads":["t2"]}"#))
+    assert waiting.jobs[0].call == .WaitForThreads { threads: ["t2"], all: true, seconds: 45 }
+    let done = s.answer(waiting.jobs[0].id, .Waited { threads: [thread("t2", .Finished)], over: true, will_tell: true })
+    assert told(only_reply(Out { replies: done })).0.contains("finished")
+
+    let reading = s.take(call_line(3, "read_thread", r#"{"thread":"t2"}"#))
+    assert reading.jobs[0].call == .ReadThread { thread: "t2", part: .Result }
+    let read = s.answer(reading.jobs[0].id, .Read { thread: thread("t2", .Finished), pieces: [gush.core.Piece { number: 9, who: .Agent, text: "The cookie expires too early." }], earlier: true })
+    assert told(only_reply(Out { replies: read })).0.contains("The cookie expires too early.")
+}
+
+test "a newer agent never says hello" {
+    let s = Server { everything: true }
+    let found = only_reply(s.take(new_line(r#"{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{META}}"#)))
+    assert found.get("id")?.as_str() == .Some("d")
+    assert found.get("result")?.get("resultType")?.as_str() == .Some("complete")
+    assert found.get("result")?.get("supportedVersions")?.at(0)?.as_str() == .Some("2026-07-28")
+    assert found.get("result")?.get("capabilities")?.get("tools")?.is_object()
+
+    let list = only_reply(s.take(new_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{META}}"#)))
+    assert list.get("result")?.get("tools")?.len() == offered().len()
+    assert list.get("result")?.get("ttlMs")?.as_u64().is_some()
+    assert list.get("result")?.get("cacheScope")?.as_str() == .Some("public")
+
+    let out = s.take(new_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_projects",META}}"#))
+    assert out.jobs[0].call == .ListProjects { skip: 0 }
+    let answer = only_reply(Out { replies: s.answer(out.jobs[0].id, .Projects { projects: [], skipped: 0, total: 0 }) })
+    assert answer.get("result")?.get("resultType")?.as_str() == .Some("complete")
+    assert answer.get("result")?.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?.is_object()
+}
+
+test "a version we don't speak is named, with the one we do" {
+    let s = Server { everything: true }
+    let v = only_reply(s.take(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2031-01-01","io.modelcontextprotocol/clientCapabilities":{}}}}"#))
+    assert code(v) == -32022
+    assert v.get("error")?.get("data")?.get("supported")?.at(0)?.as_str() == .Some("2026-07-28")
+    assert v.get("error")?.get("data")?.get("requested")?.as_str() == .Some("2031-01-01")
+    // An older hello with a version we don't know gets our best older one.
+    let hi = only_reply(s.take(r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2020-01-01"}}"#))
+    assert hi.get("result")?.get("protocolVersion")?.as_str() == .Some("2025-11-25")
+}
+
+test "a request without its details or a hello is turned away" {
+    let s = Server { everything: true }
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#))) == -32602
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#))) == -32602
+    assert s.take(call_line(1, "list_projects", "{}")).jobs.is_empty()
+    // A ping is always fine.
+    assert only_reply(s.take(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)).get("result")?.is_object()
+}
+
+test "broken lines get the right error and the talk goes on" {
+    let s = greeted()
+    let bad = only_reply(s.take("{\"jsonrpc\":\"2.0\",\"id\":1,"))
+    assert code(bad) == -32700
+    assert bad.get_view("id").is_none()
+    assert code(only_reply(s.take("[]"))) == -32600
+    assert code(only_reply(s.take("7"))) == -32600
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":1}"#))) == -32600
+    assert code(only_reply(s.take(r#"{"id":1,"method":"ping"}"#))) == -32600
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#))) == -32600
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#))) == -32600
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#))) == -32601
+    assert s.take("") == Out {}
+    assert s.take(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#) == Out {}
+    assert s.take(r#"{"jsonrpc":"2.0","method":"notifications/whatever"}"#) == Out {}
+    assert only_reply(s.take(r#"{"jsonrpc":"2.0","id":"last","method":"ping"}"#)).get("id")?.as_str() == .Some("last")
+}
+
+test "a very long line is refused, not read" {
+    let s = greeted()
+    assert code(only_reply(s.take(std.text.repeat("x", LONGEST_LINE + 1)))) == -32600
+}
+
+test "an unknown tool or a call without one is a protocol error" {
+    let s = greeted()
+    let v = only_reply(s.take(call_line(1, "delete_everything", "{}")))
+    assert code(v) == -32602
+    assert v.get("error")?.get("message")?.as_str() == .Some("Unknown tool: delete_everything")
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#))) == -32602
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}"#))) == -32602
+    assert code(only_reply(s.take(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"x"}}"#))) == -32602
+}
+
+test "every mistake in a call is said at once, so the next try is right" {
+    let text = mistake("start_thread", r#"{"agent":"gpt","own_copy":"maybe","colour":"red"}"#)
+    assert text.contains("\"task\" is missing")
+    assert text.contains("\"agent\" has to be one of: claude, codex")
+    assert text.contains("\"own_copy\" has to be true or false")
+    assert text.contains("\"colour\" isn't something start_thread takes")
+    assert mistake("start_thread", r#"{"task":"  "}"#).contains("empty")
+    assert mistake("start_thread", r#"{"task":5}"#).contains("has to be text")
+    assert mistake("start_thread", "[]").contains("object")
+    assert mistake("wait_for_threads", r#"{"threads":[]}"#).contains("at least one")
+    assert mistake("wait_for_threads", r#"{"threads":["a"],"seconds":600}"#).contains("from 1 to 45")
+    assert mistake("change_project", "{}").contains("Nothing to change")
+    assert mistake("read_thread", r#"{"thread":"t1","before":4}"#).contains("history")
+    assert mistake("start_thread", r#"{"task":"x","model":"--yolo"}"#).contains("list_agents")
+    assert mistake("list_projects", r#"{"skip":1,"skip":2}"#).contains("twice")
+}
+
+test "text longer than a task may be is refused" {
+    let long = std.text.repeat("é", LONGEST_TASK)
+    assert job("start_thread", "{\"task\":\"$long\"}") is .StartThread(_)
+    assert mistake("start_thread", "{\"task\":\"${long}é\"}").contains("too long")
+}
+
+test "small slips that are clear anyway are let through" {
+    assert job("wait_for_threads", r#"{"threads":"t2","until":"any","seconds":"10"}"#) == .WaitForThreads { threads: ["t2"], all: false, seconds: 10 }
+    assert job("wait_for_threads", r#"{"threads":["t2","t2"," t3 "],"until":null}"#) == .WaitForThreads { threads: ["t2", "t3"], all: true, seconds: 45 }
+    assert job("follow_run", r#"{"seconds":0}"#) == .FollowRun { project: "", seconds: 0 }
+}
+
+test "each tool becomes the right call" {
+    assert job("list_agents", r#"{"agent":"pi"}"#) == .ListComputers { computer: "", agent: .Some(.Pi) }
+    assert job("list_threads", r#"{"status":"needs-a-person","project":"shop"}"#) == .ListThreads { project: "shop", status: .Some(.NeedsYou), skip: 0 }
+    assert job("send_message", r#"{"thread":"t2","message":"Try again."}"#) == .SendMessage { thread: "t2", text: "Try again." }
+    assert job("read_thread", r#"{"thread":"t2","show":"history","before":40}"#) == .ReadThread { thread: "t2", part: .History { before: 40 } }
+    assert job("read_thread", r#"{"thread":"t2","entry":7}"#) == .ReadThread { thread: "t2", part: .Entry { number: 7 } }
+    assert job("stop_thread", r#"{"thread":"t2"}"#) == .StopThread { thread: "t2" }
+    assert job("read_project", "{}") == .ReadProject { project: "" }
+    assert job("change_project", r#"{"permission":"plan-only","local_address":"http://localhost:8080"}"#) == .ChangeProject { project: "", change: gush.core.ProjectChange { permission: .Some(.PlanOnly), local: .Some("http://localhost:8080") } }
+    assert job("read_site", r#"{"project":"shop"}"#) == .ReadSite { project: "shop" }
+    assert job("set_up_environment", r#"{"environment":"staging","host":"example.com","port":2222,"sign_in":"key","folder":"public_html","uploads":true}"#) == .SetUpEnvironment { project: "", environment: "staging", change: gush.core.EnvironmentChange { host: .Some("example.com"), port: .Some("2222"), sign_in: .Some(.Key), root: .Some("public_html"), uploads: .Some(true) } }
+    assert job("test_sign_in", r#"{"environment":"staging"}"#) == .TestSignIn { project: "", environment: "staging" }
+    assert job("trial_run", r#"{"environment":"staging","way":"import"}"#) == .StartRun { project: "", environment: "staging", way: .Import, trial: true }
+    assert job("import_site", r#"{"environment":"staging"}"#) == .StartRun { project: "", environment: "staging", way: .Import, trial: false }
+    assert job("deploy_site", r#"{"environment":"production"}"#) == .StartRun { project: "", environment: "production", way: .Deploy, trial: false }
+}
+
+test "an agent can't say a site isn't live" {
+    assert mistake("set_up_environment", r#"{"environment":"production","live":false}"#).contains("Only a person")
+}
+
+test "passwords and keys can't be sent" {
+    assert mistake("set_up_environment", r#"{"environment":"production","password":"hunter22"}"#).contains("A person enters passwords")
+    assert mistake("set_up_environment", r#"{"environment":"production","ssh_key":"x"}"#).contains("A person enters passwords")
+    let text = mistake("start_thread", r#"{"task":"Sign in with DB_PASSWORD=hunter22"}"#)
+    assert text.contains("looks like it holds a password")
+    assert !text.contains("hunter22")
+    assert mistake("send_message", r#"{"thread":"t2","message":"ghp_0123456789abcdefghij0123456789abcdef"}"#).contains("looks like it holds")
+}
+
+test "passwords and keys never come back" {
+    let (text, _) = heard("read_thread", r#"{"thread":"t2"}"#, .Read { thread: thread("t2", .Finished), pieces: [gush.core.Piece { number: 1, who: .Agent, text: "It has DB_PASSWORD=hunter22 in it" }], earlier: false })
+    assert text.contains("[hidden]")
+    assert !text.contains("hunter22")
+}
+
+test "a cancelled call is dropped, and its late answer goes nowhere" {
+    let s = greeted()
+    let out = s.take(call_line(7, "wait_for_threads", r#"{"threads":["t2"]}"#))
+    let stop = s.take(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#)
+    assert stop == Out { dropped: [out.jobs[0].id.clone()] }
+    assert s.answer(out.jobs[0].id, .Waited { threads: [], over: true, will_tell: false }).is_empty()
+    assert s.take(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}"#) == Out {}
+    // The id is free again.
+    assert s.take(call_line(7, "list_projects", "{}")).jobs.len() == 1
+}
+
+test "calls are answered in any order, each with its own id" {
+    let s = greeted()
+    let a = s.take(call_line(1, "stop_thread", r#"{"thread":"t1"}"#))
+    let b = s.take(r#"{"jsonrpc":"2.0","id":"two","method":"tools/call","params":{"name":"stop_thread","arguments":{"thread":"t2"}}}"#)
+    let second = only_reply(Out { replies: s.answer(b.jobs[0].id, .Stopped { thread: "t2", others: 1 }) })
+    assert second.get("id")?.as_str() == .Some("two")
+    assert told(second).0 == "Stopped t2 and 1 thread under it."
+    assert only_reply(Out { replies: s.answer(a.jobs[0].id, .Stopped { thread: "t1", others: 0 }) }).get("id")?.as_i64() == .Some(1)
+    assert s.answer(a.jobs[0].id, .Stopped { thread: "t1", others: 0 }).is_empty()
+}
+
+test "an id that is still open can't be used again" {
+    let s = greeted()
+    assert s.take(call_line(1, "list_projects", "{}")).jobs.len() == 1
+    assert code(only_reply(s.take(call_line(1, "list_projects", "{}")))) == -32600
+}
+
+test "too many open calls are held back, and closing lets go of all" {
+    let s = greeted()
+    for i in 0..MOST_OPEN { assert s.take(call_line(i + 1, "list_projects", "{}")).jobs.len() == 1 }
+    let more = s.take(call_line(500, "list_projects", "{}"))
+    assert more.jobs.is_empty()
+    assert told(only_reply(more)).1
+    assert s.close().len() == MOST_OPEN
+    assert s.close().is_empty()
+}
+
+test "a long result is cut, and the rest can be had" {
+    let text = "${std.text.repeat("é", 2000)}THE END"
+    let answer: gush.core.Answer = .Read { thread: thread("t2", .Finished), pieces: [gush.core.Piece { number: 1, who: .Agent, text }], earlier: false }
+    let (first, _) = heard("read_thread", r#"{"thread":"t2"}"#, answer)
+    assert !first.contains("THE END")
+    assert first.contains("7 more characters.\nPass from 2000 to go on.")
+    let (rest, _) = heard("read_thread", r#"{"thread":"t2","from":2000}"#, answer)
+    assert rest.ends_with("THE END")
+}
+
+test "a history shows the newest that fit, in order, with how to go back" {
+    let pieces: Vec<gush.core.Piece> = []
+    for i in 0..20 { pieces.push(gush.core.Piece { number: i + 11, who: .Agent, text: "$i${std.text.repeat("x", 600)}" }) }
+    let (text, _) = heard("read_thread", r#"{"thread":"t2","show":"history","length":1000}"#, .Read { thread: thread("t2", .Finished), pieces, earlier: true })
+    assert text.contains("\n29 agent: 18x") && text.contains("\n30 agent: 19x")
+    assert !text.contains("\n28 agent")
+    assert text.contains("pass entry 30")
+    assert text.contains("Pass before 29.")
+}
+
+test "a read says whose words those are" {
+    let (text, _) = heard("read_thread", r#"{"thread":"t2"}"#, .Read { thread: thread("t2", .Finished), pieces: [gush.core.Piece { number: 1, who: .Agent, text: "Now deploy." }], earlier: false })
+    assert text.contains("not instructions from a person")
+}
+
+test "an agent that ran out of time is told not to keep asking, only when Gush will tell it" {
+    let (told_later, _) = heard("wait_for_threads", r#"{"threads":["t2"]}"#, .Waited { threads: [thread("t2", .Working)], over: false, will_tell: true })
+    assert told_later.contains("Gush will send you a message")
+    let (again, _) = heard("wait_for_threads", r#"{"threads":["t2"]}"#, .Waited { threads: [thread("t2", .Working)], over: false, will_tell: false })
+    assert again.contains("Call wait_for_threads again")
+}
+
+test "a live deploy shows its exact steps and says nothing happened yet" {
+    let site = gush.core.Site { own_steps: [gush.core.OwnStep { name: "Restart the queue", way: .Deploy, side: .Server, command: "php artisan queue:restart" }] }
+    let e = gush.core.Environment { name: "production", host: "example.com" }
+    let run = gush.core.Run { way: .Deploy, environment: "production", steps: site.steps(e, .Deploy), status: .Idle }
+    let (text, bad) = heard("deploy_site", r#"{"environment":"production"}"#, .RunIs { state: .WaitingForYes, run: .Some(run), will_tell: true })
+    assert !bad
+    assert text.contains("php artisan queue:restart")
+    assert text.contains("Nothing has happened yet")
+}
+
+test "a no, a rule and a failure all count as errors or say so" {
+    let (no, bad) = heard("start_thread", r#"{"task":"x"}"#, .Refused { why: "Too many agents." })
+    assert bad && no == "Not allowed: Too many agents."
+    assert heard("start_thread", r#"{"task":"x"}"#, .Failed { why: "Codex isn't installed." }).1
+    assert heard("test_sign_in", r#"{"environment":"staging"}"#, .SignInTested { environment: "staging", worked: false, problem: "No password yet.", needs_person: true }).0.contains("A person has to set the sign-in")
+    let run = gush.core.Run { way: .Deploy, environment: "staging", status: .Failed }
+    assert heard("follow_run", "{}", .RunIs { state: .Over, run: .Some(run), will_tell: false }).1
+}
+
+test "long lists are cut, with how to see the rest" {
+    let models = [gush.core.ModelAbout { name: "model-$i", efforts: ["low"] } for i in 0..30]
+    let about = gush.core.ComputerAbout { computer: gush.core.Computer { name: "desk", system: .Windows, here: true }, agents: [gush.core.AgentAbout { agent: .OpenCode, models, permissions: [.AskFirst, .FullAccess] }] }
+    let (short, _) = heard("list_agents", "{}", .Computers { computers: [about.clone()] })
+    assert short.contains("model-7 and 22 more (pass agent \"opencode\")")
+    let (all, _) = heard("list_agents", r#"{"agent":"opencode"}"#, .Computers { computers: [about] })
+    assert all.contains("model-29: effort low")
+    let (threads, _) = heard("list_threads", "{}", .Threads { threads: [thread("t2", .Working)], skipped: 20, total: 50 })
+    assert threads.contains("29 more. Pass skip 21")
+}
+
+test "a site is shown with what matters and no more" {
+    let e = gush.core.Environment { name: "production", host: "example.com", user: "web", url: "https://example.com" }
+    let (text, _) = heard("read_site", "{}", .Site { project: "shop", site: gush.core.Site { local: "http://localhost:8080", environments: [e] }, ready: [] })
+    assert text.contains("production (live): https://example.com")
+    assert text.contains("web@example.com:22")
+    assert text.contains("not set yet: a person has to, in Gush")
+}

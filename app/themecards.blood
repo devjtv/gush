@@ -1,0 +1,77 @@
+/// Every theme as a small picture of the window in it, for the first start and the settings.
+namespace gush
+
+priv const CARD_W: f32 = 116.0
+priv const CARD_H: f32 = 60.0
+/// The part of a small picture that's the sidebar.
+pub const SMALL_W: f32 = 68.0
+priv const SMALL_H: f32 = SMALL_W * SCENE_H / SIDE_W
+
+/// As many side by side as fit, four at most.
+pub fn theme_cards(s: State, mut v: ui.View<Msg>, inward: f32, room: f32) {
+    let each = std.num.clamp(((room - inward + 4.0) / (CARD_W + 10.0)).to_u64(), 1, 4)
+    for r in 0..(THEMES + each - 1) / each {
+        v.row("themes$r", ui.Box { h: .Fixed { pt: CARD_H + 32.0 }, gap: 4.0, pad: ui.Insets { left: inward, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            for i in r * each..std.num.min(THEMES, (r + 1) * each) { card(s, mut v, i) }
+        }
+    }
+}
+
+/// One theme: its window made small, and its name.
+priv fn card(s: State, mut v: ui.View<Msg>, at: u64) {
+    let l = s.look
+    let t = theme(at)
+    let on = s.theme == at
+    // While dark turns to light, the small windows turn with it.
+    let k = s.lit()
+    let own = t.look(true).toward(t.look(false), k)
+    let ring = v.style(ui.Style { radius: 11.0, border_w: 2.0, border: .Some(if on { l.ink } else { ui.Color.clear() }), hover_border: .Some(if on { l.ink } else { l.line }), blocks_input: false, inherit_hover: true })
+    let window = v.style(ui.Style { bg: .Some(own.sheet), radius: 8.0, border_w: 1.0, border: .Some(l.tint(own.ground, 0.14)), clip_children: true, blocks_input: false })
+    let side = v.style(ui.Style { bg: .Some(own.ground), blocks_input: false })
+    let text = v.style(ui.Style { font: ui.Font.sized(12.5, TEXT_MEDIUM), color: .Some(if on { l.ink } else { l.quiet }) })
+    let whole = v.style(ui.Style {})
+    v.col("c$at", ui.Box { w: .Fixed { pt: CARD_W + 6.0 }, style: whole }) { mut v =>
+        v.on_click(.UseTheme(at))
+        v.describe_radio(on)
+        v.describe_label(t.name)
+        v.col("ring", ui.Box { h: .Fixed { pt: CARD_H + 6.0 }, pad: ui.Insets.all(3.0), style: ring }) { mut v =>
+            v.stack("w", ui.Box { h: .Fixed { pt: CARD_H }, style: window }) { mut v =>
+                v.rect("side", ui.Box { w: .Fixed { pt: SMALL_W }, h: .Fill, style: side })
+                if at >= PLAIN && !s.art.small.is_empty() {
+                    let i = (at - PLAIN) * 2
+                    let dark = v.style(ui.Style {})
+                    let light = v.style(ui.Style { opacity: k })
+                    if k < 1.0 { v.image_styled("dark", ui.Size { w: SMALL_W, h: SMALL_H }, s.art.small[i], dark); v.decorative() }
+                    if k > 0.0 { v.image_styled("light", ui.Size { w: SMALL_W, h: SMALL_H }, s.art.small[i + 1], light); v.decorative() }
+                }
+                v.canvas_static("lines", ui.Size { w: CARD_W, h: CARD_H }) { mut p => tiny_words(mut p, own, if at >= PLAIN { 26.0 } else { 19.0 }) }
+                v.decorative()
+            }
+        }
+        v.row("name", ui.Box { h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v => v.text_box("t", t.name, .Hug, .Hug, text) }
+    }
+}
+
+/// The words of a tiny window, as lines: rows on the left with what they're doing, a conversation on the
+/// right with the message box under it.
+priv fn tiny_words(mut p: ui.canvas.Ctx, l: Look, top: f32) {
+    tiny(mut p, 8.0, 9.0, 11.0, l.ink)
+    let y = top
+    let rows: [(f32, ui.Color); 4] = [(30.0, l.needs), (24.0, l.working), (33.0, l.finished), (20.0, l.failed)]
+    for (wide, c) in rows {
+        if y > CARD_H - 5.0 { break }
+        tiny(mut p, 8.0, y, 0.6, c)
+        tiny(mut p, 15.0, y, wide, l.quiet)
+        y += 8.5
+    }
+    tiny(mut p, SMALL_W + 8.0, 9.0, 22.0, l.ink)
+    tiny(mut p, SMALL_W + 8.0, 18.0, 30.0, l.quiet)
+    tiny(mut p, SMALL_W + 8.0, 25.0, 26.0, l.quiet)
+    tiny(mut p, SMALL_W + 8.0, 32.0, 14.0, l.faint)
+    p.line(spot(SMALL_W + 11.0, CARD_H - 12.0), spot(CARD_W - 11.0, CARD_H - 12.0), ui.canvas.StrokeStyle { width: 12.0, ink: l.raised, caps: ui.CAP_ROUND })
+    tiny(mut p, SMALL_W + 12.0, CARD_H - 12.0, 12.0, l.faint)
+}
+
+priv fn tiny(mut p: ui.canvas.Ctx, x: f32, y: f32, wide: f32, c: ui.Color) {
+    p.line(spot(x, y), spot(x + wide, y), ui.canvas.StrokeStyle { width: 2.6, ink: c, caps: ui.CAP_ROUND })
+}

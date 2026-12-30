@@ -1,0 +1,245 @@
+/// The window's line to the engine: starting it, and passing orders and news. Everything that touches the
+/// computer for real threads is here, so `live.blood` stays plain rules.
+namespace gush
+
+/// What the line tells the window.
+pub enum News {
+    Heard(gush.link.FromEngine)
+    /// The engine answers, so any trouble is over.
+    /// `old` when it's from before an update.
+    Ready { old: bool }
+    Trouble(str)
+    Saw(Looked)
+    /// A picture that was asked for.
+    Drew(Drawn)
+    /// The other computers in the list, whenever it changes, and what comes from one of them.
+    Known(Vec<gush.link.FarComputer>)
+    Far { on: str, news: FarNews }
+    /// A command for a computer is over, with what it said.
+    Ran { words: Vec<str>, good: bool, said: str }
+}
+
+/// How long to wait for an engine before starting one, before trying again, and before saying so.
+priv const START_AFTER_NS: u64 = 300_000_000
+priv const AGAIN_NS: u64 = 10_000_000_000
+priv const SAY_NS: u64 = 6_000_000_000
+priv const REPLACE_NS: u64 = 5_000_000_000
+/// How long one look for news lasts. Orders are picked up in between, so it's short while things happen.
+priv const BUSY_NS: u64 = 15_000_000
+priv const QUIET_NS: u64 = 80_000_000
+priv const QUIET_AFTER_NS: u64 = 3_000_000_000
+
+/// Runs beside the window until `orders` is closed. It owns the connection, so a slow engine can't hold up
+/// a frame.
+pub fn hold_line(data: str, env: Vec<str>, orders: std.sync.Channel<gush.link.ToEngine>, news: std.sync.Channel<News>)
+    needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let client = gush.link.Client.new(data) catch { std.sys.IoError { .. } => { let _ = news.send(.Trouble("Gush couldn't set up its line to the engine.")); return } }
+    let program = engine_program()
+    let started: u64 = 0
+    let lost: u64 = 0
+    let ready = false
+    let asked = false
+    let said = false
+    let checked: u64 = 0
+    // Once only, so an engine that can't be replaced isn't started over and over.
+    let replaced = false
+    let last_news = std.sys.Clock.now()
+    let open = true
+    while open {
+        loop {
+            match orders.try_recv() {
+                .Ok(o) => { client.ask(o); last_news = std.sys.Clock.now(); continue }
+                .Err(.Closed) => open = false
+                .Err(_) => {}
+            }
+            break
+        }
+        let now = std.sys.Clock.now()
+        for m in client.wait(if now - last_news > QUIET_AFTER_NS { QUIET_NS } else { BUSY_NS }) {
+            last_news = now
+            let _ = news.send(.Heard(m.clone()))
+            if m is .Status { status } && !replaced && client.engine_level() < gush.link.LEVEL && !status.threads.any({ t => t.working }) { replaced = true; client.ask(.Shutdown) }
+        }
+        match client.reach() {
+            .Ready => {
+                lost = 0
+                if !ready { ready = true; said = false; let _ = news.send(.Ready { old: client.engine_level() < gush.link.LEVEL }) }
+                if !asked { asked = true; client.ask(.Status) }
+                // Gush was updated while its engine went on. The new one takes over as soon as no agent is busy.
+                if !replaced && client.engine_level() < gush.link.LEVEL && now - checked > REPLACE_NS { checked = now; client.ask(.Status) }
+            }
+            .Refused { why } => if !said { said = true; let _ = news.send(.Trouble(why.clone())) }
+            .Looking => {
+                ready = false
+                if lost == 0 { lost = now }
+                if now - lost > START_AFTER_NS && (started == 0 || now - started > AGAIN_NS) {
+                    started = now
+                    if !start_engine_program(program, env) && !said { said = true; let _ = news.send(.Trouble("Gush's engine couldn't be started from $program.")) }
+                }
+                if now - lost > SAY_NS && !said {
+                    said = true
+                    let why = std.sys.Fs.read_text(gush.engine.log_path(data)) ?? ""
+                    let _ = news.send(.Trouble(if why.trim().is_empty() { "Gush's engine isn't answering. Trying again." } else { "Gush's engine isn't answering: ${why.trim()}" }))
+                }
+            }
+        }
+    }
+    client.close()
+}
+
+/// What the engine is started with: everything this program has, and where Gush keeps things.
+pub fn engine_env(data: str) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if name.upper() != "GUSH_DATA" { env.push("$name=$value") } }
+    env.push("GUSH_DATA=$data")
+    env
+}
+
+/// The folder this program is in, with a slash at the end.
+pub fn program_folder() -> str needs { std.sys.Process } {
+    let own = std.sys.Process.self_path() ?? ""
+    let cut: u64 = 0
+    for i in 0..own.len() { if own.byte(i) == '/' || own.byte(i) == '\\' { cut = i + 1 } }
+    own[0..cut].clone()
+}
+
+fn engine_program() -> str needs { std.sys.Process } { "${program_folder()}${if std.os.target() is .Windows { "gush.exe" } else { "gush" }}" }
+
+/// `gush start` starts the engine properly and ends. Nothing here waits for it.
+priv fn start_engine_program(program: str, env: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = ["start"]
+    cmd.env = .Some(env.clone())
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return false }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => true,
+        .Err(e) => {
+            let std.sys.IoDetachError { child: stuck, .. } = move e
+            std.sys.IoChild.abort(move stuck)
+            false
+        }
+    }
+}
+
+// What's kept
+
+priv fn desk_path(data: str) -> str { gush.link.join(data, "desk.json") }
+
+pub fn read_kept(data: str) -> gush.core.Desk needs { std.sys.Fs, std.sys.Stdio } {
+    let path = desk_path(data)
+    if !(std.sys.Fs.exists(path) ?? false) { return gush.core.Desk {} }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    gush.core.read_desk(text) catch { std.json.Bad { .. } => {
+        let aside = gush.link.join(data, "desk-unreadable.json")
+        let kept = if write(aside, text) { "It's kept as $aside." } else { "A copy couldn't be kept." }
+        std.sys.Stdio.eprintln("Gush couldn't read its list of projects and threads. $kept")
+        gush.core.Desk {}
+    } }
+}
+
+/// Saves the list when it changed.
+pub fn keep(mut s: State, data: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let desk = s.desk()
+    if desk == s.kept { return }
+    let ready = std.sys.Fs.exists(data) ?? false
+    if !ready { ready = make_folder(data) }
+    if !ready || !write(desk_path(data), desk.text()) { std.sys.Stdio.eprintln("Gush couldn't save its list of projects and threads in $data."); return }
+    s.kept = move desk
+}
+
+/// The most a picture someone chooses may weigh.
+priv const MOST_PICTURE: u64 = 40_000_000
+
+/// Keeps a small copy of the picture someone chose, so the project keeps it when the file is gone.
+pub fn keep_picture(mut s: State, data: str) needs { std.sys.Fs } {
+    if s.new_picture.is_empty() { return }
+    let from = std.mem.take(mut s.new_picture)
+    let folder_of = std.mem.take(mut s.picture_for)
+    if folder_of.starts_with("computer:") {
+        let bytes = std.sys.Fs.read_regular_bounded(from, MOST_PICTURE) catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }
+        s.send_look(folder_of, bytes.view_of())
+        return
+    }
+    let .Some(at) = s.project_in(folder_of) else { return }
+    let bytes = std.sys.Fs.read_regular_bounded(from, MOST_PICTURE) catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }
+    let .Some(small) = small_picture(bytes.view_of()) else { s.menu = ProjectMenu { project: at, x: s.menu.x, y: s.menu.y, placed: true, note: "That file isn't a picture Gush can show. PNG, JPEG, SVG, WebP and ICO work." }; s.over = .Project; return }
+    let folder = gush.link.join(data, "pictures")
+    let to = gush.link.join(folder, "${std.enc.hex_str(std.crypto.sha256(small.view_of()))[0..24]}.png")
+    let good = make_folder(folder)
+    if good { std.sys.Fs.write_atomic(to, small.view_of()) catch { std.sys.IoError { .. } => good = false } }
+    if good { s.projects[at].picture = to } else { s.menu = ProjectMenu { project: at, x: s.menu.x, y: s.menu.y, placed: true, note: "The picture couldn't be saved in Gush's own folder." }; s.over = .Project }
+}
+
+// Folders
+
+/// Checks the folder someone typed, and adds it.
+pub fn check_folder(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    let typed = std.mem.take(mut s.checking)
+    if typed.is_empty() { return }
+    let home = std.sys.home_dir() ?? ""
+    let path = if typed.starts_with("~") { "$home${typed[1..typed.len()]}" } else { typed.clone() }
+    let real = std.sys.Fs.resolve(path) ?? ""
+    let there = !real.is_empty() && (try std.sys.Fs.list(real)).is_ok()
+    if !there { s.add_said = "There's no folder at $typed."; return }
+    let look = look_through(real)
+    let own = std.sys.Fs.exists(gush.link.join(real, ".git")) ?? false
+    let many = git_in(look)
+    // Someone who picks a folder full of projects most likely wants those.
+    if !s.as_source && !own && many > 1 && s.source_in(real) is .None { s.holds = .Some((real, many)); s.add_said = ""; return }
+    if s.as_source { s.take_look(look); s.add_source(real) } else { s.add_folder(real) }
+}
+
+/// The places people keep projects.
+pub fn usual_places() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    let .Some(home) = std.sys.home_dir() else { return out }
+    let places: Vec<str> = [gush.link.join(home, place) for place in ["projects", "Projects", "Sites", "code", "Code", "dev", "work", "workspace", "repos", "git", "github", "src", "www", "Herd", "Developer", "source/repos"]]
+    // A Mac would ask whether Gush may look into Documents, before anyone wanted it to.
+    if std.os.target() is .MacOs { places.push("/Applications/MAMP/htdocs") } else { places.push(gush.link.join(home, "Documents/GitHub")) }
+    if std.os.target() is .Windows { for place in ["C:/Sites", "C:/laragon/www", "C:/xampp/htdocs", "C:/MAMP/htdocs"] { places.push(place.clone()) } }
+    for place in places {
+        let root = std.sys.Fs.resolve(place) ?? ""
+        if !root.is_empty() && !out.any({ o => gush.core.same_folder(o, root) }) { out.push(root) }
+    }
+    out
+}
+
+/// How often the folders are looked through again.
+priv const LOOK_NS: u64 = 20_000_000_000
+
+/// Runs beside the window until `folders` is closed, so a slow drive can't hold up a frame. Each list that
+/// comes in replaces the last one. What it sees is passed on when it's the first time or something changed.
+pub fn watch_folders(folders: std.sync.Channel<Vec<str>>, news: std.sync.Channel<News>) needs { std.sys.Fs } {
+    let now: Vec<str> = []
+    let last: Vec<Looked> = []
+    loop {
+        match folders.recv_timeout(LOOK_NS) {
+            .Ok(list) => { now = list.clone(); last = [l.clone() for l in last if now.contains(l.folder)] }
+            .Err(.Closed) => return
+            .Err(_) => {}
+        }
+        for folder in now {
+            let look = look_through(folder)
+            if last.any({ l => l == look }) { continue }
+            last = [l.clone() for l in last if l.folder != folder]
+            last.push(look.clone())
+            let _ = news.send(.Saw(move look))
+        }
+    }
+}
+
+/// The folders directly inside one. An extra working copy of a project has a file called `.git`, and isn't
+/// a project of its own.
+pub fn look_through(folder: str) -> Looked needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return Looked { folder: folder.clone(), read: false } }
+    let inside: Vec<Inside> = []
+    for e in all {
+        if e.hidden || e.name.starts_with(".") || e.name.starts_with("$") { continue }
+        let path = gush.link.join(folder, e.name)
+        let git = gush.link.join(path, ".git")
+        if (try std.sys.Fs.list(git)).is_ok() { inside.push(Inside { name: e.name.clone(), path, git: true }) }
+        else if e.kind == .Dir && !(std.sys.Fs.exists(git) ?? false) { inside.push(Inside { name: e.name.clone(), path, git: false }) }
+    }
+    Looked { folder: folder.clone(), read: true, inside }
+}

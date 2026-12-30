@@ -1,0 +1,213 @@
+/// Reading the chats an agent had before. Claude Code, Pi and Oh My Pi keep a file for each, one JSON object to a line.
+/// Codex and OpenCode are asked. Antigravity has no way to say. Nothing here ever changes them.
+namespace gush.harness
+
+/// Where the files are, from the person's own folder. `exact` when it's the project's own folder of chats, and
+/// otherwise each folder in it belongs to some project, which the files themselves say.
+pub struct PastPlace { pub folder: str, pub exact: bool }
+
+pub fn past_place(agent: gush.core.Agent, project: str) -> Option<PastPlace> {
+    match agent {
+        .Claude => .Some(PastPlace { folder: ".claude/projects/${claude_folder(project)}", exact: true })
+        .Pi => .Some(PastPlace { folder: ".pi/agent/sessions", exact: false })
+        .OhMyPi => .Some(PastPlace { folder: ".omp/agent/sessions", exact: false })
+        _ => .None
+    }
+}
+
+/// Claude Code's folder for a project: everything but letters and digits becomes a dash.
+priv fn claude_folder(project: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < project.len() {
+        let next = at + 1
+        while next < project.len() && !project.is_char_boundary(next) { next += 1 }
+        if std.text.is_ascii_alnum(project.byte(at)) { out.push(project[at..next]) } else { out.push("-") }
+        at = next
+    }
+    out
+}
+
+/// What to run to hear about the chats, what to say to it, and what its last line has in it. An empty `until` waits for it to end.
+pub struct Question { pub launch: Launch, pub say: str = "", pub until: str = "" }
+
+priv const CODEX_HI: str = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"gush\",\"title\":\"Gush\",\"version\":\"${gush.core.VERSION}\"}}}\n{\"method\":\"initialized\"}\n"
+
+pub fn past_ask(agent: gush.core.Agent, project: str) -> Option<Question> {
+    match agent {
+        .Codex => {
+            let places = "[${quoted(project)},${quoted(project.replace("/", "\\"))}]"
+            .Some(Question { launch: Launch { program: "codex", args: ["app-server"] }, say: "$CODEX_HI{\"id\":2,\"method\":\"thread/list\",\"params\":{\"cwd\":$places,\"limit\":50,\"sortKey\":\"updated_at\"}}\n", until: "\"id\":2" })
+        }
+        .OpenCode => .Some(Question { launch: Launch { program: "opencode", args: ["session", "list", "--format", "json", "-n", "100"] } })
+        _ => .None
+    }
+}
+
+/// The same for what was said in one of them.
+pub fn past_words_ask(agent: gush.core.Agent, session: str) -> Option<Question> {
+    match agent {
+        .Codex => .Some(Question { launch: Launch { program: "codex", args: ["app-server"] }, say: "$CODEX_HI{\"id\":2,\"method\":\"thread/read\",\"params\":{\"threadId\":${quoted(session)},\"includeTurns\":true}}\n", until: "\"id\":2" })
+        .OpenCode => .Some(Question { launch: Launch { program: "opencode", args: ["export", session.clone()] } })
+        _ => .None
+    }
+}
+
+/// The folder a chat's file says it's for.
+pub fn past_folder(head: str) -> str {
+    for line in head.lines() {
+        if !line.contains("\"cwd\"") { continue }
+        let at = text_at(value_of(line), ["cwd"])
+        if !at.is_empty() { return at }
+    }
+    ""
+}
+
+/// One chat, from the start and the end of its file. The middle can be huge and isn't needed. `None` when nobody said
+/// anything in it.
+pub fn read_past(agent: gush.core.Agent, name: str, head: str, tail: str) -> Option<gush.core.PastChat> {
+    let c = gush.core.PastChat { agent, session: "", title: "" }
+    if agent == .Claude { c.session = name.clone() }
+    let first = ""
+    for line in head.lines() {
+        // The other lines can be long, and say nothing that's wanted here. One that's cut off isn't JSON and reads as nothing.
+        if !(line.contains("\"type\":\"user\"") || line.contains("\"type\":\"message\"") || line.contains("\"type\":\"session") || line.contains("itle\"") || line.contains("\"type\":\"model_change\"")) { continue }
+        let v = value_of(line)
+        let kind = text_at(v, ["type"])
+        if kind == "session" { c.session = text_at(v, ["id"]) }
+        if first.is_empty() && said_in(agent, v) is .Some(w) && w.mine { first = w.text.clone() }
+        name_in(mut c, v)
+        // A helper's own file, started by the agent itself.
+        if kind == "user" && v.get_view("isSidechain") is .Some(.Bool(b)) && b { return .None }
+    }
+    for line in tail.lines() { if line.contains("itle\"") || line.contains("\"type\":\"model_change\"") || line.contains("\"type\":\"assistant\"") { name_in(mut c, value_of(line)) } }
+    if first.is_empty() || c.session.is_empty() { return .None }
+    if c.title.trim().is_empty() { c.title = gush.core.title_from(first) }
+    .Some(c)
+}
+
+/// What a line says about the chat's name and model.
+priv fn name_in(mut c: gush.core.PastChat, v: std.json.Value) {
+    match text_at(v, ["type"]) {
+        "ai-title" => c.title = text_at(v, ["aiTitle"])
+        "custom-title" => c.title = text_at(v, ["customTitle"])
+        "title" | "session_info" => { let t = text_at(v, ["title"]); if t.is_empty() { t = text_at(v, ["name"]) }; if !t.trim().is_empty() { c.title = t } }
+        "model_change" => {
+            let m = text_at(v, ["model"])
+            let own = text_at(v, ["modelId"])
+            if !own.is_empty() { m = "${text_at(v, ["provider"])}/$own" }
+            if !m.is_empty() { c.model = m }
+        }
+        "assistant" => { let m = text_at(v, ["message", "model"]); if !m.is_empty() && !m.starts_with("<") { c.model = m } }
+        _ => {}
+    }
+}
+
+/// What a line of a chat's file says, when somebody says something in it.
+priv fn said_in(agent: gush.core.Agent, v: std.json.Value) -> Option<gush.core.PastWords> {
+    let kind = text_at(v, ["type"])
+    let who = if agent == .Claude { kind } else if kind == "message" { text_at(v, ["message", "role"]) } else { "" }
+    if who != "user" && who != "assistant" { return .None }
+    for hidden in ["isSidechain", "isMeta", "isCompactSummary"] { if v.get_view(hidden) is .Some(.Bool(b)) && b { return .None } }
+    let text = words_in(v, "message")
+    let mine = who == "user"
+    // Commands and reminders travel as if a person said them.
+    if text.trim().is_empty() || (mine && (text.trim().starts_with("<") || text.starts_with("Caveat:") || text.starts_with("[Request interrupted"))) { return .None }
+    .Some(gush.core.PastWords { mine, text: text.trim().clone(), at_ms: when(text_at(v, ["timestamp"])) })
+}
+
+priv fn when(text: str) -> u64 { match try std.time.parse_rfc3339(text) { .Ok(t) => (std.num.max(0, t.ns) / 1_000_000).to_u64(), .Err(_) => 0 } }
+
+/// The text in `v[key].content`: words by themselves, or pieces of which only the ones with text count.
+priv fn words_in(v: std.json.Value, key: str) -> str {
+    let .Some(m) = v.get_view(key) else { return "" }
+    let .Some(content) = m.get_view("content") else { return "" }
+    pieces(content)
+}
+
+priv fn pieces(content: std.json.Value) -> str {
+    if content is .Str(s) { return s.clone() }
+    let out: Vec<str> = []
+    for i in 0..content.len() {
+        let .Some(p) = content.at_view(i) else { continue }
+        let kind = text_at(p, ["type"])
+        if (kind == "text" || kind == "input_text" || kind == "output_text") { let t = text_at(p, ["text"]); if !t.trim().is_empty() && !t.starts_with("<system-reminder>") { out.push(t) } }
+    }
+    std.text.join(out, "\n\n")
+}
+
+/// The chats in an agent's answer. OpenCode also names those of other folders.
+pub fn read_past_list(agent: gush.core.Agent, text: str, project: str) -> Vec<gush.core.PastChat> {
+    let out: Vec<gush.core.PastChat> = []
+    if agent == .Codex {
+        let .Some(all) = answer_in(text, ["result", "data"]) else { return [] }
+        for i in 0..all.len() {
+            let .Some(t) = all.at_view(i) else { continue }
+            if !text_at(t, ["parentThreadId"]).is_empty() { continue }
+            let title = text_at(t, ["name"])
+            if title.is_empty() { title = gush.core.title_from(text_at(t, ["preview"])) }
+            out.push(gush.core.PastChat { agent, session: text_at(t, ["id"]), title, model: text_at(t, ["model"]), at_ms: number_at(t, ["updatedAt"]) * 1000 })
+        }
+    } else if agent == .OpenCode {
+        let from = text.find("[") ?? return []
+        let all = value_of(text[from..text.len()].clone())
+        for i in 0..all.len() {
+            let .Some(t) = all.at_view(i) else { continue }
+            if gush.core.same_folder(text_at(t, ["directory"]), project) { out.push(gush.core.PastChat { agent, session: text_at(t, ["id"]), title: text_at(t, ["title"]), at_ms: number_at(t, ["updated"]) }) }
+        }
+    }
+    [c.clone() for c in out if !c.session.is_empty() && !c.title.trim().is_empty()]
+}
+
+priv fn answer_in(text: str, path: [str]) -> Option<std.json.Value> {
+    for line in text.lines() {
+        if !line.contains("\"id\":2") { continue }
+        let v = value_of(line)
+        if number_at(v, ["id"]) != 2 { continue }
+        let found = part_at(v, path)
+        return if found.is_null() { .None } else { .Some(found) }
+    }
+    .None
+}
+
+/// What was said in a chat, oldest first. Neighbouring pieces from the same side are one.
+pub fn past_words(agent: gush.core.Agent, text: str) -> Vec<gush.core.PastWords> {
+    let all: Vec<gush.core.PastWords> = []
+    match agent {
+        .Codex => if answer_in(text, ["result", "thread", "turns"]) is .Some(turns) {
+            for i in 0..turns.len() {
+                let .Some(t) = turns.at_view(i) else { continue }
+                let .Some(items) = t.get_view("items") else { continue }
+                for k in 0..items.len() {
+                    let .Some(x) = items.at_view(k) else { continue }
+                    let kind = text_at(x, ["type"])
+                    let at_ms = number_at(t, ["startedAt"]) * 1000
+                    if kind == "userMessage" && x.get_view("content") is .Some(c) { all.push(gush.core.PastWords { mine: true, text: pieces(c), at_ms }) }
+                    if kind == "agentMessage" { all.push(gush.core.PastWords { mine: false, text: text_at(x, ["text"]), at_ms }) }
+                }
+            }
+        }
+        .OpenCode => {
+            let from = text.find("{") ?? return []
+            let v = value_of(text[from..text.len()].clone())
+            let .Some(messages) = v.get_view("messages") else { return [] }
+            for i in 0..messages.len() {
+                let .Some(m) = messages.at_view(i) else { continue }
+                let .Some(parts) = m.get_view("parts") else { continue }
+                let at_ms = if m.get_view("info") is .Some(info) && info.get_view("time") is .Some(t) { number_at(t, ["created"]) } else { 0 }
+                all.push(gush.core.PastWords { mine: text_at(m, ["info", "role"]) == "user", text: pieces(parts), at_ms })
+            }
+        }
+        _ => for line in text.lines() {
+            if !(line.contains("\"type\":\"user\"") || line.contains("\"type\":\"assistant\"") || line.contains("\"type\":\"message\"")) { continue }
+            if said_in(agent, value_of(line)) is .Some(w) { all.push(w) }
+        }
+    }
+    let out: Vec<gush.core.PastWords> = []
+    for w in all {
+        if w.text.trim().is_empty() { continue }
+        let n = out.len()
+        if n > 0 && out[n - 1].mine == w.mine { out[n - 1].text.push("\n\n"); out[n - 1].text.push(w.text) } else { out.push(w.clone()) }
+    }
+    out
+}

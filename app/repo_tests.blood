@@ -1,0 +1,109 @@
+namespace gush
+
+priv fn with_thread() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry" }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.page = .New
+    s.fresh.draft = "Fix the timetable"
+    s.obey()
+    update(mut s, .Send(0))
+    s.settle()
+    s
+}
+
+priv fn looks_asked(s: State) -> u64 {
+    let n: u64 = 0
+    for o in s.orders { if o is .Repo { ask, .. } && ask is .Look { n += 1 } }
+    n
+}
+
+priv fn a_look(files: [str]) -> gush.core.RepoSays {
+    .Looked { look: gush.core.RepoLook { git: true, branch: "main", can_push: true, unpushed: 1, files: [gush.core.Changed { path: f.clone(), added: 1, fresh: f == "new.txt" } for f in files] } }
+}
+
+test "a look follows what happened, once, and not for reading" {
+    let s = with_thread()
+    assert looks_asked(s) == 1
+    s.settle()
+    assert looks_asked(s) == 1
+    s.hear_repo(0, a_look(["a.txt"]))
+    s.now_ms += 10_000
+    s.settle()
+    // The changes aren't on screen and nothing happened, so there's no reason to look again.
+    assert looks_asked(s) == 1
+    s.threads[0].repo.stale = true
+    s.settle()
+    assert looks_asked(s) == 2
+}
+
+test "while the changes are on screen it looks again by itself, and gives up on a lost answer" {
+    let s = with_thread()
+    s.hear_repo(0, a_look([]))
+    update(mut s, .OpenTab(.Changes))
+    s.now_ms += 6_000
+    s.settle()
+    assert looks_asked(s) == 2 && s.threads[0].repo.looking
+    s.now_ms += 60_000
+    s.settle()
+    assert looks_asked(s) == 3
+    s.now_ms += 100
+    s.hear_repo(0, a_look([]))
+    // One that comes by itself, long after the last was asked for, doesn't make the folder a slow one.
+    s.now_ms += 4_000
+    s.hear_repo(0, a_look([]))
+    s.now_ms += 2_000
+    s.settle()
+    assert looks_asked(s) == 4
+}
+
+test "an open file stays open with its lines, and one that's left out stays out" {
+    let s = with_thread()
+    s.hear_repo(0, a_look(["a.txt", "b.txt"]))
+    s.orders = []
+    update(mut s, .ToggleFile { thread: 0, file: 1 })
+    assert s.orders.len() == 1
+    s.hear_repo(0, .Lines { path: "b.txt", lines: gush.core.new_lines("x"), note: "" })
+    update(mut s, .FlipFile { thread: 0, path: "b.txt" })
+    s.hear_repo(0, a_look(["0.txt", "a.txt", "b.txt"]))
+    assert s.threads[0].changes[2].open && s.threads[0].changes[2].lines.len() == 1
+    assert picked(s.threads[0]) == ["0.txt", "a.txt"]
+    // Gone and back again, it's a new change.
+    s.hear_repo(0, a_look([]))
+    s.hear_repo(0, a_look(["b.txt"]))
+    assert picked(s.threads[0]) == ["b.txt"]
+}
+
+test "a commit takes what's picked, once, under the thread's name unless you typed one" {
+    let s = with_thread()
+    s.hear_repo(0, a_look(["a.txt", "b.txt", "new.txt"]))
+    update(mut s, .FlipFile { thread: 0, path: "a.txt" })
+    s.orders = []
+    update(mut s, .Commit)
+    update(mut s, .Commit)
+    assert s.orders == [.Repo { thread: s.threads[0].id.clone(), ask: .Commit { says: "Fix the timetable", paths: ["b.txt", "new.txt"], fresh: ["new.txt"] } }]
+    s.hear_repo(0, .Committed { problem: "The tests failed." })
+    assert s.threads[0].repo.problem == "The tests failed." && s.threads[0].repo.doing.is_empty() && picked(s.threads[0]).len() == 2
+    s.settings.push_after_commit = true
+    s.orders = []
+    s.hear_repo(0, .Committed { problem: "" })
+    // What was left out stays out of the next commit too.
+    assert s.threads[0].repo.left_out == ["a.txt"]
+    assert s.orders.len() == 1 && s.threads[0].repo.doing == "Pushing"
+}
+
+test "an engine from before an update isn't asked, and a lost one says so" {
+    let s = with_thread()
+    s.take_news(.Ready { old: true })
+    s.orders = []
+    s.now_ms += 60_000
+    s.settle()
+    assert looks_asked(s) == 0 && s.git_wait() is .None
+    s.take_news(.Ready { old: false })
+    s.settle()
+    assert looks_asked(s) == 1 && s.git_wait() is .Some(_)
+    s.hear_repo(0, a_look(["a.txt"]))
+    update(mut s, .Commit)
+    s.take_news(.Ready { old: false })
+    assert s.threads[0].repo.doing.is_empty() && !s.threads[0].repo.problem.is_empty()
+}

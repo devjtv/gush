@@ -1,0 +1,62 @@
+/// What a computer looks like in the list. Its own engine keeps that, so it's the same on every device that shows it.
+namespace gush.core
+
+@derive(Eq, std.Show, std.Json)
+pub struct ComputerLook {
+    /// "windows", "mac", or which Linux it is: "ubuntu", "debian" and so on, and "linux" for one that Gush doesn't know.
+    pub system: str = ""
+    /// One of `COMPUTER_ICONS`, `OWN_PICTURE`, or empty for its system's logo.
+    pub icon: str = ""
+    /// The picture someone chose, a small PNG in base64.
+    pub picture: str = ""
+}
+
+@derive(Eq, std.Show, std.Json)
+@std.Json(tag: "type")
+pub enum ComputerAsk {
+    Show
+    /// Empty puts the system's logo back.
+    Icon { name: str }
+    Picture { data: str }
+}
+
+pub const OWN_PICTURE: str = "picture"
+
+/// The most a computer's picture may weigh, in base64.
+pub const MOST_LOOK: u64 = 700_000
+
+/// The logos of systems, and then kinds of computers. The names are those of the files.
+pub const SYSTEM_ICONS: [(str, str); 12] = [
+    ("os-windows", "Windows"), ("os-apple", "Mac"), ("os-ubuntu", "Ubuntu"), ("os-debian", "Debian"), ("os-fedora", "Fedora"), ("os-arch", "Arch Linux")
+    ("os-mint", "Linux Mint"), ("os-suse", "openSUSE"), ("os-redhat", "Red Hat"), ("os-nixos", "NixOS"), ("os-raspberrypi", "Raspberry Pi"), ("os-linux", "Linux")
+]
+pub const COMPUTER_ICONS: [(str, str); 15] = [
+    ("pc-desk", "Desktop PC"), ("pc-tower", "Tower"), ("laptop", "Laptop"), ("monitor", "Screen"), ("pc-all-in-one", "All-in-one"), ("pc-mini", "Mini PC")
+    ("server", "Server"), ("pc-rack", "Rack"), ("pc-storage", "Storage"), ("cloud", "Cloud"), ("gamepad", "Games"), ("house", "Home"), ("briefcase", "Work"), ("cpu", "Chip"), ("rocket", "Rocket")
+]
+
+pub fn is_computer_icon(name: str) -> bool {
+    for i in SYSTEM_ICONS { if i.0 == name { return true } }
+    for i in COMPUTER_ICONS { if i.0 == name { return true } }
+    false
+}
+
+/// The logo of a system.
+pub fn system_icon(system: str) -> str {
+    if system == "mac" { return "os-apple" }
+    let name = "os-$system"
+    if is_computer_icon(name) { name } else { "os-linux" }
+}
+
+/// Which Linux it is, from its `/etc/os-release`. One that's built on another and has no logo here gets that one's.
+pub fn linux_called(text: str) -> str {
+    let out: Vec<str> = []
+    for want in ["ID=", "ID_LIKE="] {
+        for line in text.lines() { if line.starts_with(want) { let rest = line[want.len()..line.len()].clone(); let words = rest.replace("\"", "").replace("'", "").trim().clone(); for w in words.split(" ") { out.push(std.text.ascii_lower_str(w)) } } }
+    }
+    for w in out {
+        let name = match w { "raspbian" => "raspberrypi", "linuxmint" => "mint", "rhel" | "centos" | "rocky" | "almalinux" => "redhat", "archarm" => "arch", _ => if w.contains("suse") { "suse" } else { w.clone() } }
+        if is_computer_icon("os-$name") { return name }
+    }
+    "linux"
+}

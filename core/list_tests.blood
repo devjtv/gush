@@ -1,0 +1,49 @@
+namespace gush.core
+
+priv fn thread(id: str, folder: str) -> ListedThread { ListedThread { id: id.clone(), title: "Fix it", folder: folder.clone(), agent: .Claude } }
+
+test "a thread keeps its number, and only the engine says what it's doing" {
+    let l = List {}
+    assert l.change(.Thread { thread: thread("a", "/w/ferry") }) && l.change(.Thread { thread: thread("b", "/w/ferry") })
+    assert [t.number for t in l.threads] == [1, 2]
+    // Its project came along.
+    assert l.projects == [ListedProject { folder: "/w/ferry", name: "ferry", awake: true }]
+    l.threads[0].doing = .Working
+    l.threads[0].last = 9
+    l.threads[0].seen = 5
+    let mine = thread("a", "/w/ferry")
+    mine.title = "Fix the timetable"
+    mine.seen = 3
+    mine.doing = .Failed
+    assert l.change(.Thread { thread: mine })
+    assert l.threads[0] == ListedThread { id: "a", number: 1, title: "Fix the timetable", folder: "/w/ferry", agent: .Claude, seen: 5, last: 9, doing: .Working }
+}
+
+test "a project that was taken out stays out, unless it's added again" {
+    let l = List {}
+    let p = ListedProject { folder: "/w/ferry", name: "ferry" }
+    assert l.change(.Project { project: p.clone() }) && l.change(.DropProject { folder: "/w/ferry" })
+    assert l.projects.is_empty() && l.gone == ["/w/ferry"]
+    assert l.change(.Project { project: p })
+    assert l.projects.len() == 1 && l.gone.is_empty()
+    // With a thread in it, it stays.
+    assert l.change(.Thread { thread: thread("a", "/w/ferry") }) && l.change(.DropProject { folder: "/w/ferry" })
+    assert l.projects.len() == 1 && l.gone.is_empty()
+}
+
+test "which project a folder is in" {
+    let l = List {}
+    for f in ["/w", "/w/ferry"] { let _ = l.change(.Project { project: ListedProject { folder: f.clone(), name: folder_name(f) } }) }
+    assert l.project_around("/w/ferry/src") == .Some(1) && l.project_around("/w/ferry-old") == .Some(0) && l.project_around("/other") is .None
+    assert is_inside("/a", "/") && !is_inside("/", "/")
+}
+
+test "opening a thread lists it, and new choices replace the old" {
+    let l = List {}
+    let s = Setup { thread: "a", agent: .Codex, folder: "/w/ferry", model: "big", permission: .FullAccess }
+    l.opened(s, 7)
+    assert l.threads[0].permission == "Full access" && l.threads[0].at_ms == 7 && permission_id("Full access") == .FullAccess
+    s.model = "small"
+    l.opened(s, 8)
+    assert l.threads.len() == 1 && l.threads[0].model == "small" && l.threads[0].at_ms == 7
+}

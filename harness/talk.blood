@@ -1,0 +1,422 @@
+/// One conversation with one coding agent. The engine starts the program, writes the lines it gets from here,
+/// and passes on every line the agent prints. What each agent really says is in its own file: `claude.blood`,
+/// `codex.blood`, `pi.blood` and `acp.blood`.
+namespace gush.harness
+
+/// How to start a program. `program` is a bare name; the engine finds it.
+@derive(Eq, std.Show)
+pub struct Launch {
+    pub program: str
+    pub args: Vec<str> = []
+    /// Needed on top of what every agent gets. OpenCode only takes its permissions this way.
+    pub env: Vec<EnvVar> = []
+    /// A file of ours the agent has to read. The engine writes it, and puts where it is in place of `HELPER`, in `args` and `env`.
+    pub helper: str = ""
+    pub helper_text: str = ""
+}
+
+pub const HELPER: str = "{gush's helper}"
+
+@derive(Eq, std.Show)
+pub struct EnvVar { pub name: str, pub value: str }
+
+/// What one line from the agent meant. `replies` go back to it at once.
+@derive(Eq, std.Show)
+pub struct Heard {
+    pub happenings: Vec<gush.core.Happening> = []
+    pub replies: Vec<str> = []
+    /// The commands and skills it has, when it said so.
+    pub skills: Option<Vec<gush.core.Skill>> = .None
+}
+
+priv struct Message { id: str, text: str }
+
+/// A question waiting for a person, with the exact line to write for each answer.
+priv struct OpenAsk { id: str, call: str, step: str, once: str, always: str, no: str }
+
+priv struct OpenStep {
+    id: str
+    step: gush.core.Step
+    begun: bool = false
+    refused: bool = false
+    /// The exact change or command, when the agent sends it before it asks.
+    exact: str = ""
+}
+
+/// Something asked of the agent that it hasn't answered yet.
+@derive(Copy)
+priv struct Call { id: u64, what: CallKind }
+
+@derive(Copy, Eq)
+priv enum CallKind { Hello, Start, Setting { must: bool }, Turn, Stop }
+
+pub struct Talk {
+    priv setup: gush.core.Setup
+    priv tools: Tools = Tools {}
+    /// Agents it started by itself.
+    priv helpers: Vec<OpenHelper> = []
+    /// Calls that are about helpers, so they're no steps of its own.
+    priv asides: Set<str> = Set.new<str>()
+    /// It can be given work.
+    priv ready: bool = false
+    /// Why it couldn't start. The next message tries again.
+    priv broken: bool = false
+    priv session: str = ""
+    priv model: str = ""
+    priv working: bool = false
+    priv stopping: bool = false
+    /// The message being worked on.
+    priv message: str = ""
+    /// The agent's own name for the current turn.
+    priv turn: str = ""
+    priv waiting: Vec<Message> = []
+    priv asks: Vec<OpenAsk> = []
+    priv steps: Vec<OpenStep> = []
+    priv calls: Vec<Call> = []
+    priv next: u64 = 1
+    /// Messages whose text already arrived piece by piece.
+    priv said: Vec<str> = []
+    /// Things a person only needs to be told once.
+    priv told: Vec<str> = []
+    /// What kind of problem the current turn has, and the plan's limit that was used up last.
+    priv cause: gush.core.Cause = .Other
+    priv used_up: Option<gush.core.Limit> = .None
+    priv tokens: u64 = 0
+    priv limit: u64 = 0
+    /// Why the turn is about to end, when the agent says so ahead of time.
+    priv problem: str = ""
+    // Only for Pi: our part of it is loaded, and what the thread has cost.
+    priv gated: bool = false
+    priv cost: f64 = 0.0
+    // Only for agents that speak ACP.
+    priv can_resume: bool = false
+    priv replaying: bool = false
+    priv settings_done: u64 = 0
+    priv part: u64 = 0
+    priv apart: bool = false
+}
+
+/// Whether Gush can run this agent's conversations yet.
+pub fn works_with(_agent: gush.core.Agent) -> bool { true }
+
+pub fn command_for(setup: gush.core.Setup) -> Launch { command_with(setup, Tools {}) }
+
+pub fn command_with(setup: gush.core.Setup, tools: Tools) -> Launch {
+    let launch = match setup.agent {
+        .Claude => claude_command(setup, tools)
+        .Codex => Launch { program: "codex", args: ["app-server"] }
+        .OpenCode | .OhMyPi | .Antigravity => acp_command(setup, tools)
+        .Pi => pi_command(setup, tools)
+    }
+    // Whatever it runs can use `gush` as well, and is known for who it is.
+    if tools.any() { launch.env.push(EnvVar { name: gush.core.THREAD_ENV, value: tools.key.clone() }); launch.env.push(EnvVar { name: gush.core.DATA_ENV, value: tools.data.clone() }) }
+    launch
+}
+
+/// The same conversation in the agent's own terminal, once it has one.
+pub fn terminal_for(setup: gush.core.Setup) -> Option<Launch> {
+    if setup.session.is_empty() { return .None }
+    match setup.agent {
+        .Claude => .Some(claude_terminal(setup))
+        .Codex => .Some(codex_terminal(setup))
+        .OpenCode | .OhMyPi | .Antigravity => .Some(acp_terminal(setup))
+        .Pi => .Some(pi_terminal(setup))
+    }
+}
+
+pub fn Talk.new(setup: gush.core.Setup) -> Talk { Talk.with(setup, Tools {}) }
+
+pub fn Talk.with(setup: gush.core.Setup, tools: Tools) -> Talk { Talk { tools: tools.clone(), setup: setup.clone(), session: setup.session.clone() } }
+
+/// Lines to write right after the agent starts.
+pub fn Talk.hello(mut t: Talk) -> Vec<str> {
+    match t.setup.agent {
+        .Claude => claude_hello(mut t)
+        .Codex => codex_hello(mut t)
+        .OpenCode | .OhMyPi | .Antigravity => acp_hello(mut t)
+        .Pi => pi_hello(mut t)
+    }
+}
+
+/// One line from the agent. Anything it doesn't recognise is left alone.
+pub fn Talk.take(mut t: Talk, line: str) -> Heard {
+    let h = Heard {}
+    if line.trim().is_empty() { return h }
+    let v = std.json.decode_value_bytes(line, 128) ?? {
+        h.happenings.push(.Notice { text: "${t.setup.agent.title()} sent something Gush couldn't read: ${start_of(line.trim(), 200)}" })
+        return h
+    }
+    match t.setup.agent {
+        .Claude => claude_take(mut t, v, mut h)
+        .Codex => codex_take(mut t, v, mut h)
+        .OpenCode | .OhMyPi | .Antigravity => acp_take(mut t, v, mut h)
+        .Pi => pi_take(mut t, v, mut h)
+    }
+    h
+}
+
+/// Gives the agent a message. One at a time: a message sent while it works goes in when that turn is over.
+pub fn Talk.say(mut t: Talk, id: str, text: str) -> Vec<str> {
+    t.waiting.push(Message { id: id.clone(), text: text.clone() })
+    let h = Heard {}
+    if t.broken {
+        t.broken = false
+        t.stopping = false
+        start_again(mut t, mut h)
+    } else {
+        give_next(mut t, mut h)
+    }
+    h.replies
+}
+
+pub fn Talk.answer(mut t: Talk, ask: str, reply: gush.core.Reply) -> Vec<str> {
+    let at = t.asks.find_index({ a => a.id == ask }) ?? return []
+    let a = t.asks.remove(at) ?? return []
+    if reply == .No {
+        for s in mut t.steps { if s.id == a.step { s.refused = true } }
+    }
+    [match reply { .Once => a.once.clone(), .Always => if a.always.is_empty() { a.once.clone() } else { a.always.clone() }, .No => a.no.clone() }]
+}
+
+/// Stops the current turn. It's over when `take` gives an `Ended`.
+pub fn Talk.stop(mut t: Talk) -> Vec<str> {
+    if t.stopping || (!t.working && t.waiting.is_empty()) { return [] }
+    t.stopping = true
+    if !t.working { return [] }
+    match t.setup.agent {
+        .Claude => claude_stop(mut t)
+        .Codex => codex_stop(mut t)
+        .OpenCode | .OhMyPi | .Antigravity => acp_stop(mut t)
+        .Pi => pi_stop(mut t)
+    }
+}
+
+/// The agent's program ended. `why` is what's known about it, in plain words, or empty.
+pub fn Talk.gone(mut t: Talk, why: str) -> Vec<gush.core.Happening> {
+    let h = Heard {}
+    let busy = t.working || !t.waiting.is_empty()
+    t.ready = false
+    t.waiting.clear()
+    if busy {
+        let problem = if why.trim().is_empty() { "${t.setup.agent.title()} closed before it was done." } else { why.clone() }
+        end_turn(mut t, mut h, false, problem)
+    }
+    end_helpers(mut t, mut h, true)
+    h.happenings
+}
+
+// What every agent shares.
+
+priv fn start_again(mut t: Talk, mut h: Heard) {
+    match t.setup.agent {
+        .Claude => give_next(mut t, mut h)
+        .Codex => codex_start(mut t, mut h)
+        .OpenCode | .OhMyPi | .Antigravity => acp_start(mut t, mut h)
+        .Pi => for line in pi_hello(mut t) { h.replies.push(line.clone()) }
+    }
+}
+
+/// Hands over the next message, if the agent is free.
+priv fn give_next(mut t: Talk, mut h: Heard) {
+    if !t.ready || t.working || t.waiting.is_empty() { return }
+    if t.stopping {
+        // Stopped before the agent could even begin on it.
+        t.waiting.clear()
+        end_turn(mut t, mut h, true, "")
+        return
+    }
+    let m = t.waiting.remove(0) ?? return
+    t.working = true
+    t.message = m.id.clone()
+    t.turn = ""
+    t.problem = ""
+    t.part = 0
+    t.apart = false
+    match t.setup.agent {
+        .Claude => claude_send(mut t, m.text, mut h)
+        .Codex => codex_send(mut t, m.text, mut h)
+        .OpenCode | .OhMyPi | .Antigravity => acp_send(mut t, m.text, mut h)
+        .Pi => pi_send(mut t, m.text, mut h)
+    }
+}
+
+/// Closes everything the turn left open, then says it's over.
+priv fn end_turn(mut t: Talk, mut h: Heard, stopped: bool, problem: str) {
+    let by_hand = stopped || t.stopping
+    for a in t.asks { h.happenings.push(.Answered { id: a.id.clone(), reply: .No, by_person: false }) }
+    t.asks.clear()
+    for s in t.steps {
+        if !s.begun { continue }
+        let step = s.step.clone()
+        step.failed = true
+        step.note = if s.refused { "Refused" } else if by_hand { "Stopped" } else { "Not finished" }
+        h.happenings.push(.StepEnded { id: s.id.clone(), step })
+    }
+    t.steps.clear()
+    t.said.clear()
+    end_helpers(mut t, mut h, by_hand)
+    t.working = false
+    t.stopping = false
+    let cause: gush.core.Cause = if by_hand || problem.is_empty() { .Other } else { t.cause }
+    h.happenings.push(.Ended { stopped: by_hand, problem: if by_hand { "" } else { problem.clone() }, cause, limit: if cause == .Limit { t.used_up } else { .None } })
+    t.cause = .Other
+    give_next(mut t, mut h)
+}
+
+/// It couldn't start, so nothing can be sent. The next message tries again.
+priv fn cannot_start(mut t: Talk, mut h: Heard, problem: str) {
+    t.ready = false
+    t.broken = true
+    t.session = t.setup.session.clone()
+    t.waiting.clear()
+    end_turn(mut t, mut h, false, problem)
+}
+
+priv fn number_call(mut t: Talk, what: CallKind) -> u64 {
+    let id = t.next
+    t.next += 1
+    t.calls.push(Call { id, what })
+    id
+}
+
+/// What the answer numbered `id` belongs to.
+priv fn answered_call(mut t: Talk, id: u64) -> Option<CallKind> {
+    let at = t.calls.find_index({ c => c.id == id }) ?? return .None
+    let c = t.calls.remove(at) ?? return .None
+    .Some(c.what)
+}
+
+priv fn begin_step(mut t: Talk, mut h: Heard, id: str, step: gush.core.Step) {
+    for s in mut t.steps {
+        if s.id == id {
+            s.step = step.clone()
+            if s.begun { return }
+            s.begun = true
+            h.happenings.push(.StepBegan { id: id.clone(), step: step.clone() })
+            return
+        }
+    }
+    t.steps.push(OpenStep { id: id.clone(), step: step.clone(), begun: true })
+    h.happenings.push(.StepBegan { id: id.clone(), step: step.clone() })
+}
+
+priv fn end_step(mut t: Talk, mut h: Heard, id: str, step: gush.core.Step) {
+    let begun = false
+    if t.steps.find_index({ s => s.id == id }) is .Some(at) {
+        begun = t.steps[at].begun
+        let _ = t.steps.remove(at) ?? return
+    }
+    if !begun {
+        h.happenings.push(.StepBegan { id: id.clone(), step: gush.core.Step { kind: step.kind, what: step.what.clone() } })
+    }
+    h.happenings.push(.StepEnded { id: id.clone(), step: step.clone() })
+}
+
+priv fn step_of(t: Talk, id: str) -> Option<gush.core.Step> {
+    for s in t.steps { if s.id == id { return .Some(s.step.clone()) } }
+    .None
+}
+
+priv fn was_refused(t: Talk, id: str) -> bool {
+    for s in t.steps { if s.id == id { return s.refused } }
+    false
+}
+
+/// The agent took a question back, or something else settled it.
+priv fn withdraw_ask(mut t: Talk, mut h: Heard, call: str) {
+    let at = t.asks.find_index({ a => a.call == call }) ?? return
+    let a = t.asks.remove(at) ?? return
+    h.happenings.push(.Answered { id: a.id.clone(), reply: .No, by_person: false })
+}
+
+priv fn tell_once(mut t: Talk, mut h: Heard, key: str, text: str) {
+    if t.told.contains(key) { return }
+    t.told.push(key.clone())
+    h.happenings.push(.Notice { text: text.clone() })
+}
+
+/// The start of `text`, at most `most` bytes, never cutting a character in half.
+priv fn start_of(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    "${text[0..text.floor_char_boundary(most)]}…"
+}
+
+/// The first line with something on it, short enough to sit beside a step.
+priv fn first_line(text: str) -> str {
+    for line in text.lines() {
+        let said = line.trim()
+        if !said.is_empty() { return start_of(said, 160) }
+    }
+    ""
+}
+
+priv fn same_slashes(path: str) -> str { std.text.ascii_lower_str(path.replace("\\", "/")) }
+
+/// A path as someone in `folder` would say it.
+priv fn near(folder: str, path: str) -> str {
+    let base = same_slashes(folder)
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let full = same_slashes(path)
+    if !base.is_empty() && is_same_folder(base, full) { return std.path.file_name(path.replace("\\", "/")) ?? path.clone() }
+    if base.is_empty() || !full.starts_with("$base/") || full.len() != path.len() { return path.clone() }
+    path[base.len() + 1..path.len()].clone()
+}
+
+priv fn is_same_folder(a: str, b: str) -> bool {
+    let x = same_slashes(a)
+    let y = same_slashes(b)
+    while x.ends_with("/") { x = x[0..x.len() - 1].clone() }
+    while y.ends_with("/") { y = y[0..y.len() - 1].clone() }
+    x == y
+}
+
+/// A whole change, line by line: what goes and what comes.
+priv fn change_said(path: str, old: str, new: str) -> str {
+    let out = path.clone()
+    if !old.is_empty() { for line in lines_of(old) { out.push("\n- $line") } }
+    if !new.is_empty() { for line in lines_of(new) { out.push("\n+ $line") } }
+    out
+}
+
+/// Every line, without an extra empty one for a line break at the end.
+priv fn lines_of(text: str) -> Vec<str> {
+    let lines = text.split("\n")
+    if text.ends_with("\n") { let _ = lines.pop() ?? "" }
+    lines
+}
+
+priv fn count_lines(text: str) -> u64 { if text.is_empty() { 0 } else { lines_of(text).len() } }
+
+/// How many lines a written-out difference adds and removes.
+priv fn count_changes(diff: str) -> (u64, u64) {
+    let added: u64 = 0
+    let removed: u64 = 0
+    for line in diff.split("\n") {
+        if line.starts_with("+++ ") || line.starts_with("--- ") { continue }
+        if line.starts_with("+") { added += 1 }
+        if line.starts_with("-") { removed += 1 }
+    }
+    (added, removed)
+}
+
+/// An agent's own error, without the wrapping that only means something to a program.
+priv fn plain_problem(t: Talk, raw: str) -> str {
+    let said = raw.trim().clone()
+    if said.starts_with("{") {
+        let v = std.json.decode_value_bytes(said, 32) ?? std.json.Value.Null
+        let inner = text_at(v, ["error", "message"])
+        if inner.is_empty() { inner = text_at(v, ["message"]) }
+        if !inner.is_empty() { said = inner }
+    }
+    for start in ["Internal error: ", "Invalid params: ", "API Error: "] {
+        if said.starts_with(start) { said = said[start.len()..said.len()].clone() }
+    }
+    let cut = said.find(" (request_id:") ?? said.len()
+    said = said[0..cut].clone()
+    if said.is_empty() { "${t.setup.agent.title()} stopped because of a problem it didn't explain." } else { said }
+}
+
+/// Joins two remarks, leaving out empty ones.
+priv fn both(a: str, b: str) -> str {
+    if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "$a\n$b" }
+}

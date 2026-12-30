@@ -1,0 +1,57 @@
+/// Files dragged in from another program. They go to the chat they're dropped on, anywhere in it.
+namespace gush
+
+/// What the system says about a drag: nothing, files over the window, or files that were let go.
+priv fn drag_now(host: u64, mut at: [u32]) -> u32 needs { Watch } {
+    if std.os.target() is .MacOs { return Watch.mac_drag(host, mut at) }
+    if std.os.target() is .Windows { return Watch.drag(Watch.ours(host), mut at) }
+    0
+}
+
+/// Follows a drag. True when something has to be drawn again.
+pub fn follow_drag(w: ui.Scene<Msg>, mut s: State, host: u64) -> bool needs { Watch } {
+    let said: [u32; 3] = [0; 3]
+    let now = drag_now(host, mut said[0..3])
+    if now == 0 {
+        if s.drop_on is .None { return false }
+        s.drop_on = .None
+        return true
+    }
+    // In ten-thousandths of the window, whatever it's scaled to.
+    let side = s.pane_at(w, said[0].to_f32() / 10_000.0 * s.win_w, said[1].to_f32() / 10_000.0 * s.win_h)
+    let takes = side is .Some(i) && s.takes_files(i)
+    if std.os.target() is .MacOs { Watch.mac_drag_takes(if takes { 1 } else { 0 }) } else if std.os.target() is .Windows { Watch.drag_takes(if takes { 1 } else { 0 }) }
+    if now == 2 {
+        let room: Vec<u8> = Vec.filled(262_144, 0)
+        let n = if std.os.target() is .MacOs { Watch.mac_dropped(mut room[0..262_144]) } else if std.os.target() is .Windows { Watch.dropped(mut room[0..262_144]) } else { 0 }
+        let paths = std.bytes.to_str(room[0..n].to_vec()) ?? ""
+        s.drop_on = .None
+        if side is .Some(i) && takes { s.drop_files(i, paths) }
+        return true
+    }
+    let was = (s.drop_on, s.drop_n)
+    s.drop_on = side
+    s.drop_n = said[2].to_u64()
+    was != (s.drop_on, s.drop_n)
+}
+
+fn State.takes_files(s: State, side: u64) -> bool { let o = s.owner_of(side); if o == NEW_ONE { s.can_attach(s.fresh) } else { s.can_attach(s.threads[o]) } }
+
+/// Everything that was let go, one path to a line.
+fn State.drop_files(mut s: State, side: u64, paths: str) {
+    let owner = s.owner_of(side)
+    if s.page == .Threads { s.focus = side }
+    s.write_in = .Some(side)
+    s.typing = .None
+    for p in paths.split("\n") { s.attach(owner, p.trim_end()) }
+    s.changed = true
+}
+
+/// The chat at a place in the window.
+priv fn State.pane_at(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> Option<u64> {
+    if s.over != .None { return .None }
+    if s.page == .New { return if x > SIDE_W { .Some(0) } else { .None } }
+    if s.page != .Threads { return .None }
+    for i in 0..s.panes.len() { if is_over(w, ui.Id.root().child("window").child("parts").child("panes").child("pane$i"), x, y, 0.0) { return .Some(i) } }
+    .None
+}

@@ -1,0 +1,45 @@
+namespace gush.core
+
+test "the branch, whatever git's HEAD says" {
+    assert read_head("ref: refs/heads/fix/last-ferry\n") == "fix/last-ferry"
+    assert read_head("0123456789abcdef0123456789abcdef01234567\n") == "0123456"
+    assert read_head("") == "" && read_head("rubbish here") == ""
+}
+
+test "changed files and commits that aren't pushed" {
+    assert read_counts("# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +3 -1\n1 .M N... a.txt\n? new.txt\n") == (2, 3)
+    assert read_counts("# branch.oid abc\n# branch.head main\n") == (0, 0)
+}
+
+test "the best logo is near the top, and sharp" {
+    assert best_logos(["src/app/favicon.ico", "public/favicon.svg", "docs/deep/er/logo.svg", "readme.png", "public/logo-dark-footer.svg"]) == ["public/favicon.svg", "src/app/favicon.ico", "docs/deep/er/logo.svg"]
+    assert best_logos(["public/icon-512x512.png", "public/favicon.ico", "public/logo.svg"]) == ["public/icon-512x512.png", "public/logo.svg", "public/favicon.ico"]
+    // A WordPress theme's screenshot is a picture of a page, and often still the one it came with.
+    assert best_logos(["screenshot.png", "assets/img/logo.png"]) == ["assets/img/logo.png"]
+    assert best_logos(["icon", "icon.txt", ".svg", "x.svg", ""]).is_empty()
+    assert holds_no_logo("node_modules") && holds_no_logo(".next") && holds_no_logo("Tests") && !holds_no_logo("public")
+}
+
+test "a folder full of icons holds no logo" {
+    let many: Vec<str> = ["favicon.svg"]
+    for i in 0..60 { many.push("file-$i.svg") }
+    assert is_icon_set(many)
+    assert !is_icon_set(["favicon.svg", "logo.png", "readme.md"])
+}
+
+test "letters for a project without a logo" {
+    assert letters("harbour-booking") == "HB" && letters("gush") == "GU" && letters("FieldNotes") == "FN" && letters("a") == "A"
+    assert letters("") == "?" && letters("---") == "?" && letters("élan vital") == "ÉV" && letters("API") == "AP" && letters("@scope/tool") == "ST"
+}
+
+test "pull requests as GitHub's program tells them" {
+    let text = "[{\"number\":12,\"title\":\"Fix it\",\"headRefName\":\"fix\",\"url\":\"https://x/12\",\"isDraft\":false,\"isCrossRepository\":false,\"reviewDecision\":\"\",\"statusCheckRollup\":[{\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"},{\"status\":\"IN_PROGRESS\",\"conclusion\":\"\"}]},{\"number\":13,\"title\":\"B\",\"headRefName\":\"main\",\"url\":\"u\",\"isDraft\":true,\"isCrossRepository\":true,\"reviewDecision\":\"CHANGES_REQUESTED\",\"statusCheckRollup\":[{\"state\":\"PENDING\"},{\"state\":\"FAILURE\"}]},{\"title\":\"no number\"}]"
+    let .Some(all) = read_pulls(text) else { assert false; return }
+    assert all.len() == 2 && all[0].checks == .Running && all[1].checks == .Failed && all[1].draft && all[1].changes_asked
+    let p = ProjectLook { folder: "/x", git: true, branch: "fix", pulls: all }
+    assert p.pull() is .Some(one) && one.number == 12
+    // Someone else's branch that's also called main isn't this folder's.
+    p.branch = "main"
+    assert p.pull() is .None
+    assert read_pulls("[]") is .Some(none) && none.is_empty() && read_pulls("oops") is .None && read_pulls("{}") is .None
+}

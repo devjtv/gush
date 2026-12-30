@@ -1,0 +1,73 @@
+namespace gush.toolbox
+
+priv fn listed_tools() -> std.json.Value fails { std.json.Bad, NotFound } {
+    let s = Server.new()
+    s.take(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#)
+    let out = s.take(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+    std.json.Value.parse(out.replies[0])?.get("result")?.get("tools")?
+}
+
+test "every tool is described the way MCP asks" {
+    let list = listed_tools()?
+    assert list.len() == offered().len()
+    let names: Vec<str> = []
+    for i in 0..list.len() {
+        let t = list.at(i)?
+        let name = t.get("name")?.as_str() ?? ""
+        assert name.len() > 0 && name.len() <= 64
+        for j in 0..name.len() { let c = name.byte(j); assert (c >= 97 && c <= 122) || c == 95 }
+        assert !names.contains(name)
+        names.push(name)
+        assert (t.get("title")?.as_str() ?? "").len() > 0
+        assert (t.get("description")?.as_str() ?? "").len() > 40
+        let schema = t.get("inputSchema")?
+        assert schema.get("type")?.as_str() == .Some("object")
+        assert schema.get("additionalProperties")?.as_bool() == .Some(false)
+        for hint in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] { assert t.get("annotations")?.get(hint)?.is_bool() }
+    }
+}
+
+test "every argument has a type and says what it's for, and every needed one exists" {
+    let list = listed_tools()?
+    let all = offered()
+    for i in 0..all.len() {
+        let schema = list.at(i)?.get("inputSchema")?
+        let properties = schema.get("properties")?
+        assert properties.len() == all[i].args.len()
+        for a in all[i].args {
+            let p = properties.get(a.name)?
+            let kinds: Vec<str> = ["string", "integer", "boolean", "array"]
+            assert kinds.contains(p.get("type")?.as_str() ?? "")
+            assert (p.get("description")?.as_str() ?? "").len() > 0
+        }
+        let needed = [a.name.clone() for a in all[i].args if a.needed]
+        if needed.is_empty() { assert schema.get_view("required").is_none(); continue }
+        let required = schema.get("required")?
+        assert required.len() == needed.len()
+        for j in 0..needed.len() { assert required.at(j)?.as_str() == .Some(needed[j].clone()) }
+    }
+}
+
+test "tools that change something never claim they only read" {
+    let readers: Vec<str> = ["list_agents", "list_projects", "list_threads", "wait_for_threads", "read_thread", "read_project", "read_site", "test_sign_in", "trial_run", "follow_run"]
+    for t in tools() {
+        assert t.reads == readers.contains(t.name)
+        if t.reads { assert !t.loses }
+    }
+    assert tools().any({ t => t.name == "deploy_site" && t.loses && t.later })
+}
+
+test "no tool takes a password or says whether a site is live" {
+    for t in tools() {
+        for a in t.args {
+            for word in ["password", "secret", "token", "key", "live"] { assert !a.name.contains(word) }
+        }
+    }
+}
+
+test "the whole list stays small, since every agent reads it" {
+    let s = Server.new()
+    s.take(r#"{"jsonrpc":"2.0","id":0,"method":"initialize"}"#)
+    let size = s.take(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).replies[0].len()
+    assert size < 20000
+}

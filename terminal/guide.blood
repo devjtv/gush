@@ -1,0 +1,161 @@
+/// The guide, written for agents and good for people too. A test runs every example in it.
+namespace gush.terminal
+
+const TOPICS: [(str, str); 4] = [("handing-over", "giving work to another agent, and doing it well"), ("choosing", "agents, models, efforts and permissions"), ("computers", "agents on other computers"), ("scripts", "JSON and exit codes")]
+
+const MAIN: str = "gush runs coding agents that go on when you leave. Each conversation is a thread, called t1, t2 and so on.
+
+Give work to an agent, wait for it, and read the answer:
+
+  gush new --bg \"Find out why the login test fails. Don't change anything. Answer in five lines.\"
+  gush wait t4
+  gush read t4
+
+`new --bg` prints the thread's name. Use that one. Without --bg, `new` waits and prints the answer itself.
+`wait` comes back after 100 seconds at the latest and says so. Then run it again. Never use sleep.
+
+What there is:
+
+  gush agents                   agents that work here, how full their plans are, and what each uses by default
+  gush agents claude            its models, the effort levels of each, and the permissions
+  gush ls                       every open thread and what it's doing
+  gush project ls               the projects
+  gush project set --picture logo.png   the logo of the project you're in; --name renames it
+  gush account ls               who's signed in; only a person changes that
+  gush computer ls              other computers; any command runs there with --on
+
+Going on:
+
+  gush send t4 \"Now fix it\"     it remembers everything said before
+  gush answer t4 yes            when it asks for permission; also: no, always
+  gush read t4 --all            the whole conversation, with what it did
+  gush stop t4                  stops this turn; it can go on later
+  gush close t4                 puts it away
+
+Good to know:
+
+- Leave --agent, --model and --effort out unless you were told which. You get what the person here chose.
+- A wrong name starts nothing. The error says what there is instead.
+- A thread works in its project's own folder: the one you're in, or --project. Two agents there can change
+  the same file, so give each its own files.
+- Never edit Gush's own files, such as list.json: the running engine writes over them. If a command for
+  something is missing, say so.
+- Threads in `gush ls` that you didn't start are someone else's. Don't stop, close or write to them.
+- The new agent knows only what you tell it. Name the files, what done looks like, and what to leave alone.
+"
+
+const HANDING_OVER: str = "Giving work to another agent
+
+  gush new --bg --title \"Login test\" \"The task\"
+  gush new --bg --file notes.md \"Do what notes.md says\"
+  echo \"A long task, from a file or a program\" | gush new --bg -
+
+Several at once, then all of their answers:
+
+  gush wait t4 t5 t6            until every one is done or needs an answer
+  gush wait --any t4 t5         until the first one is
+
+A good task says:
+- what to do, and in which files
+- what done looks like, such as a command that has to pass
+- what to leave alone
+- how to answer: \"Answer with the cause and the line, nothing else.\"
+
+When it asks for permission, `wait` ends with code 2 and shows the exact command. Only say yes to what the person
+you work for would allow. If you aren't sure, ask them.
+A message to a busy thread waits until its turn is over.
+"
+
+const CHOOSING: str = "Agents, models, efforts and permissions
+
+  gush agents                       who works here
+  gush agents codex                 its models and their efforts
+  gush agents --search free         free models of every agent
+  gush new --agent codex --model MODEL --effort high --permission edit \"The task\"
+
+- Without a choice you get the default that's marked in the list. That's nearly always right.
+- Each model has its own effort levels, and some have none. More effort is slower and uses more of the plan.
+- A plan that's nearly full is a reason to take another agent, if you may choose.
+
+Permissions, least first:
+
+$PERMISSIONS
+
+Give the least that does the job. For a question, `plan` is enough, and nothing can go wrong.
+"
+
+const COMPUTERS: str = "Agents on other computers
+
+  gush computer ls                          the computers someone added here
+  gush agents --on hub                      who works there, with which models
+  gush project ls --on hub                  its projects
+  gush new --on hub --project ferry --bg \"The task\"
+
+Every command takes --on. It then runs there: with that computer's projects, folders, agents and defaults.
+Its threads are called hub/t3, and such a name needs no --on:
+
+  gush wait hub/t1
+  gush read hub/t1
+
+- Without --project, a new thread goes to the project there with the same name as the one you're in.
+- Files for --file have to be on that computer already.
+- An agent there goes on when the link drops. Ask again later.
+
+Adding one takes ssh that works without a password:
+
+  gush computer add hub --install           puts gush in ~/.local/bin there, for that user only
+  gush computer update hub                  after gush here got newer
+"
+
+const SCRIPTS: str = "Using gush in scripts
+
+  gush ls --json
+  gush new --bg --json \"The task\"
+  gush wait t4 --json
+
+`--json` gives the thread's state, and with new, wait and read its answer. States: working, needs you, failed, done,
+idle, closed, waits for its limit.
+
+Exit codes: 0 done, 1 failed or a mistake in the command, 2 needs an answer, 3 still working when the time was up.
+
+Answers go to standard output. Advice, such as what to do next, goes to standard error.
+"
+
+pub fn guide_page(topic: str) -> str fails { Wrong } {
+    match topic {
+        "" => "$MAIN\nMore: ${std.text.join(["gush guide ${t.0}   ${t.1}" for t in TOPICS], "\n      ")}\n"
+        "handing-over" => HANDING_OVER
+        "choosing" => CHOOSING
+        "computers" => COMPUTERS
+        "scripts" => SCRIPTS
+        _ => fail Wrong { why: "The guide has no page \"${short(topic, 40)}\". There are: ${std.text.join([t.0.clone() for t in TOPICS], ", ")}" }
+    }
+}
+
+/// What follows a command's own help.
+const EXAMPLES: [(str, str); 18] = [
+    ("new", "  gush new \"fix the failing tests\"\n  gush new --bg --agent codex \"review src/ and list what's wrong\"\n  gush new --permission plan --project ferry \"how does the timetable work?\"\n  echo \"a long task\" | gush new --bg -\n\nPrints the answer when it's done. With --bg it prints the thread's name and comes back at once.\nWithout someone at the terminal it stays 100 seconds at most, and the agent goes on after that.\nEnds with 0 done, 1 failed, 2 needs an answer, 3 still working. A wrong name starts nothing."),
+    ("ls", "  gush ls\n  gush ls --project ferry\n  gush ls --all --search login\n\nPrints: thread, what it's doing, agent, project, how long ago, title."),
+    ("open", "  gush open t3\n\nFor a person at a terminal. Without one, use read, send and wait."),
+    ("terminal", "  gush terminal t3\n\nFor a person at a terminal. Ctrl+] leaves, and the agent stays. Without a person, use read, send and wait."),
+    ("send", "  gush send t3 \"also update the readme\"\n  gush send --wait t3 \"which file was it?\"\n  gush send --now t3 \"stop, use the other database\"\n  gush send --file shot.png t3 \"it looks like this\"\n\nA busy thread reads it after its turn, or with --now at once: that stops what it's doing."),
+    ("wait", "  gush wait t3\n  gush wait t3 t4 t5\n  gush wait --any t3 t4\n\nPrints the answer when it's one thread, and otherwise what each is doing.\nEnds with 0 done, 1 failed, 2 needs an answer, 3 still working when the time was up: then wait again."),
+    ("read", "  gush read t3\n  gush read t3 --all\n\nPrints the last answer, or with --all everything said and done."),
+    ("answer", "  gush answer t3 yes\n  gush answer t3 no\n\n`gush read t3` shows what it asks."),
+    ("stop", "  gush stop t3\n  gush send t3 \"go on\""),
+    ("close", "  gush close t3"),
+    ("agents", "  gush agents\n  gush agents claude\n  gush agents opencode --search free\n  gush agents --json"),
+    ("install", "  gush install codex\n  gush install codex --on hub\n\nFor a person. It shows the command first, runs it, and checks that Gush finds the agent."),
+    ("account", "  gush account ls\n  gush account add claude --name Work\n  gush account use claude Work\n  gush account use claude first\n  gush account rm claude Work\n\nFor claude and codex. `first` is the account the agent had before Gush. Only a person changes accounts."),
+    ("project", "  gush project ls\n  gush project add ~/code/ferry\n  gush project show ferry\n  gush project set ferry --picture ~/code/ferry/logo.png\n  gush project set ferry --picture found --name Ferry\n  gush project rm ferry"),
+    ("computer", "  gush computer add hub\n  gush computer ls\n  gush ls --on hub\n  gush computer update hub\n\nHOST is what you'd give ssh. More: gush guide computers"),
+    ("service", "  gush service on\n  gush service status\n  gush service off\n\nFor a computer that others should always reach. Your user only, no administrator."),
+    ("guide", "  gush guide\n  gush guide handing-over\n  gush guide --install claude"),
+    ("engine", "  gush engine status\n  gush engine restart"),
+]
+
+pub fn examples_for(command: str) -> str {
+    let word = if command == "models" { "agents" } else { command.clone() }
+    for e in EXAMPLES { if e.0 == word { return "\nExamples:\n${e.1}\n" } }
+    ""
+}

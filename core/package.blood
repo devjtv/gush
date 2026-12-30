@@ -1,0 +1,6 @@
+/// Computers, projects, threads and what happens in them. Pure: it can't touch files, the network
+/// or other programs.
+Package {
+    name: "gush.core"
+    caps: []
+}

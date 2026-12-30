@@ -1,0 +1,38 @@
+/// What this computer looks like in everyone's list. It's kept here, so every device shows the same.
+namespace gush.engine
+
+priv fn computer_path(data: str) -> str { gush.link.join(data, "computer.json") }
+
+priv fn own_system() -> str needs { std.sys.Fs } {
+    match std.os.target() { .Windows => "windows", .MacOs => "mac", _ => gush.core.linux_called(std.sys.Fs.read_text("/etc/os-release") ?? "") }
+}
+
+fn read_computer(data: str) -> gush.core.ComputerLook needs { std.sys.Fs } {
+    let look = (try std.json.decode<gush.core.ComputerLook>(std.sys.Fs.read_text(computer_path(data)) ?? "")).ok() ?? gush.core.ComputerLook {}
+    // It may have been put on another system since.
+    look.system = own_system()
+    look
+}
+
+fn Hub.ask_computer(mut h: Hub, conn: u64, ask: gush.core.ComputerAsk) needs { std.sys.Fs } {
+    let look = h.computer.clone()
+    match ask {
+        .Show => { h.say(conn, .Computer { look }); return },
+        .Icon { name } => {
+            if !name.is_empty() && !gush.core.is_computer_icon(name) { return }
+            look.icon = name.clone()
+            look.picture = ""
+        },
+        .Picture { data } => {
+            let bytes = if data.len() > gush.core.MOST_LOOK { [] } else { std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { std.Malformed { .. } => [] } }
+            if bytes.len() < 8 || bytes[1] != 'P' || bytes[2] != 'N' || bytes[3] != 'G' { h.say(conn, .Problem { thread: "", text: "That picture can't be used for a computer." }); return }
+            look.icon = gush.core.OWN_PICTURE
+            look.picture = data.clone()
+        },
+    }
+    let kept = true
+    std.sys.Fs.write_atomic(computer_path(h.data), std.bytes.of_str(std.json.encode(look))) catch { std.sys.IoError { .. } => kept = false }
+    if !kept { h.say(conn, .Problem { thread: "", text: "The computer's icon couldn't be saved in ${h.data}." }); return }
+    h.computer = look.clone()
+    for c in 0..h.conns.len_linear() { if h.conns[c].is_open() { h.say(c, .Computer { look: look.clone() }) } }
+}

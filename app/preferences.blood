@@ -1,0 +1,470 @@
+/// The settings page. Each page of it is a list of rows: a switch, a number, a choice, some words, or a shortcut.
+namespace gush
+
+priv const ROW: f32 = 46.0
+priv const TALL_ROW: f32 = 56.0
+priv const OPTION: f32 = 32.0
+
+pub fn preferences(s: State, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let side = if width < 700.0 { 150.0 } else { 200.0 }
+    let bg = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
+    let title = v.style(ink(14.0, TEXT_BOLD, l.ink))
+    v.col("preferences", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: bg }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, pad: ui.Insets { left: 22.0, top: 0.0, right: 10.0 + caption_w(), bottom: 0.0 } }) { mut v =>
+            v.text_box("t", "Settings", .Hug, .Hug, title)
+            v.space()
+            tool(s, mut v, "close", "x", "Close settings", false, l.sheet, .ShowPage(.Threads))
+        }
+        v.row("body", ui.Box { h: .Fill, gap: 28.0, pad: ui.Insets { left: 12.0, top: 10.0, right: 22.0, bottom: 0.0 } }) { mut v =>
+            v.col("rail", ui.Box { w: .Fixed { pt: side }, gap: 1.0 }) { mut v =>
+                for p in gush.core.PAGES { rail_row(s, mut v, p.title(), page_icon(p), p.title(), s.settings_page == p, .ShowSettings(p)) }
+            }
+            let room = std.num.min(620.0, width - side - 62.0)
+            v.scroll("part", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 30.0 } }) { mut v =>
+                v.col("p-${s.settings_page.title()}", ui.Box { w: .Fixed { pt: room }, gap: 4.0, style: v.style(arrives(ui.Style {})) }) { mut v =>
+                    match s.settings_page {
+                        .General => general(s, mut v, room)
+                        .Projects => projects_page(s, mut v, room)
+                        .Agents => agents_page(s, mut v, room)
+                        .Subagents => subagents(s, mut v, room)
+                        .Code => code_page(s, mut v, room)
+                        .Sites => sites_page(s, mut v, room)
+                        .Alerts => alerts(s, mut v, room)
+                        .Shortcuts => shortcuts(s, mut v, room)
+                    }
+                    v.spacer("gap", .Fill, .Fixed { pt: 16.0 })
+                    v.row("reset", ui.Box { align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => quiet_button(l, mut v, "b", "Put this page back to normal", .ResetSettings) }
+                }
+            }
+        }
+    }
+}
+
+priv fn page_icon(p: gush.core.SettingsPage) -> str {
+    match p {
+        .General => "settings", .Projects => "folder", .Agents => "bot", .Subagents => "network", .Code => "git-branch"
+        .Sites => "globe", .Alerts => "bell", .Shortcuts => "keyboard"
+    }
+}
+
+priv fn general(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    title(l, mut v, "General", "")
+    pair(s, mut v, "colours", "Colours", "", COLOURS, colours_at(s), room, |i: u64| -> Msg { .SetColours(colours_of(i)) })
+    theme_cards(s, mut v, ROW_PAD - 3.0, room)
+    v.spacer("gap0", .Fill, .Fixed { pt: 10.0 })
+    number(s, mut v, "size", "Size of everything", "${s.settings.keys(.Bigger).said()} and ${s.settings.keys(.Smaller).said()} change it too.", .Size, room)
+    pair(s, mut v, "icon", "App icon", "", ["Your pick", "Same as the theme"], if s.settings.icon.is_empty() { 1 } else { 0 }, room, |i: u64| -> Msg { .SetIcon(if i == 0 { theme(s.theme).name.clone() } else { "" }) })
+    if !s.settings.icon.is_empty() { app_icons(s, mut v, ROW_PAD - 5.0) }
+    v.spacer("gap1", .Fill, .Fixed { pt: 10.0 })
+    pair(s, mut v, "opens", "When Gush opens, show", "", ["Your last thread", "A new thread"], if s.settings.opens == .LastThread { 0 } else { 1 }, room, |i: u64| -> Msg { .SetOpens(if i == 0 { .LastThread } else { .NewThread }) })
+    pair(s, mut v, "send", "Send a message with", "", ["Enter", if gush.core.on_mac() { "Cmd+Enter" } else { "Ctrl+Enter" }], if s.settings.send == .Enter { 0 } else { 1 }, room, |i: u64| -> Msg { .SetSend(if i == 0 { .Enter } else { .CtrlEnter }) })
+    pair(s, mut v, "busy", "When you write to a working agent", "", ["Wait until it's done", "Interrupt it"], if s.settings.busy == .Wait { 0 } else { 1 }, room, |i: u64| -> Msg { .SetBusy(if i == 0 { .Wait } else { .Interrupt }) })
+}
+
+priv fn projects_page(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    title(l, mut v, "Projects", "Folders that hold your projects. Each is one line in the list, and new projects turn up in it.")
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
+    let value = v.style(ink(12.5, TEXT, l.quiet))
+    for i in 0..s.settings.sources.len() {
+        let x = s.settings.sources[i]
+        let look = s.look_at(x.folder) ?? Looked { folder: x.folder.clone(), read: true }
+        let key = "source-${x.folder}"
+        let open = s.open_row == key
+        let used: u64 = 0
+        for f in look.inside { if x.takes(f.name, f.git) { used += 1 } }
+        let says = if !look.read { "Can't be read right now" } else { gush.core.counted(used, "project") }
+        v.col(key, ui.Box { w: .Fixed { pt: room } }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: TALL_ROW }, align: .Center, gap: 11.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+                v.on_click(.OpenRow(key.clone()))
+                v.describe_label("${x.folder}: $says")
+                icon(s, mut v, "i", "folder", .Quiet)
+                label(s, mut v, gush.core.folder_name(x.folder), x.folder, room - 230.0)
+                v.text_box("v", says, .Hug, .Hug, value)
+                arrow(s, mut v, "o", open)
+            }
+            unfold(mut v, "more", open, look.inside.len().to_f32() * 36.0 + 42.0 + 36.0) { mut v =>
+                v.col("all", ui.Box { pad: ui.Insets { left: 37.0 - ROW_PAD, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    flip(l, mut v, "every", "Folders without git too", "", x.every, room - 37.0 + ROW_PAD, .FlipEvery(i))
+                    for f in look.inside {
+                        let said = inside_said(s, x, f)
+                        let short = fit(mut v, said, ui.Font.sized(13.0, TEXT_MEDIUM), room - 110.0)
+                        flip(l, mut v, "f-${f.name}", short, "", x.takes(f.name, f.git), room - 37.0 + ROW_PAD, .FlipInside { source: i, name: f.name.clone() })
+                    }
+                    v.row("stop", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => quiet_button(l, mut v, "b", "Stop using this folder", .DropSource(i)) }
+                }
+            }
+        }
+    }
+    for (folder, n) in s.offers() {
+        v.row("offer-$folder", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: TALL_ROW }, align: .Center, gap: 11.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            icon(s, mut v, "i", "folder", .Faint)
+            label(s, mut v, gush.core.folder_name(folder), "$folder has ${gush.core.counted(n, "project")}", room - 160.0)
+            button(l, mut v, "use", "Use", false, l.sheet, .AddSource(folder.clone()))
+        }
+    }
+    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 8.0 })
+    let field = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if s.adding.is_empty() { l.faint } else { l.ink }), bg: .Some(l.tint(l.sheet, 0.05)), pad: ui.Insets.xy(1.0, 0.0) })
+    v.spacer("gap0", .Fill, .Fixed { pt: 6.0 })
+    v.row("typed", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: box }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.field("f", "Paste a folder's path", s.adding, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move text => .Adding(move text) }
+        }
+        if !s.adding.is_empty() { button(l, mut v, "add", "Add", true, l.sheet, .AddSourceTyped) }
+        else if s.chooses || !s.live { button(l, mut v, "browse", if s.choosing { "Choosing…" } else { "Choose a folder" }, false, l.sheet, .ChooseFolder { source: true }) }
+        v.key(.Enter, ui.Mods {}, .AddSourceTyped)
+    }
+    if !s.add_said.is_empty() { v.row("said", ui.Box { h: .Fixed { pt: 26.0 }, align: .End, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => v.text("t", s.add_said, v.style(ink(13.0, TEXT, l.failed))) } }
+    v.spacer("gap1", .Fill, .Fixed { pt: 12.0 })
+    flip_row(s, mut v, "sleeping", "Hide sleeping projects", "Ones you don't have open wait at the bottom of the list.", s.settings.hide_sleeping, room, .FlipSleeping)
+    v.spacer("gap2", .Fill, .Fixed { pt: 22.0 })
+    v.row("rows", ui.Box { pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => v.text("t", "What the list shows", v.style(ink(14.0, TEXT_BOLD, l.ink))) }
+    v.spacer("gap3", .Fill, .Fixed { pt: 6.0 })
+    let r = s.settings.rows
+    flip_row(s, mut v, "r-logo", "Logos", "A project's own logo, found in its folder. Letters when it has none.", r.logo, room, .FlipRow(.Logo))
+    flip_row(s, mut v, "r-agents", "Agents", "Who's at work in a folded project, and who needs you.", r.agents, room, .FlipRow(.Agents))
+    flip_row(s, mut v, "r-small", "Small rows", "One line for each project, with only its name and agents.", r.small, room, .FlipRow(.Small))
+    if r.small { return }
+    flip_row(s, mut v, "r-branch", "Branch", "The one the project's folder is on.", r.branch, room, .FlipRow(.Branch))
+    flip_row(s, mut v, "r-pulls", "Pull requests", "The one for this branch, coloured by its checks. Uses GitHub's own program, gh.", r.pulls, room, .FlipRow(.Pulls))
+}
+
+/// A folder's name, and why it's still in the list when it's switched off.
+priv fn inside_said(s: State, x: gush.core.Source, f: Inside) -> str {
+    let kept = !x.takes(f.name, f.git) && s.project_in(f.path) is .Some(_)
+    if kept { "${f.name} (stays while it has threads)" } else { f.name.clone() }
+}
+
+priv fn agents_page(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    title(l, mut v, "Agents", "What new threads start with. You can still change it in each thread.")
+    let on = s.agents()
+    let names: Vec<(str, str)> = [(a.title(), "") for a in on]
+    if on.len() > 1 { select(s, mut v, "first", "New threads use", s.first_agent().title(), names.view_of(), room, |i: u64| -> Msg { .SetAgent(i) }) }
+    select(s, mut v, "may", "What agents may do", s.settings.permission, PERMISSIONS, room, |i: u64| -> Msg { .SetPermission(i) })
+    flip_row(s, mut v, "usage", "Show how full your plan is", "Your 5-hour and weekly limits, at the bottom left. For Claude Code and Codex.", s.settings.usage, room, .FlipUsage)
+    v.spacer("gap1", .Fill, .Fixed { pt: 14.0 })
+    let there = s.installed()
+    if !there.is_empty() { section(l, mut v, "yours", "Installed", "Switch one off to hide it in Gush.") }
+    for a in there { agent_card(s, mut v, a, room) }
+    let missing = [a for a in AGENTS if !there.contains(a)]
+    if missing.is_empty() { return }
+    v.spacer("gap2", .Fill, .Fixed { pt: 18.0 })
+    section(l, mut v, "more", "Not installed", "Gush also notices ones you install yourself.")
+    for a in missing { missing_row(s, mut v, a, room) }
+}
+
+/// The heading of a part, and what to know about it.
+priv fn section(l: Look, mut v: ui.View<Msg>, key: str, name: str, says: str) {
+    v.row("part-$key", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        v.text_box("n", name, .Hug, .Hug, v.style(ink(14.0, TEXT_BOLD, l.ink)))
+        v.text_box("s", says, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+    }
+}
+
+/// An agent that isn't on this computer, with what Install would run.
+pub fn missing_row(s: State, mut v: ui.View<Msg>, a: gush.core.Agent, room: f32) {
+    let l = s.look
+    let busy = s.installing.contains(a)
+    let why = ""
+    for x in s.install_said { if x.0 == a { why = x.1.clone() } }
+    let says = if busy { "Installing. This can take a few minutes." } else if why.is_empty() { gush.harness.install_line(a, std.os.target() is .Windows) } else { why.clone() }
+    let small = ui.Font.sized(12.5, TEXT)
+    v.row("missing-${a.title()}", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: TALL_ROW }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        icon(s, mut v, "i", agent_icon(a), .Faint)
+        v.col("t", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("n", a.title(), v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
+            v.text("s", fit(mut v, says, small, room - 170.0), v.style(ink(12.5, TEXT, if why.is_empty() || busy { l.faint } else { l.failed })))
+        }
+        if !busy { button(l, mut v, "b", if why.is_empty() { "Install" } else { "Try again" }, false, l.sheet, .InstallAgent(a)) }
+    }
+}
+
+/// One agent: a line that says how it starts, and everything about it underneath when opened.
+priv fn agent_card(s: State, mut v: ui.View<Msg>, a: gush.core.Agent, room: f32) {
+    let l = s.look
+    let c = s.settings.choice(a)
+    let key = "agent-${a.title()}"
+    let open = s.open_agent == .Some(a)
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
+    let name = v.style(ink(13.0, TEXT_MEDIUM, if c.on { l.ink } else { l.faint }))
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    let (word, effort) = s.start_model(a)
+    let level = s.effort_said(a, word, effort)
+    let model = "${s.model_said(a, word)}${if level.is_empty() { "" } else { ", $level" }}"
+    let says = if c.on { "$model, ${s.settings.may(a)}" } else { "Hidden" }
+    let list_h = if open { s.models_h(420.0) } else { 0.0 }
+    v.col(key, ui.Box { w: .Fixed { pt: room } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+            v.on_click(.OpenAgent(a))
+            v.describe_label("${a.title()}: $says")
+            icon(s, mut v, "i", agent_icon(a), if c.on { .Ink } else { .Faint })
+            v.text_box("n", a.title(), .Hug, .Hug, name)
+            v.text_box("s", fit(mut v, says, ui.Font.sized(12.5, TEXT), room - 146.0 - v.measure_text(a.title(), ui.Font.sized(13.0, TEXT_MEDIUM))), .Hug, .Hug, small)
+            v.space()
+            v.row("show", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(.AgentOn { agent: a, on: !c.on })
+                v.describe_label("Show ${a.title()} in Gush: ${if c.on { "on" } else { "off" }}")
+                switch(l, mut v, "show-${a.title()}", c.on)
+            }
+            arrow(s, mut v, "o", open)
+        }
+        let inner = room - 36.0 + ROW_PAD
+        let accounts = gush.core.has_accounts(a)
+        let tall = (if accounts { 30.0 + s.accounts_h(a) } else { 0.0 }) + ROW + (if s.open_row == "model" { models_panel_h(list_h) + 6.0 } else { 0.0 }) + select_h(s, "permission", PERMISSIONS.len() + 1) + 10.0
+        unfold(mut v, "more", open, tall) { mut v =>
+            v.col("all", ui.Box { pad: ui.Insets { left: 36.0 - ROW_PAD, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+                model_select(s, mut v, a, model, list_h, inner)
+                let same = "Same as every agent"
+                let may: Vec<(str, str)> = [(same.clone(), s.settings.permission.clone())]
+                for p in PERMISSIONS { may.push(p.clone()) }
+                select(s, mut v, "permission", "What it may do", if c.permission.is_empty() { same } else { c.permission.clone() }, may.view_of(), inner, |i: u64| -> Msg { .AgentPermission { agent: a, at: i } })
+                if accounts {
+                    v.row("accounts", ui.Box { h: .Fixed { pt: 30.0 }, align: .End, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 5.0 } }) { mut v => v.text_box("t", "Accounts", .Hug, .Hug, small) }
+                    account_list(s, mut v, a, inner, l.sheet, true)
+                }
+            }
+        }
+    }
+}
+
+/// The model and its effort: one line, with the same panel under it as in the menu.
+priv fn model_select(s: State, mut v: ui.View<Msg>, a: gush.core.Agent, now: str, list_h: f32, room: f32) {
+    let l = s.look
+    let open = s.open_row == "model" && s.open_agent == .Some(a)
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
+    v.col("model", ui.Box { w: .Fixed { pt: room } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: ROW }, align: .Center, gap: 8.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: row }) { mut v =>
+            v.on_click(.OpenRow("model"))
+            v.describe_label("Model: $now")
+            label(s, mut v, "Model", "", room - 60.0)
+            v.text_box("v", now, .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+            arrow(s, mut v, "o", open)
+        }
+        unfold(mut v, "open", open, models_panel_h(list_h) + 6.0) { mut v => model_panel(s, mut v, room, list_h, l.sheet) }
+    }
+}
+
+priv fn subagents(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    let on = s.settings.subagents.on
+    title(l, mut v, "Subagents", "Agents can start other agents to share the work. These limits are for each thread you start.")
+    flip_row(s, mut v, "on", "Let agents start other agents", "", on, room, .FlipSubagents)
+    unfold(mut v, "limits", on, 4.0 * (TALL_ROW + 4.0)) { mut v =>
+        v.col("all", ui.Box { gap: 4.0 }) { mut v =>
+            number(s, mut v, "at-once", "Most working at once", "More use more memory and plan.", .AtOnce, room)
+            number(s, mut v, "started", "Most started before you write again", "Stops agents that keep starting more.", .Started, room)
+            number(s, mut v, "deepest", "How many levels deep", deep_said(s.settings.subagents.deepest), .Deepest, room)
+            number(s, mut v, "messages", "Most messages between agents", "Stops them chatting all night.", .Messages, room)
+        }
+    }
+}
+
+priv fn deep_said(n: u64) -> str {
+    match n {
+        1 => "Yours can start others. No further."
+        2 => "Those can start helpers of their own."
+        _ => "This far down is hard to follow."
+    }
+}
+
+priv fn code_page(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    title(l, mut v, "Code", "")
+    flip_row(s, mut v, "copy", "Give each new thread its own copy of the code", "Off means they share one folder.", s.settings.own_copy, room, .FlipCode(false))
+    words_row(s, mut v, "branch", "Start branch names with", s.settings.branch_start, room)
+    flip_row(s, mut v, "push", "Push after every commit", "", s.settings.push_after_commit, room, .FlipCode(true))
+}
+
+priv fn sites_page(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    title(l, mut v, "Sites", "Agents always have to ask before they change a live site. That can't be turned off.")
+    number(s, mut v, "copies", "Saved databases to keep", "For each site. The oldest goes first.", .KeepCopies, room)
+}
+
+priv fn alerts(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    let a = s.settings
+    title(l, mut v, "Alerts", "Tell you when you're using another window and an agent…")
+    flip_row(s, mut v, "needs", "Needs you", "", a.tell_needs, room, .FlipAlert(.NeedsYou))
+    flip_row(s, mut v, "finished", "Finishes", "", a.tell_finished, room, .FlipAlert(.Finished))
+    flip_row(s, mut v, "failed", "Stops with an error", "", a.tell_failed, room, .FlipAlert(.Failed))
+    v.spacer("gap1", .Fill, .Fixed { pt: 14.0 })
+    flip_row(s, mut v, "sound", "Play a sound too", "", a.sound, room, .FlipAlert(.Idle))
+}
+
+priv fn shortcuts(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    title(l, mut v, "Shortcuts", "Click one to change it.")
+    let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
+    let key = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.07)), radius: 6.0 })
+    let text = v.style(ink(12.5, TEXT_MEDIUM, l.ink))
+    let none = v.style(ink(12.5, TEXT, l.faint))
+    for a in gush.core.ACTIONS {
+        let said = s.settings.keys(a).said()
+        v.row(a.title(), ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+            v.on_click(.AskKeys(a))
+            v.describe_label("${a.title()}: ${if said.is_empty() { "no shortcut" } else { said.clone() }}")
+            v.text_box("n", a.title(), .Hug, .Hug, name)
+            v.space()
+            if said.is_empty() { v.text_box("k", "None", .Hug, .Hug, none) }
+            else { v.row("k", ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: key }) { mut v => v.text_box("t", said, .Hug, .Hug, text) } }
+        }
+    }
+}
+
+/// Waits for the new keys.
+pub fn ask_keys(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
+    let l = s.look
+    let live = s.over == .Keys
+    let scrim = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, if l.dark { 0.42 } else { 0.18 })), overlay: true, opacity: seen, blocks_input: live })
+    let box = v.style(ui.Style {
+        bg: .Some(l.raised), radius: 14.0, border_w: 1.0, border: .Some(l.line), overlay: true, scale: 0.97 + 0.03 * seen
+        shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: if l.dark { 0.5 } else { 0.2 }
+    })
+    let head = v.style(ui.Style { overlay: true, ..ink(15.0, TEXT_BOLD, l.ink) })
+    let small = v.style(ui.Style { overlay: true, ..ink(13.0, TEXT, l.quiet) })
+    let warn = v.style(ui.Style { overlay: true, ..ink(13.0, TEXT, l.needs) })
+    let had = s.settings.keys(s.asked_keys).said()
+    v.col("over", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, pad: ui.Insets { left: 0.0, top: h * 0.3, right: 0.0, bottom: 0.0 }, style: scrim }) { mut v =>
+        if live { v.on_click(.CloseOver) }
+        v.col("keys", ui.Box { w: .Fixed { pt: 420.0 }, gap: 8.0, pad: ui.Insets.all(22.0), style: box }) { mut v =>
+            v.on_click(.Nothing)
+            v.describe_label("Press the keys for ${s.asked_keys.title()}")
+            v.text("h", s.asked_keys.title(), head)
+            if s.keys_said.is_empty() { v.text("s", if had.is_empty() { "Press the keys you want." } else { "Press the keys you want instead of $had." }, small) }
+            else { v.text("w", s.keys_said, warn) }
+            v.text("e", "Esc keeps it as it is. Backspace removes it.", small)
+        }
+        if live {
+            v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+                match e.kind {
+                    .Key { key, .. } => .Send(.GotKeys { key, mods: e.mods })
+                    _ => .Pass
+                }
+            })
+        }
+    }
+}
+
+/// A key as it's kept in the settings, or "" for one that can't be a shortcut.
+pub fn key_name(k: ui.KeyIn) -> str {
+    match k {
+        .F { n } => "F$n"
+        .Char { ch } => {
+            if ch <= 32 || ch >= 127 { return "" }
+            let at = (ch - 33).to_u64()
+            let sign = KEYS[at..at + 1].clone()
+            let small: str = std.text.ascii_lower_str(sign).clone()
+            small
+        }
+        _ => ""
+    }
+}
+
+/// Every key with a sign on it, from code 33.
+priv const KEYS: str = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+pub fn key_of(name: str) -> Option<ui.KeyIn> {
+    if name.len() > 1 { for n in 1..13 { if name == "F$n" { return .Some(.F { n: n.to_u8() }) } } }
+    for i in 0..KEYS.len() { if KEYS[i..i + 1] == name { return .Some(.Char { ch: (i + 33).to_u32() }) } }
+    .None
+}
+
+// Rows.
+
+priv fn label(s: State, mut v: ui.View<Msg>, says: str, more: str, room: f32) {
+    let l = s.look
+    let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    v.col("w", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        v.text("n", fit(mut v, says, ui.Font.sized(13.0, TEXT_MEDIUM), room), name)
+        if !more.is_empty() { v.text("s", fit(mut v, more, ui.Font.sized(12.5, TEXT), room), small) }
+    }
+}
+
+priv fn flip_row(s: State, mut v: ui.View<Msg>, key: str, says: str, more: str, on: bool, room: f32, move msg: Msg) {
+    let small = if more.is_empty() { "" } else { fit(mut v, more, ui.Font.sized(12.5, TEXT), room - 60.0 - 2.0 * ROW_PAD) }
+    flip(s.look, mut v, key, says, small, on, room, move msg)
+}
+
+/// Two choices beside what they're for.
+priv fn pair(s: State, mut v: ui.View<Msg>, key: str, says: str, more: str, names: [str], at: u64, room: f32, pick: |u64| -> Msg) {
+    v.row(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: ROW }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        label(s, mut v, says, more, room - 60.0 - 2.0 * ROW_PAD)
+        choices(s.look, mut v, "c", names, at, pick)
+    }
+}
+
+/// A number with a button on each side.
+priv fn number(s: State, mut v: ui.View<Msg>, key: str, says: str, more: str, what: gush.core.Amount, room: f32) {
+    let l = s.look
+    let now = s.settings.amount(what)
+    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 9.0 })
+    let text = v.style(ui.Style { font: ui.Font.aligned(13.0, TEXT_MEDIUM, .Center), color: .Some(l.ink) })
+    v.row(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: TALL_ROW }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        label(s, mut v, says, more, room - 132.0 - 2.0 * ROW_PAD)
+        v.row("c", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.all(3.0), style: box }) { mut v =>
+            step_button(s, mut v, "less", "minus", "Less: $says", now > what.least(), .Nudge { what, up: false })
+            v.text_box("n", if what == .Size { "$now%" } else { "$now" }, .Fixed { pt: if what == .Size { 46.0 } else { 38.0 } }, .Hug, text)
+            step_button(s, mut v, "more", "plus", "More: $says", now < what.most(), .Nudge { what, up: true })
+        }
+    }
+}
+
+priv fn step_button(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, can: bool, move msg: Msg) {
+    let l = s.look
+    let st = v.style(ui.Style { radius: 7.0, opacity: if can { 1.0 } else { 0.35 }, hover_bg: if can { .Some(l.tint(l.sheet, 0.13)) } else { .None } })
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if can { v.on_click(msg.clone()) }
+        v.describe_label(says)
+        icon(s, mut v, "i", name, .Quiet)
+    }
+}
+
+/// One of several, listed underneath when it's opened.
+priv fn select(s: State, mut v: ui.View<Msg>, key: str, says: str, now: str, all: [(str, str)], room: f32, pick: |u64| -> Msg) {
+    let l = s.look
+    let open = s.open_row == key
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
+    let value = v.style(ink(13.0, TEXT, l.quiet))
+    let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    v.col(key, ui.Box { w: .Fixed { pt: room } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: ROW }, align: .Center, gap: 8.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: row }) { mut v =>
+            v.on_click(.OpenRow(key.clone()))
+            v.describe_label("$says: $now")
+            label(s, mut v, says, "", room - 60.0)
+            v.text_box("v", now, .Hug, .Hug, value)
+            arrow(s, mut v, "o", open)
+        }
+        unfold(mut v, "all", open, all.len().to_f32() * OPTION + 6.0) { mut v =>
+            for i in 0..all.len() {
+                v.row_ix(i, ui.Box { h: .Fixed { pt: OPTION }, align: .Center, gap: 9.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: row }) { mut v =>
+                    v.on_click(pick(i))
+                    v.text_box("t", all[i].0, .Hug, .Hug, name)
+                    if !all[i].1.is_empty() { v.text_box("n", fit(mut v, all[i].1, ui.Font.sized(12.5, TEXT), room - 80.0 - v.measure_text(all[i].0, ui.Font.sized(13.0, TEXT_MEDIUM))), .Hug, .Hug, small) }
+                    v.space()
+                    if all[i].0 == now { icon(s, mut v, "on", "check", .Quiet) }
+                }
+            }
+        }
+    }
+}
+
+priv fn select_h(s: State, key: str, n: u64) -> f32 { ROW + (if s.open_row == key { n.to_f32() * OPTION + 6.0 } else { 0.0 }) }
+
+priv fn words_row(s: State, mut v: ui.View<Msg>, key: str, says: str, value: str, room: f32) {
+    let l = s.look
+    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 7.0 })
+    let text = v.style(ui.Style { font: ui.Font.sized(13.0, CODE), color: .Some(if value.is_empty() { l.faint } else { l.ink }), bg: .Some(l.tint(l.sheet, 0.05)), pad: ui.Insets.xy(1.0, 0.0) })
+    v.row(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: ROW }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        label(s, mut v, says, "", room - 180.0)
+        v.row("b", ui.Box { w: .Fixed { pt: 150.0 }, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: box }) { mut v =>
+            v.field("f", "Nothing", value, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: text }) { move typed => .SetBranchStart(move typed) }
+        }
+    }
+}

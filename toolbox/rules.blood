@@ -1,0 +1,293 @@
+/// Who may do what. Every rule is a plain function that looks at facts and decides. The engine gathers the facts
+/// itself, asks here before it does anything, and never takes a fact from the agent's own words.
+namespace gush.toolbox
+
+/// What the engine should do with a request.
+@derive(Eq, std.Show)
+pub enum Decision {
+    Go
+    /// Show a person `why`. When `remember` is empty the yes counts once. Otherwise "always" may be offered, and
+    /// the engine then adds these to the caller's `allowed`.
+    Ask { why: Vec<str>, remember: Vec<str> }
+    Refuse { why: str }
+}
+
+/// The thread that asks, as the engine knows it right now.
+@derive(Eq, std.Show)
+pub struct Caller {
+    pub thread: str
+    pub project: str
+    pub computer: str
+    pub permission: gush.core.Permission
+    /// How many agents stand between it and the thread a person started.
+    pub depth: u64 = 0
+    /// What a person said "always" to in this thread.
+    pub allowed: Vec<str> = []
+    /// Agent-started threads working now, anywhere under the thread a person started.
+    pub working: u64 = 0
+    /// Threads agents started under it since a person last wrote there.
+    pub started: u64 = 0
+    /// Messages this thread sent to other agents since a person last wrote to it, or to the thread it came from.
+    pub messages: u64 = 0
+    /// The person's own limits, from their settings.
+    pub limits: gush.core.Subagents = gush.core.Subagents {}
+}
+
+/// Another thread, as the engine knows it.
+@derive(Eq, std.Show)
+pub struct Target {
+    pub thread: str
+    pub project: str
+    pub computer: str
+    pub permission: gush.core.Permission
+    pub working: bool = false
+    /// The threads above it: the one that started it, the one that started that, and so on.
+    pub above: Vec<str> = []
+}
+
+@derive(Eq, std.Show)
+priv struct Reason { why: str, remember: str = "" }
+
+/// How much a permission allows, least first.
+pub fn reach(p: gush.core.Permission) -> u64 {
+    match p { .PlanOnly => 0, .AskFirst => 1, .EditFreely => 2, .FullAccess => 3 }
+}
+
+/// The smaller of two permissions. When a person lowers a thread's permission, every thread under it gets this too.
+pub fn at_most(a: gush.core.Permission, b: gush.core.Permission) -> gush.core.Permission {
+    if reach(a) <= reach(b) { a } else { b }
+}
+
+/// The permission a new thread gets: what was asked for, never more than the asker has. `offers` is what the chosen
+/// agent can really be held to. When nothing was asked for and the agent can't do the asker's own, it gets the most
+/// it can that still isn't more. The error says why not.
+pub fn permission_for(asker: gush.core.Permission, wanted: Option<gush.core.Permission>, offers: Vec<gush.core.Permission>) -> Result<gush.core.Permission, str> {
+    if wanted is .Some(p) {
+        if reach(p) > reach(asker) {
+            return .Err("You have \"${permission_word(asker)}\", so you can't give another agent \"${permission_word(p)}\".")
+        }
+        if !offers.contains(p) { return .Err("That agent can't be held to \"${permission_word(p)}\". Choose another agent or permission.") }
+        return .Ok(p)
+    }
+    let best: Option<gush.core.Permission> = .None
+    for p in offers {
+        if reach(p) > reach(asker) { continue }
+        let better = match best { .Some(b) => reach(p) > reach(b), .None => true }
+        if better { best = .Some(p) }
+    }
+    match best {
+        .Some(p) => .Ok(p)
+        .None => .Err("That agent always has more permission than you do, so you can't start it. A person can.")
+    }
+}
+
+/// Whether `c` may start a thread with an agent in `project` on `computer`. Ask `permission_for` as well.
+pub fn may_start(c: Caller, project: str, computer: str) -> Decision {
+    if !c.limits.on { return .Refuse { why: "The person has turned off agents starting other agents. Do this part yourself." } }
+    if c.depth >= c.limits.deepest { return .Refuse { why: "You're as many levels down as agents may go here, so you can't start more. Do this part yourself, or say in your result what still needs doing." } }
+    if c.started >= c.limits.started { return .Refuse { why: "Agents in this thread have started ${c.limits.started} others since a person last wrote. A person has to write in the thread you came from before more can start." } }
+    if c.working >= c.limits.at_once { return .Refuse { why: "${c.limits.at_once} agents are already working for this thread. Wait for one to finish with wait_for_threads." } }
+    let reasons = elsewhere(c, project, computer)
+    if reach(c.permission) < reach(.EditFreely) { reasons.push(Reason { why: "Start other agents. They use your plan's allowance.", remember: "start" }) }
+    settle(c, reasons)
+}
+
+/// Whether `c` may write to another thread. A message can never reach further than its sender: otherwise an agent
+/// could ask a stronger one to do what it isn't allowed to.
+pub fn may_send(c: Caller, to: Target) -> Decision {
+    if to.thread == c.thread { return .Refuse { why: "That's your own thread." } }
+    if reach(to.permission) > reach(c.permission) { return .Refuse { why: "That agent has more permission than you, so you can't tell it what to do. If it started you, it reads your result when you finish." } }
+    if c.messages >= c.limits.messages { return .Refuse { why: "You've sent ${c.limits.messages} messages to other agents since a person last wrote. Finish your turn and say where things stand." } }
+    if !to.working && c.working >= c.limits.at_once { return .Refuse { why: "${c.limits.at_once} agents are already working for this thread. Wait for one to finish with wait_for_threads." } }
+    let reasons = elsewhere(c, to.project, to.computer)
+    if reach(c.permission) < reach(.EditFreely) && !to.above.contains(c.thread) { reasons.push(Reason { why: "Write to an agent it didn't start: thread ${to.thread}. It uses your plan's allowance.", remember: "message:${to.thread}" }) }
+    settle(c, reasons)
+}
+
+/// Whether `c` may read, list or wait for threads in `project`, or see its settings and site.
+pub fn may_look(c: Caller, project: str) -> Decision { settle(c, elsewhere(c, project, c.computer)) }
+
+/// Only the agent that started a thread, or one above it, may stop it.
+pub fn may_stop(c: Caller, target: Target) -> Decision {
+    if target.above.contains(c.thread) { return .Go }
+    .Refuse { why: "You can only stop agents you started. A person can stop this one in the window." }
+}
+
+pub fn may_change_project(c: Caller, project: str, change: gush.core.ProjectChange) -> Decision {
+    if c.permission == .PlanOnly { return .Refuse { why: "You may only plan, so you can't change settings. Say what should change instead." } }
+    if change.permission is .Some(p) {
+        if reach(p) > reach(c.permission) { return .Refuse { why: "You have \"${permission_word(c.permission)}\", so you can't make new threads start with \"${permission_word(p)}\". A person can, in the window." } }
+    }
+    let reasons = elsewhere(c, project, c.computer)
+    if c.permission == .AskFirst { reasons.push(Reason { why: "Change the settings of \"$project\".", remember: "settings:$project" }) }
+    settle(c, reasons)
+}
+
+/// Whether `c` may save `after` in place of `before`. Make `after` with `set_up`.
+pub fn may_set_up(c: Caller, project: str, before: Option<gush.core.Environment>, after: gush.core.Environment) -> Decision {
+    if c.permission == .PlanOnly { return .Refuse { why: "You may only plan, so you can't change settings. Say what should change instead." } }
+    if problem_with(after) is .Some(why) { return .Refuse { why } }
+    let reasons = elsewhere(c, project, c.computer)
+    if before is .Some(b) {
+        // The next person who presses Deploy by habit would send the site to a different place.
+        if b.live && !b.host.is_empty() && moved(b, after) { reasons.push(Reason { why: "Point \"${b.name}\" of \"$project\" at ${place(after)} instead of ${place(b)}." }) }
+    }
+    if c.permission == .AskFirst { reasons.push(Reason { why: "Change the settings of \"$project\".", remember: "settings:$project" }) }
+    settle(c, reasons)
+}
+
+/// Whether `c` may sign in to a server and look, without changing anything. Trial runs count as this.
+pub fn may_connect(c: Caller, project: str, e: gush.core.Environment) -> Decision {
+    if e.host.is_empty() { return .Refuse { why: "\"${e.name}\" has no server yet. Set one with set_up_environment." } }
+    if problem_with(e) is .Some(why) { return .Refuse { why } }
+    let reasons = elsewhere(c, project, c.computer)
+    if reach(c.permission) < reach(.EditFreely) { reasons.push(Reason { why: "Sign in to ${place(e)} to look, without changing anything.", remember: "connect:${place(e)}" }) }
+    settle(c, reasons)
+}
+
+/// Whether `c` may import from or deploy to `e` for real. Anything that touches a live site asks, every time,
+/// whatever the agent's permission and whatever was allowed before.
+pub fn may_run(c: Caller, project: str, site: gush.core.Site, e: gush.core.Environment, way: gush.core.Way) -> Decision {
+    if c.permission == .PlanOnly { return .Refuse { why: "You may only plan. trial_run shows what would happen without changing anything." } }
+    if e.host.is_empty() { return .Refuse { why: "\"${e.name}\" has no server yet. Set one with set_up_environment." } }
+    if problem_with(e) is .Some(why) { return .Refuse { why } }
+    if site.run is .Some(r) { if r.status == .Working { return .Refuse { why: "Another import or deploy is still going. Follow it with follow_run." } } }
+    let reasons = elsewhere(c, project, c.computer)
+    if e.live {
+        reasons.push(Reason { why: if way == .Deploy { "Deploy \"$project\" to \"${e.name}\", which is live." } else { "Import \"$project\" from \"${e.name}\", which is live. Real people's data may be in it." } })
+    } else if c.permission != .FullAccess {
+        reasons.push(Reason { why: if way == .Deploy { "Deploy \"$project\" to \"${e.name}\"." } else { "Import \"$project\" from \"${e.name}\". It replaces the database on your computer." } })
+    }
+    settle(c, reasons)
+}
+
+/// Whether a wait can end. A thread that needs a person has stopped working too: waiting longer won't help it.
+pub fn wait_is_over(threads: Vec<gush.core.Status>, all: bool) -> bool {
+    let working: u64 = 0
+    for s in threads { if s == .Working { working += 1 } }
+    if all { working == 0 } else { working < threads.len() || threads.is_empty() }
+}
+
+/// Exactly what a person said yes to: the server, the steps in order, and the version of the code. The engine makes
+/// one, shows it, and throws it away after one use.
+@derive(Eq, std.Show)
+pub struct Shown {
+    pub project: str
+    pub way: gush.core.Way
+    pub environment: gush.core.Environment
+    pub steps: Vec<gush.core.RunStep>
+    /// Such as the commit that would go out. Empty when there isn't one.
+    pub version: str = ""
+}
+
+pub fn show(project: str, site: gush.core.Site, e: gush.core.Environment, way: gush.core.Way, version: str) -> Shown {
+    Shown { project: project.clone(), way, environment: e.clone(), steps: site.steps(e, way), version: version.clone() }
+}
+
+/// Whether everything is still as it was shown. Ask right before running. If not, the yes is void: show it again.
+pub fn Shown.still(s: Shown, site: gush.core.Site, version: str) -> bool {
+    if s.version != version { return false }
+    for now in site.environments {
+        if now.name != s.environment.name { continue }
+        // When it was last imported or deployed says nothing about what will happen.
+        let same = gush.core.Environment { imported: s.environment.imported.clone(), deployed: s.environment.deployed.clone(), ..now.clone() }
+        return same == s.environment && site.steps(now, s.way) == s.steps
+    }
+    false
+}
+
+/// An environment as it would be after an agent's change. A new one is live, and so is one that now points
+/// somewhere else. Nothing an agent sends can make it otherwise.
+pub fn set_up(before: Option<gush.core.Environment>, name: str, change: gush.core.EnvironmentChange) -> gush.core.Environment {
+    let was = match before { .Some(b) => b.clone(), .None => gush.core.Environment { name: name.clone() } }
+    let now = was.clone()
+    if change.host is .Some(x) { now.host = x.clone() }
+    if change.port is .Some(x) { now.port = x.clone() }
+    if change.user is .Some(x) { now.user = x.clone() }
+    if change.root is .Some(x) { now.root = x.clone() }
+    if change.url is .Some(x) { now.url = x.clone() }
+    if change.sign_in is .Some(x) { now.sign_in = x }
+    if change.branch is .Some(x) { now.branch = x.clone() }
+    if change.database is .Some(x) { now.database = x }
+    if change.uploads is .Some(x) { now.uploads = x }
+    if change.pull is .Some(x) { now.pull = x }
+    if change.build is .Some(x) { now.build = x }
+    if change.clear_cache is .Some(x) { now.clear_cache = x }
+    now.live = before.is_none() || was.live || moved(was, now)
+    now
+}
+
+/// Whether two environments are different places.
+pub fn moved(a: gush.core.Environment, b: gush.core.Environment) -> bool {
+    a.host != b.host || a.port != b.port || a.user != b.user || a.root != b.root || a.url != b.url
+}
+
+/// Whether the kept password must be thrown away and a person asked again. Otherwise an agent could point an
+/// environment at a server of its own choosing and be sent the old server's password.
+pub fn forgets_sign_in(before: Option<gush.core.Environment>, after: gush.core.Environment) -> bool {
+    match before {
+        .Some(b) => b.host != after.host || b.port != after.port || b.user != after.user || b.sign_in != after.sign_in
+        .None => true
+    }
+}
+
+/// These end up in commands, so anything that could turn into an option or a second command is refused.
+pub fn problem_with(e: gush.core.Environment) -> Option<str> {
+    if !only(e.name, " ._-", true) || e.name.is_empty() || e.name.len() > 60 { return .Some("The environment's name can hold only letters, digits, spaces, dots, dashes and underscores.") }
+    if !only(e.host, ".-:", false) || e.host.starts_with("-") { return .Some("\"host\" has to be a plain server name or address, such as example.com.") }
+    if !only(e.user, "._-@", false) || e.user.starts_with("-") { return .Some("\"user\" can hold only letters, digits, dots, dashes, underscores and @.") }
+    let port = try { std.text.parse_u64(e.port)? } catch { std.Malformed { .. } => 0u64, std.Overflow => 0u64 }
+    if port == 0 || port > 65535 { return .Some("\"port\" has to be between 1 and 65535.") }
+    if !only(e.root, "/._-~ ", true) || e.root.starts_with("-") { return .Some("\"folder\" has to be a plain path on the server.") }
+    if !only(e.branch, "/._-", true) || e.branch.starts_with("-") || e.branch.is_empty() { return .Some("\"branch\" has to be a plain branch name.") }
+    if !e.url.is_empty() && !web_address(e.url) { return .Some("\"address\" has to start with http:// or https:// and can't hold a user name or password.") }
+    .None
+}
+
+/// A model or effort is handed to a program, so it can't look like an option.
+pub fn plain_choice(text: str) -> bool { only(text, "/._-:@[]", false) && !text.starts_with("-") && text.len() <= 120 }
+
+pub fn web_address(text: str) -> bool {
+    (text.starts_with("https://") || text.starts_with("http://")) && text.len() <= 300 && only(text, "/._-:?=&%#~+", false)
+}
+
+/// "user@example.com:22", for people to check.
+pub fn place(e: gush.core.Environment) -> str {
+    let who = if e.user.is_empty() { "" } else { "${e.user}@" }
+    "$who${e.host}:${e.port} in ${e.root}"
+}
+
+/// `foreign` lets letters from other alphabets through.
+priv fn only(text: str, more: str, foreign: bool) -> bool {
+    for c in text.chars() {
+        if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) { continue }
+        if c >= 160 && foreign { continue }
+        if c < 128 && more.contains(std.text.from_scalar(c)) { continue }
+        return false
+    }
+    true
+}
+
+/// Full access already reaches every project on its own computer. Nothing reaches another computer by itself.
+priv fn elsewhere(c: Caller, project: str, computer: str) -> Vec<Reason> {
+    let out: Vec<Reason> = []
+    if project != c.project && c.permission != .FullAccess { out.push(Reason { why: "Reach another project: \"$project\".", remember: "project:$project" }) }
+    if computer != c.computer { out.push(Reason { why: "Work on another computer: \"$computer\".", remember: "computer:$computer" }) }
+    out
+}
+
+/// Leaves out what a person already said "always" to. A reason with nothing to remember always stays, and then
+/// nothing about this request is remembered.
+priv fn settle(c: Caller, reasons: Vec<Reason>) -> Decision {
+    let why: Vec<str> = []
+    let remember: Vec<str> = []
+    let once = false
+    for r in reasons {
+        if r.remember.is_empty() { once = true } else if c.allowed.contains(r.remember) { continue }
+        why.push(r.why.clone())
+        if !r.remember.is_empty() { remember.push(r.remember.clone()) }
+    }
+    if why.is_empty() { return .Go }
+    if once { remember.clear() }
+    .Ask { why, remember }
+}

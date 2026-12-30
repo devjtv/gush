@@ -1,0 +1,180 @@
+namespace gush.link
+
+/// A window's connection to an engine, on this computer or through another program such as `ssh`. Every call returns at once, so it can run on the
+/// window's own loop. It finds the engine again by itself when the connection or the engine goes away.
+pub struct Client {
+    priv data: str
+    /// For another computer: the program that reaches it and its words. It passes lines on both ways.
+    priv way: Vec<str>
+    priv child: Option<std.sys.IoChild>
+    /// Why it can't be reached, in that program's words.
+    priv trouble: str
+    priv session: Session
+    priv fd: Option<std.os.Fd>
+    priv poller: std.sys.Poller
+    priv events: Vec<std.sys.PollEvent>
+    priv stage: Stage
+    priv proof: str
+    priv got: std.bytes.Bytes
+    priv next_try: u64
+    /// When the last try began, on the way to another computer.
+    priv began: u64
+    priv tries: u64
+}
+
+@derive(Copy, Eq, std.Show)
+enum Stage { Away, Dialing, Proving, Talking }
+
+@derive(Eq, std.Show)
+pub enum Reach {
+    /// Looking for an engine, or being let in.
+    Looking
+    Ready
+    /// The engine is another version of Gush.
+    Refused { why: str }
+}
+
+/// The most one `poll` reads, so a long history doesn't hold up a frame.
+const POLL_BYTES: u64 = 1_048_576
+const READ_BYTES: u64 = 65_536
+const FIRST_WAIT_NS: u64 = 50_000_000
+const LONGEST_WAIT_NS: u64 = 2_000_000_000
+const THE_ENGINE: std.sys.Token = std.sys.Token { raw: 1 }
+
+/// `data` is Gush's data folder.
+pub fn Client.new(data: str) -> Client needs { std.sys.Poll } fails { std.sys.IoError } { Client.over(data, [])? }
+
+/// Reaches an engine with a program that runs `gush connect` where that engine is.
+pub fn Client.over(data: str, way: Vec<str>) -> Client needs { std.sys.Poll } fails { std.sys.IoError } {
+    Client {
+        data: data.clone(), way: way.clone(), child: .None, trouble: "", session: Session.new(), fd: .None, poller: std.sys.Poll.open()?, events: [],
+        stage: .Away, proof: "", got: std.bytes.Bytes.new(), next_try: 0, began: 0, tries: 0,
+    }
+}
+
+pub fn Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Process } {
+    let Client { fd, poller, child, .. } = move c
+    if move child is .Some(running) { std.sys.IoChild.abort(move running) }
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+pub fn Client.reach(c: Client) -> Reach {
+    let why = c.session.why_refused()
+    if !why.is_empty() { .Refused { why: why.to_owned() } } else if c.session.is_ready() { .Ready } else { .Looking }
+}
+
+/// Says which thread's agent this is. Call it before the first `poll`.
+pub fn Client.comes_from(mut c: Client, key: str) { c.session.comes_from(key) }
+
+/// Doesn't wait for the next try.
+pub fn Client.try_now(mut c: Client) { c.next_try = 0; c.tries = 0 }
+
+/// Why another computer can't be reached. Empty while it can, or while nobody knows.
+pub fn Client.why_away(c: Client) -> str { c.trouble.clone() }
+
+pub fn Client.engine_level(c: Client) -> u64 { c.session.engine_level() }
+
+/// Asks the engine for something. While it can't be reached this is kept and sent later.
+pub fn Client.order(mut c: Client, order: gush.core.Order) { c.session.order(order) }
+
+pub fn Client.ask(mut c: Client, message: ToEngine) { c.session.ask(message) }
+
+/// Everything that happened since the last call. Also connects and sends, so call it often, also when idle.
+pub fn Client.poll(mut c: Client) -> Vec<FromEngine> needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    c.wait(0)
+}
+
+/// Like `poll`, but waits up to `wait_ns` for something to happen.
+pub fn Client.wait(mut c: Client, wait_ns: u64) -> Vec<FromEngine> needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    if !c.way.is_empty() { return c.wait_over(wait_ns) }
+    if c.stage is .Away { c.look() }
+    if c.stage is .Away {
+        if wait_ns > 0 { std.sys.Clock.sleep(std.time.nanos(std.num.min(wait_ns, FIRST_WAIT_NS))) }
+        return []
+    }
+    c.step(wait_ns) catch {
+        std.sys.IoError { .. } => {
+            c.hang_up()
+            []
+        },
+    }
+}
+
+priv fn Client.look(mut c: Client) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < c.next_try { return }
+    c.next_try = now + std.num.min(FIRST_WAIT_NS * (1 + c.tries), LONGEST_WAIT_NS)
+    c.tries += 1
+    let .Some(contact) = read_contact(c.data) else { return }
+    match move (try dial(contact)) {
+        .Ok((fd, connected)) => {
+            let watched = try std.sys.Poll.register_fd(mut c.poller, fd.borrow(), THE_ENGINE, std.sys.Interest.of(.Readable).with(.Writable))
+            let none = std.mem.replace<Option<std.os.Fd>>(mut c.fd, .Some(move fd))
+            if move none is .Some(old) { std.sys.Net.close_quiet(move old) }
+            c.stage = if connected { .Proving } else { .Dialing }
+            c.proof = "${contact.proof}\n"
+            c.got.clear()
+            c.session.begin()
+            // The key goes first, ahead of the hello.
+            let hello = std.mem.replace(mut c.session.out, Outbox.new())
+            c.session.out.add_line(contact.key)
+            c.session.out.append(hello)
+            if watched.is_err() { c.hang_up() }
+        },
+        .Err(_) => {},
+    }
+}
+
+priv fn Client.hang_up(mut c: Client) needs { std.sys.Net, std.sys.Poll } {
+    let had = std.mem.replace<Option<std.os.Fd>>(mut c.fd, .None)
+    if move had is .Some(fd) {
+        std.sys.Poll.deregister_fd(mut c.poller, fd.borrow()) ?? ()
+        std.sys.Net.close_quiet(move fd)
+    }
+    c.stage = .Away
+    c.session.ready = false
+}
+
+priv fn Client.step(mut c: Client, wait_ns: u64) -> Vec<FromEngine> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let .Some(fd) = c.fd else { return [] }
+    if !(c.stage is .Dialing) { c.session.out.flush(fd)? }
+    let sending = c.stage is .Dialing || c.session.out.waiting() > 0
+    let reading = std.sys.Interest.of(.Readable)
+    std.sys.Poll.modify_fd(mut c.poller, fd.borrow(), THE_ENGINE, if sending { reading.with(.Writable) } else { reading })?
+    let _ = std.sys.Poll.wait(mut c.poller, mut c.events, .Some(wait_ns))?
+    if c.events.is_empty() { return [] }
+    if c.stage is .Dialing {
+        std.sys.Net.connect_finish(fd)?
+        c.stage = .Proving
+    }
+    c.session.out.flush(fd)?
+    let news: Vec<FromEngine> = []
+    let read: u64 = 0
+    while read < POLL_BYTES {
+        let chunk = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(fd, mut chunk, READ_BYTES) catch {
+            e => if e.kind is .WouldBlock || e.is_interrupted() { break } else { fail e },
+        }
+        if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: "engine" } }
+        read += n
+        for message in c.take(chunk.view_of())? { news.push(message.clone()) }
+    }
+    c.session.out.flush(fd)?
+    news
+}
+
+/// The first line has to be the engine's proof. Nothing is believed before that.
+priv fn Client.take(mut c: Client, bytes: [u8]) -> Vec<FromEngine> fails { std.sys.IoError } {
+    if c.stage is .Talking { return c.session.take(bytes) }
+    c.got.push_bytes(bytes)
+    if c.got.len() < c.proof.len() { return [] }
+    if !std.crypto.ct_eq(c.got.view_of()[0..c.proof.len()], std.bytes.of_str(c.proof)) {
+        fail std.sys.IoError { kind: .Denied, path: "engine" }
+    }
+    c.stage = .Talking
+    c.tries = 0
+    let after = c.got.view_of()[c.proof.len()..].to_vec()
+    c.got.clear()
+    c.session.take(after)
+}

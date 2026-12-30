@@ -1,0 +1,335 @@
+/// Other computers in the window. Each has an engine of its own, which keeps that computer's projects and threads. This window
+/// shows them beside the ones here, and sends each order to the computer its thread is on.
+namespace gush
+
+/// What this window knows of one other computer's engine. The one for `computers[i]` is `far[i - 1]`.
+pub struct FarEngine {
+    pub asks: Vec<gush.link.ToEngine> = []
+    pub ready: bool = false
+    /// It's from an older Gush than this window.
+    pub old: bool = false
+    pub lists: Vec<gush.core.ModelList> = []
+    /// The threads as that engine and this window agree on, and what was changed here and it hasn't said back.
+    pub agreed: Vec<gush.core.ListedThread> = []
+    /// Its projects as it last said.
+    pub projects: Vec<gush.core.ListedProject> = []
+    pub sent: Vec<(str, u64)> = []
+    pub count: u64 = 0
+    pub watched: Vec<str> = []
+}
+
+/// What comes from another computer.
+pub enum FarNews {
+    Heard(gush.link.FromEngine)
+    Ready { old: bool }
+    /// Why it can't be reached.
+    Away(str)
+}
+
+/// The place of the computer called `name`, or a new one that isn't in the list of computers yet.
+pub fn State.computer_named(mut s: State, name: str) -> u64 {
+    for i in 1..s.computers.len() { if s.computers[i].name == name { return i } }
+    s.computers.push(gush.core.Computer { name: name.clone(), system: .Linux, gone: true, away: "Not connected yet" })
+    s.far.push(FarEngine {})
+    s.computers.len() - 1
+}
+
+/// The list of computers changed, here or on the command line. One that was taken out keeps its place until Gush is opened
+/// again, because threads point at computers by their place, but nothing of it shows.
+pub fn State.set_computers(mut s: State, all: Vec<gush.link.FarComputer>) {
+    for c in all {
+        let at = s.computer_named(c.name)
+        s.computers[at].system = match c.system { "windows" => .Windows, "mac" => .Mac, _ => .Linux }
+        s.computers[at].host = c.host.clone()
+        s.computers[at].gone = false
+    }
+    for i in 1..s.computers.len() {
+        if all.any({ c => c.name == s.computers[i].name }) { continue }
+        s.computers[i].gone = true
+        s.far[i - 1] = FarEngine {}
+        for at in 0..s.threads.len() { if s.threads[at].computer == i { s.threads[at].closed = true; s.threads[at].status = .Idle; if s.panes.contains(at) { s.leave(at) } } }
+        let name = s.computers[i].name.clone()
+        for p in 0..s.projects.len() { s.projects[p].places = [x.clone() for x in s.projects[p].places if x.on != name] }
+        if s.fresh.computer == i { s.fresh.computer = 0 }
+    }
+    s.drop_lost_projects()
+}
+
+/// Projects that aren't on any computer anymore. Threads of a computer that was taken out don't keep them.
+priv fn State.drop_lost_projects(mut s: State) {
+    let n = s.projects.len()
+    for p in 0..n {
+        let at = n - 1 - p
+        if !s.projects[at].folder.is_empty() || !s.projects[at].places.is_empty() || s.projects.len() == 1 { continue }
+        if s.threads.any({ t => t.project == at && !s.computers[t.computer].gone }) { continue }
+        // They have to point somewhere, and nobody sees them.
+        for i in 0..s.threads.len() { if s.threads[i].project == at { s.threads[i].project = if at == 0 { 1 } else { 0 } } }
+        s.drop_project(at)
+    }
+}
+
+/// The computers that are in the list, this one first.
+pub fn State.known_computers(s: State) -> Vec<u64> { [i for i in 0..s.computers.len() if !s.computers[i].gone] }
+
+/// Where a project is on a computer, or "" when it isn't there.
+pub fn State.folder_on(s: State, project: u64, computer: u64) -> str {
+    let p = s.projects[project]
+    if computer == 0 { return p.folder.clone() }
+    for x in p.places { if x.on == s.computers[computer].name { return x.folder.clone() } }
+    ""
+}
+
+/// The computer of the thread in front, or of the one being set up.
+pub fn State.now_on(s: State) -> u64 { if s.page == .New || s.panes.is_empty() { s.fresh.computer } else { s.threads[s.shown()].computer } }
+
+pub fn State.old_on(s: State, computer: u64) -> bool { if computer == 0 { s.engine_old } else { s.far[computer - 1].old } }
+
+pub fn State.ask_on(mut s: State, computer: u64, ask: gush.link.ToEngine) { if computer == 0 { s.asks.push(ask.clone()) } else { s.far[computer - 1].asks.push(ask.clone()) } }
+
+pub fn State.lists_on(s: State, computer: u64) -> Vec<gush.core.ModelList> { if computer == 0 { [l.clone() for l in s.lists] } else { [l.clone() for l in s.far[computer - 1].lists] } }
+
+/// The computer an order goes to: the one its thread is on.
+pub fn State.order_goes(s: State, o: gush.core.Order) -> u64 {
+    let id = match o {
+        .Open(setup) | .BringBack(setup) => setup.thread.clone()
+        .Send { thread, .. } | .SendNow { thread, .. } | .Follow { thread, .. } | .Unfollow { thread } | .Answer { thread, .. } | .Stop { thread } | .Close { thread } | .Repo { thread, .. } | .Term { thread, .. } | .TakeBack { thread, .. } | .Pause { thread, .. } => thread.clone()
+    }
+    if s.thread_called(id) is .Some(at) { s.threads[at].computer } else { 0 }
+}
+
+/// A new thread needs a computer its project is on.
+pub fn State.fit_computer(mut s: State) {
+    if s.fresh.project >= s.projects.len() { return }
+    let at = s.fresh.computer
+    if at < s.computers.len() && !s.computers[at].gone && !s.folder_on(s.fresh.project, at).is_empty() { return }
+    for i in s.known_computers() { if !s.folder_on(s.fresh.project, i).is_empty() { s.move_fresh(i); return } }
+    s.move_fresh(0)
+}
+
+/// Another computer has other models, so what was chosen may not be there.
+pub fn State.move_fresh(mut s: State, computer: u64) {
+    if s.fresh.computer == computer { return }
+    s.fresh.computer = computer
+    if !s.can_attach(s.fresh) { s.fresh.files = [] }
+    if s.model_of(s.fresh.agent, s.fresh.model) is .None { let (m, e) = s.start_model(s.fresh.agent); s.fresh.model = m; s.fresh.effort = e }
+}
+
+// What comes in
+
+pub fn State.take_far(mut s: State, on: str, news: FarNews) {
+    let at: u64 = 0
+    for i in 1..s.computers.len() { if s.computers[i].name == on && !s.computers[i].gone { at = i } }
+    if at == 0 { return }
+    match news {
+        .Ready { old } => {
+            s.computers[at].away = ""
+            s.computers[at].old = old
+            s.far[at - 1].ready = true
+            s.names_anew()
+            s.shots.asked = []
+            s.far[at - 1].old = old
+            s.far[at - 1].watched = []
+            // The list is asked for again on every new connection, by the link itself.
+            if s.far[at - 1].count == 0 { s.far[at - 1].count = 1; s.ask_on(at, .List { ask: .Watch }) }
+            s.ask_on(at, .Models { agent: .None })
+            s.ask_on(at, .Status)
+            s.ask_on(at, .Computer { ask: .Show })
+        }
+        .Away(why) => { s.computers[at].away = why.clone(); s.far[at - 1].ready = false }
+        .Heard(m) => match m {
+            .List { news: changes } => s.take_far_list(at, changes)
+            .Models { list } => {
+                s.far[at - 1].lists = [l.clone() for l in s.far[at - 1].lists if l.agent != list.agent]
+                s.far[at - 1].lists.push(list.clone())
+                if s.page == .New && s.fresh.computer == at && s.fresh.agent == list.agent && (s.fresh.model.is_empty() || s.fresh.model == gush.core.OWN_MODEL) { let (m, _) = s.start_model(list.agent); s.fresh.model = m }
+                if s.choosing_model() && s.now_on() == at && s.model_agent() == list.agent && s.menu_query.is_empty() { s.at = s.model_at() }
+            }
+            .Project { look } => for p in mut s.projects { for x in mut p.places { if x.on == on && x.folder == look.folder { x.look = look.clone(); if p.folder.is_empty() { p.look = look.clone() } } } }
+            // Two computers can have the same folder, so the name goes in front.
+            .Logo { logo } => { let mine = logo.clone(); mine.folder = "$on:${logo.folder}"; s.new_logos.push(mine) }
+            .Past { list } => { let mine = list.clone(); mine.folder = "$on:${list.folder}"; s.take_past(mine) }
+            .Files { list } => s.take_files(on, list)
+            .Skills { list } => s.take_skills(on, list)
+            .Computer { look } => s.take_computer_look(at, look)
+            // Accounts are only looked after on this computer.
+            .Account { .. } | .AccountSays { .. } => {}
+            .Problem { thread, text, .. } if s.thread_called(thread) is .None => s.trouble = "$on: $text"
+            _ => s.hear([m.clone()])
+        }
+    }
+}
+
+priv fn State.take_far_list(mut s: State, at: u64, news: gush.core.ListNews) {
+    let on = s.computers[at].name.clone()
+    if !news.whole { s.far[at - 1].sent = [(x.0.clone(), x.1) for x in s.far[at - 1].sent if x.1 > news.heard] }
+    let ours = [x.0.clone() for x in s.far[at - 1].sent]
+    for t in s.far[at - 1].agreed { if s.thread_called(t.id) is .Some(i) && !s.is_listed(i, t) { ours.push(t.id.clone()) } }
+    if news.whole { s.far[at - 1].sent = []; s.far[at - 1].agreed = [t.clone() for t in news.threads]; s.far[at - 1].projects = [] }
+    for p in news.projects { if !ours.contains(p.folder) { s.take_far_project(at, p) } }
+    for f in news.gone {
+        for p in 0..s.projects.len() { s.projects[p].places = [x.clone() for x in s.projects[p].places if !(x.on == on && x.folder == f)] }
+    }
+    if !news.gone.is_empty() { s.drop_lost_projects() }
+    for t in news.threads {
+        if !ours.contains(t.id) {
+            let had = [x.clone() for x in s.far[at - 1].agreed if x.id != t.id]
+            had.push(t.clone())
+            s.far[at - 1].agreed = had
+            let project = s.far_project(on, t.folder, gush.core.folder_name(t.folder.replace("\\", "/")))
+            s.take_thread(t, at, project)
+        }
+        s.take_doing(t)
+    }
+}
+
+/// The project a folder on that computer belongs to. One of the same name is the same project on another computer.
+fn State.far_project(mut s: State, on: str, folder: str, name: str) -> u64 {
+    for i in 0..s.projects.len() { if s.projects[i].places.any({ x => x.on == on && x.folder == folder }) { return i } }
+    let place = gush.core.FarPlace { on: on.clone(), folder: folder.clone() }
+    for i in 0..s.projects.len() {
+        if std.text.ascii_lower_str(s.projects[i].name) == std.text.ascii_lower_str(name) && !s.projects[i].places.any({ x => x.on == on }) { s.projects[i].places.push(place); return i }
+    }
+    s.projects.push(gush.core.Project { name: name.clone(), places: [place] })
+    s.projects.len() - 1
+}
+
+/// What another computer says about a project. A name it got there since counts everywhere the project is.
+priv fn State.take_far_project(mut s: State, at: u64, p: gush.core.ListedProject) {
+    let on = s.computers[at].name.clone()
+    s.far[at - 1].projects = [x.clone() for x in s.far[at - 1].projects if x.folder != p.folder]
+    s.far[at - 1].projects.push(p.clone())
+    let i = s.far_project(on, p.folder, p.name)
+    let only = s.projects[i].folder.is_empty() && s.projects[i].places.len() == 1
+    let name = s.projects[i].name.clone()
+    for x in mut s.projects[i].places {
+        if x.on != on || x.folder != p.folder { continue }
+        // The first time there's no telling who changed it, so then only a project that's nowhere else follows.
+        if if x.there.is_empty() { only } else { x.there != p.name } { name = p.name.clone(); x.here = name.clone() }
+        if x.here.is_empty() { x.here = name.clone() }
+        x.there = p.name.clone()
+    }
+    s.projects[i].name = name
+}
+
+/// A project that was renamed here, or on a third computer, gets that name on this one too.
+priv fn State.send_far_names(mut s: State, c: u64) {
+    let on = s.computers[c].name.clone()
+    for i in 0..s.projects.len() {
+        for n in 0..s.projects[i].places.len() {
+            let x = s.projects[i].places[n].clone()
+            let name = s.projects[i].name.clone()
+            if x.on != on || x.here.is_empty() || x.here == name { continue }
+            let Some(k) = s.far[c - 1].projects.find_index({ p => p.folder == x.folder }) else { continue }
+            s.projects[i].places[n].here = name.clone()
+            s.projects[i].places[n].there = name.clone()
+            if s.far[c - 1].projects[k].name == name { continue }
+            s.far[c - 1].projects[k].name = name
+            let project = s.far[c - 1].projects[k].clone()
+            s.far[c - 1].count += 1
+            let count = s.far[c - 1].count
+            s.far[c - 1].sent = [(y.0.clone(), y.1) for y in s.far[c - 1].sent if y.0 != x.folder]
+            s.far[c - 1].sent.push((x.folder.clone(), count))
+            s.ask_on(c, .List { ask: .Project { project }, change: count })
+        }
+    }
+}
+
+// What goes out
+
+/// Tells each engine what this window changed in its threads, and which projects to keep an eye on.
+pub fn State.send_far(mut s: State) {
+    for c in 1..s.computers.len() {
+        if s.computers[c].gone || !s.far[c - 1].ready || s.far[c - 1].old || s.far[c - 1].agreed.is_empty() && s.far[c - 1].projects.is_empty() && !s.threads.any({ t => t.computer == c }) { continue }
+        for i in 0..s.threads.len() {
+            if s.threads[i].computer != c || s.threads[i].id.is_empty() { continue }
+            let k = s.far[c - 1].agreed.find_index({ x => x.id == s.threads[i].id })
+            if k is .Some(n) && s.is_listed(i, s.far[c - 1].agreed[n]) { continue }
+            let mine = s.listed_thread(i)
+            if k is .Some(n) { mine.number = s.far[c - 1].agreed[n].number; s.far[c - 1].agreed[n] = mine.clone() } else { s.far[c - 1].agreed.push(mine.clone()) }
+            s.far[c - 1].count += 1
+            let n = s.far[c - 1].count
+            s.far[c - 1].sent = [(x.0.clone(), x.1) for x in s.far[c - 1].sent if x.0 != mine.id]
+            s.far[c - 1].sent.push((mine.id.clone(), n))
+            s.ask_on(c, .List { ask: .Thread { thread: mine }, change: n })
+        }
+        s.send_far_names(c)
+        let want: Vec<str> = []
+        for p in 0..s.projects.len() { if !s.is_asleep(p) { let f = s.folder_on(p, c); if !f.is_empty() { want.push(f) } } }
+        if want == s.far[c - 1].watched { continue }
+        s.ask_on(c, .Projects { folders: want.clone(), open: "" })
+        s.far[c - 1].watched = want
+    }
+}
+
+// Adding, updating and taking out
+
+/// How far adding a computer is.
+@derive(Copy, Eq, std.Show)
+pub enum JoinStep {
+    Closed
+    Typing
+    /// ssh is trying to get there.
+    Looking
+    /// It answers, but Gush isn't there yet.
+    Bare
+    Copying
+}
+
+@derive(Eq)
+pub struct Joining {
+    pub step: JoinStep = .Closed
+    pub host: str = ""
+    pub trouble: str = ""
+    /// Names from the ssh settings.
+    pub offers: Vec<str> = []
+    pub read: bool = false
+    /// The computer that's being updated or taken out of the list, and the one that asks if it should be taken out.
+    pub busy: str = ""
+    pub leaving: str = ""
+    /// The computer a project is being added on, its folder there, and why it couldn't be.
+    pub placing: str = ""
+    pub folder: str = ""
+    pub placed: str = ""
+}
+
+/// Asks ssh for the computer. `put` also puts Gush there.
+pub fn State.join_computer(mut s: State, put: bool) {
+    let host = s.joining.host.trim().clone()
+    s.joining.trouble = ""
+    if !gush.link.is_host(host) { s.joining.trouble = "Write a name from your ssh settings, or user@address."; return }
+    s.joining.step = if put { .Copying } else { .Looking }
+    let words: Vec<str> = ["computer", "add", host]
+    if put { words.push("--install") }
+    s.commands.push(words)
+}
+
+/// The first line is what happened. The rest is for someone at a command line.
+priv fn what_happened(said: str) -> str { said.split("\n")[0].trim().clone() }
+
+pub fn State.command_ran(mut s: State, words: Vec<str>, good: bool, said: str) {
+    if words.len() < 3 { return }
+    if words[0] == "install" {
+        for a in AGENTS { if agent_word(a) == words[1] {
+            s.installing = [x for x in s.installing if x != a]
+            if !good { s.install_said.push((a, what_happened(said))) }
+        } }
+        return
+    }
+    if words[0] == "project" {
+        if words[2] != s.joining.folder.trim() { return }
+        if good { s.joining.placing = ""; s.joining.folder = ""; s.joining.placed = "" } else { s.joining.placed = what_happened(said); s.to_field = true }
+        return
+    }
+    match words[1] {
+        "add" => {
+            if s.joining.step == .Closed || s.joining.host.trim() != words[2] { return }
+            if good { s.joining = Joining { offers: s.joining.offers.clone() }; return }
+            // It got there, and only Gush is missing.
+            if s.joining.step == .Looking && said.contains("--install") { s.joining.step = .Bare; return }
+            s.joining.step = .Typing
+            s.joining.trouble = what_happened(said)
+            s.to_field = true
+        }
+        _ => { s.joining.busy = ""; s.joining.trouble = if good { "" } else { what_happened(said) }; if good && words[1] == "update" { s.again = words[2].clone() } }
+    }
+}

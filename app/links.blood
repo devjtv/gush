@@ -1,0 +1,100 @@
+/// The links to other computers. They run beside the window, so one that's slow or away can't hold up a frame.
+namespace gush
+
+/// What the window asks of the links.
+pub enum FarAsk {
+    Say { on: str, message: gush.link.ToEngine }
+    /// Don't wait for the next try.
+    Again(str)
+}
+
+/// How often the list of computers is read again. The command line can change it too.
+priv const LIST_NS: u64 = 1_500_000_000
+/// How long one look at all the links lasts, while things happen and when nothing does.
+priv const LINKS_BUSY_NS: u64 = 15_000_000
+priv const LINKS_QUIET_NS: u64 = 80_000_000
+priv const LINKS_QUIET_AFTER_NS: u64 = 3_000_000_000
+
+priv struct FarLink { of: gush.link.FarComputer, client: gush.link.Client, ready: bool = false, said: str = "" }
+
+/// Runs until `asks` is closed. `ssh` is the program that gets there.
+pub fn hold_links(data: str, ssh: str, asks: std.sync.Channel<FarAsk>, news: std.sync.Channel<News>)
+    needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let links: Vec<FarLink> = []
+    let known: Vec<gush.link.FarComputer> = []
+    let first = true
+    let read: u64 = 0
+    let last_news = std.sys.Clock.now()
+    let open = true
+    while open {
+        let now = std.sys.Clock.now()
+        if first || now - read > LIST_NS {
+            read = now
+            let all = gush.link.read_computers(data)
+            if first || all != known {
+                let _ = news.send(.Known(all.clone()))
+                relink(mut links, all, data, ssh)
+                known = move all
+                first = false
+            }
+        }
+        loop {
+            match asks.try_recv() {
+                .Ok(.Say { on, message }) => { for l in mut links { if l.of.name == on { l.client.ask(message) } }; last_news = now; continue }
+                .Ok(.Again(on)) => { for l in mut links { if l.of.name == on { l.client.try_now(); l.said = "" } }; continue }
+                .Err(.Closed) => open = false
+                .Err(_) => {}
+            }
+            break
+        }
+        let each = (if now - last_news > LINKS_QUIET_AFTER_NS { LINKS_QUIET_NS } else { LINKS_BUSY_NS }) / std.num.max(1, links.len())
+        if links.is_empty() { std.sys.Clock.sleep(std.time.nanos(LINKS_QUIET_NS)) }
+        for l in mut links {
+            for m in l.client.wait(each) {
+                last_news = now
+                let _ = news.send(.Far { on: l.of.name.clone(), news: .Heard(m.clone()) })
+            }
+            match l.client.reach() {
+                .Ready => if !l.ready { l.ready = true; l.said = ""; let _ = news.send(.Far { on: l.of.name.clone(), news: .Ready { old: l.client.engine_level() < gush.link.LEVEL } }) }
+                .Refused { why } => if l.said != why { l.said = why.clone(); let _ = news.send(.Far { on: l.of.name.clone(), news: .Away(why.clone()) }) }
+                .Looking => {
+                    l.ready = false
+                    let why = l.client.why_away()
+                    if !why.is_empty() && why != l.said { l.said = why.clone(); let _ = news.send(.Far { on: l.of.name.clone(), news: .Away(why) }) }
+                }
+            }
+        }
+    }
+    for l in move links { let FarLink { client, .. } = move l; client.close() }
+}
+
+/// Keeps the links that are still wanted, ends the others, and adds what's new.
+priv fn relink(mut links: Vec<FarLink>, all: Vec<gush.link.FarComputer>, data: str, ssh: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process } {
+    let kept: Vec<FarLink> = []
+    while move (try links.pop()) is .Ok(l) {
+        if all.any({ c => c == l.of }) { kept.push(move l) } else { let FarLink { client, .. } = move l; client.close() }
+    }
+    for c in all {
+        if kept.any({ k => k.of == c }) { continue }
+        if (try gush.link.Client.over(data, gush.link.way_to(ssh, c))) is .Ok(client) { kept.push(FarLink { of: c.clone(), client: move client }) }
+    }
+    for l in move kept { links.push(move l) }
+}
+
+/// Runs `gush computer …` for the window, one after the other, until `asks` is closed. The command line knows how to add a
+/// computer and put Gush there, so the window doesn't have to.
+pub fn run_commands(env: Vec<str>, asks: std.sync.Channel<Vec<str>>, news: std.sync.Channel<News>) needs { std.sys.Process } {
+    while (try asks.recv()) is .Ok(words) {
+        let cmd = std.sys.command(engine_program())
+        cmd.args = [w.clone() for w in words]
+        cmd.env = .Some(env.clone())
+        cmd.timeout_ns = 700_000_000_000
+        let good = false
+        let said = "gush couldn't be started."
+        if (try std.sys.Process.run_status(cmd)) is .Ok(o) {
+            good = o.status is .Code { code } && code == 0
+            said = (if good { o.stdout } else { o.stderr }).trim().clone()
+        }
+        let _ = news.send(.Ran { words: words.clone(), good, said })
+    }
+}

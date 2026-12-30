@@ -1,0 +1,148 @@
+/// Agents that work for another agent: their cards in its chat, what agents write each other, and where they are in the list.
+namespace gush
+
+/// What was asked and what came back show this many lines until someone opens the card.
+priv const ASKED_LINES: u64 = 2
+priv const ANSWER_LINES: u64 = 5
+
+/// As much of `text` as fits on `most` lines, and whether that's all of it.
+priv fn few_lines(mut v: ui.View<Msg>, text: str, width: f32, size: f32, most: u64) -> (str, bool) {
+    let out: Vec<str> = []
+    let left = most
+    for line in text.trim().lines() {
+        // Empty lines cost room and say nothing in something this short.
+        if line.trim().is_empty() { continue }
+        if left == 0 { return ("${std.text.join(out, "\n")}…", false) }
+        let need = lay(mut v, Widths {}, line, width, size, TEXT).lines
+        if need <= left { out.push(line.clone()); left -= need; continue }
+        let low: u64 = 0
+        let high = line.len()
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if lay(mut v, Widths {}, "${line[0..line.floor_char_boundary(mid)]}…", width, size, TEXT).lines <= left { low = mid } else { high = mid }
+        }
+        out.push("${line[0..line.floor_char_boundary(low)].trim_end()}…")
+        return (std.text.join(out, "\n"), false)
+    }
+    (std.text.join(out, "\n"), true)
+}
+
+/// The thread a helper has in Gush, when this window knows it.
+priv fn State.thread_of(s: State, asker: u64, id: str) -> Option<u64> { if id.is_empty() { .None } else if s.thread_called(id) is .Some(at) && s.threads[at].computer == s.threads[asker].computer { .Some(at) } else { .None } }
+
+/// One helper: who it is, what it was asked at the right, and what it said at the left.
+fn helper_card(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, c: gush.core.HelperCard, read: f32) {
+    let l = s.look
+    let own = s.thread_of(thread, c.helper.thread)
+    let working = c.status == .Working
+    let needs = working && own is .Some(i) && s.threads[i].status == .NeedsYou
+    let status: gush.core.Status = if needs { .NeedsYou } else { c.status }
+    let card = v.style(ui.Style { border_w: 1.0, border: .Some(l.line), radius: 14.0 })
+    let small = ui.Font.sized(12.5, TEXT)
+    let bold = ui.Font.sized(13.5, TEXT_BOLD)
+    let computer = s.threads[thread].computer
+    let model = if c.helper.model.is_empty() { "" } else if s.model_on(computer, c.helper.agent, c.helper.model) is .Some(m) { m.name.clone() } else { let parts = c.helper.model.split("/"); parts[parts.len() - 1].clone() }
+    let effort = gush.core.effort_name(c.helper.effort)
+    let with = if model.is_empty() || effort.is_empty() { "$model$effort" } else { "$model, $effort" }
+    let time = if needs { "Needs you" } else if working { gush.core.span(s.now_ms - std.num.min(s.now_ms, c.began_ms)) } else if c.status == .Failed { "Didn't work" } else if c.status == .Idle { "Stopped" } else { c.took.clone() }
+    let time_ink = if needs { l.needs } else if c.status == .Failed { l.failed } else { l.faint }
+    let end_w = v.measure_text(time, small) + (if own is .Some(_) { 62.0 } else { 0.0 })
+    let room = read - 34.0 - ICON_PT - 8.0 - 26.0 - end_w - 20.0
+    let name = fit(mut v, if c.helper.name.is_empty() { c.helper.agent.title() } else { c.helper.name.clone() }, bold, room)
+    let left = room - v.measure_text(name, bold) - 10.0
+    // Bubbles are narrower than the card, so each side is clear.
+    let wide = std.num.min(BUBBLE_W, read - 34.0) - 60.0
+    let (asked, all_asked) = few_lines(mut v, c.helper.task, wide - 26.0, 13.5, if c.open { 60 } else { ASKED_LINES })
+    let said = if c.status == .Failed { c.problem.clone() } else { c.answer.clone() }
+    let (answer, all_said) = few_lines(mut v, said, wide - 26.0, 13.5, if c.open { 400 } else { ANSWER_LINES })
+    let more = c.open || !all_asked || !all_said
+    // Only what it's doing can hold a command or a file.
+    let face = if c.doing.is_empty() { TEXT } else { CODE }
+    v.col("helper", ui.Box { w: .Fixed { pt: read }, style: card, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 14.0 }, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            agent_glow(s, mut v, "who", c.helper.agent, status)
+            v.text_box("n", name, .Hug, .Hug, v.style(ui.Style { font: bold, color: .Some(l.ink) }))
+            if left > 50.0 && !with.is_empty() { v.text_box("m", fit(mut v, with, small, left), .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+            v.space()
+            v.text_box("t", time, .Hug, .Hug, v.style(ink(12.5, TEXT, time_ink)))
+            if own is .Some(i) { button(l, mut v, "open", "Open", needs, l.sheet, .Open(i)) }
+        }
+        // A short question is already the card's name.
+        if !asked.is_empty() && c.helper.task.trim() != c.helper.name { helper_bubble(l, mut v, "asked", asked, wide, true, l.ink) }
+        if working && !needs { v.row("doing", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center }) { mut v => v.text_box("d", fit(mut v, if c.doing.is_empty() { "Working" } else { c.doing.clone() }, ui.Font.sized(12.5, face), read - 40.0), .Hug, .Hug, v.style(ink(12.5, face, l.quiet))) } }
+        else if needs { v.text_box("ask", "It asked something that only you can answer.", .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet))) }
+        else if c.open && c.status != .Failed && !said.is_empty() { prose(s, mut v, "whole", said, read - 34.0, Marks {}) }
+        else if !answer.is_empty() { helper_bubble(l, mut v, "said", answer, wide, false, if c.status == .Failed { l.failed } else { l.ink }) }
+        if more { quiet_button(l, mut v, "more", if c.open { "Show less" } else { "Show more" }, .ToggleSteps { thread, item: at }) }
+    }
+}
+
+priv fn helper_bubble(l: Look, mut v: ui.View<Msg>, key: str, text: str, most: f32, right: bool, color: ui.Color) {
+    let wide: f32 = 0.0
+    let lines = text.lines()
+    for line in lines { wide = std.num.max(wide, lay(mut v, Widths {}, line, most - 26.0, 13.5, TEXT).wide) }
+    wide = std.f32.ceil(wide)
+    let corners = if right { ui.CornerRadii { tl: 14.0, tr: 14.0, br: 4.0, bl: 14.0 } } else { ui.CornerRadii { tl: 14.0, tr: 14.0, br: 14.0, bl: 4.0 } }
+    let st = v.style(ui.Style { bg: .Some(if right { l.raised } else { l.tint(l.sheet, 0.05) }), border_w: if right { 1.0 } else { 0.0 }, border: .Some(l.line), radii: .Some(corners) })
+    v.row(key, ui.Box { w: .Fill, justify: if right { .End } else { .Start } }) { mut v =>
+        v.col("b", ui.Box { w: .Fixed { pt: wide + 26.0 }, pad: ui.Insets.xy(13.0, 8.0), style: st }) { mut v =>
+            for i in 0..lines.len() { paragraph(l, mut v, "p$i", lines[i], wide, 13.5, 20.0, TEXT, color) }
+        }
+    }
+}
+
+/// A message from another agent, with who wrote it above. A word from Gush itself is one quiet line.
+fn from_agent(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, from: str, text: str, read: f32) {
+    let l = s.look
+    if from == "gush" {
+        let says = if text.starts_with("The agents you were waiting for") { "Its helpers are done, so it carries on." } else { text.trim().split("\n")[0].clone() }
+        paragraph(l, mut v, "note", says, read, 13.0, 20.0, TEXT, l.faint)
+        return
+    }
+    let who = s.thread_of(thread, from)
+    let title = if who is .Some(i) { s.threads[i].title.clone() } else { "" }
+    let font = ui.Font.sized(12.5, TEXT_MEDIUM)
+    v.col("from", ui.Box { w: .Fixed { pt: read }, gap: 5.0 }) { mut v =>
+        v.row("who", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, justify: .End, gap: 7.0 }) { mut v =>
+            if who is .Some(i) {
+                icon(s, mut v, "a", agent_icon(s.threads[i].agent), .Quiet)
+                let name = fit(mut v, if title.is_empty() { s.threads[i].agent.title() } else { title }, font, read * 0.6)
+                quiet_button(l, mut v, "t", name, .Open(i))
+            } else { v.text_box("t", "Another agent", .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet))) }
+        }
+        bubble(s, mut v, thread, at, text, read)
+    }
+}
+
+/// Whether item `it` begins something new, as a message does.
+fn is_message(it: gush.core.Item) -> bool { it is .You { .. } | .FromAgent { .. } }
+
+/// A helper shows in the list while there's something to see: it works, needs someone, went wrong, or is on screen with the
+/// agent it works for. Threads a person started always do.
+fn State.in_list(s: State, at: u64) -> bool {
+    let t = s.threads[at]
+    if t.parent.is_empty() || s.panes.contains(at) || t.status == .Working || t.status == .NeedsYou || t.status == .Failed { return true }
+    let .Some(up) = s.thread_called(t.parent) else { return true }
+    if t.computer != s.threads[up].computer { return true }
+    s.page == .Threads && (s.panes.contains(up) || s.panes.any({ p => s.threads[p].parent == t.parent }))
+}
+
+/// The same threads with every helper right under the one it works for, and how deep each is.
+fn State.nested(s: State, rows: Vec<u64>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in rows {
+        let up = s.threads[i].parent.clone()
+        if !up.is_empty() && rows.any({ r => s.threads[r].id == up }) { continue }
+        s.nest(rows, i, 0, mut out)
+    }
+    out
+}
+
+priv fn State.nest(s: State, rows: Vec<u64>, at: u64, deep: u64, mut out: Vec<(u64, u64)>) {
+    // Never more than the list is long, whatever it says about who started whom.
+    if out.len() >= rows.len() { return }
+    out.push((at, deep))
+    let id = s.threads[at].id.clone()
+    if id.is_empty() { return }
+    for i in rows { if s.threads[i].parent == id && i != at { s.nest(rows, i, std.num.min(deep + 1, 3), mut out) } }
+}

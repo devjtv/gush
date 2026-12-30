@@ -1,0 +1,43 @@
+/// Pictures an agent looked at and files someone sends along: which ones are pictures, and the names of the copies
+/// the engine keeps. A copy's name says how large it is, so its place in a chat is known before it's there.
+namespace gush.core
+
+priv const KINDS: [str; 6] = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]
+
+/// Whether a file is a picture Gush can show, by its name.
+pub fn is_picture(path: str) -> bool {
+    let low = std.text.ascii_lower_str(path.trim())
+    for k in KINDS { if low.ends_with(k) && low.len() > k.len() { return true } }
+    false
+}
+
+pub fn picture_name(at: u64, w: u64, h: u64) -> str { "$at-${w}x$h" }
+
+/// How large a kept picture is, from its name. `.None` for anything that isn't such a name, so a name can't lead to
+/// another file either.
+pub fn picture_size(name: str) -> Option<(u64, u64)> {
+    let parts = name.split("-")
+    if parts.len() != 2 || digits_in(parts[0]) is .None { return .None }
+    let sides = parts[1].split("x")
+    if sides.len() != 2 { return .None }
+    let w = digits_in(sides[0]) ?? return .None
+    let h = digits_in(sides[1]) ?? return .None
+    if w == 0 || h == 0 || w > 20_000 || h > 20_000 { .None } else { .Some((w, h)) }
+}
+
+priv fn digits_in(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 19 { return .None }
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) {
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// `w` by `h` made to fit in `most_w` by `most_h`. Never larger than it is.
+pub fn fitted(w: f32, h: f32, most_w: f32, most_h: f32) -> (f32, f32) {
+    if w <= 0.0 || h <= 0.0 { return (0.0, 0.0) }
+    let k = std.num.min(1.0, std.num.min(most_w / w, most_h / h))
+    (std.num.max(1.0, w * k), std.num.max(1.0, h * k))
+}

@@ -1,0 +1,64 @@
+/// How the engine talks with the pretend agent: its lines already are happenings.
+namespace gush.standin
+
+@derive(Copy)
+pub struct Talk { priv ready: bool }
+
+@derive(Eq, std.Show, std.Json)
+pub enum ToPretend {
+    Say { id: str, text: str }
+    Answer { ask: str, reply: gush.core.Reply }
+    Stop
+}
+
+/// Arguments that only arrive whole when they were quoted right.
+pub const ODD_ARGS: [str; 4] = ["two words", "a&b|c>d", "back\\slash\\", "caret^(1)!"]
+
+priv fn pretend_account(what: str, agent: gush.core.Agent) -> gush.harness.Launch { gush.harness.Launch { program: "gush-standin", args: ["account", what.clone(), agent.title()] } }
+
+impl gush.engine.Speaks for Talk {
+    fn works_with(agent: gush.core.Agent) -> bool { agent != .Antigravity }
+    fn launch(setup: gush.core.Setup, tools: gush.harness.Tools) -> gush.harness.Launch {
+        // The checks put scripts with these names where agents are looked for.
+        let program = if setup.model.is_empty() || setup.model.contains("pretend") { "gush-standin" } else { setup.model.clone() }
+        let args: Vec<str> = ["agent", if setup.session.is_empty() { "new" } else { setup.session.clone() }]
+        for a in ODD_ARGS { args.push(a.clone()) }
+        gush.harness.Launch { program, args, env: [gush.harness.EnvVar { name: "PRETEND_SET", value: "by the harness" }, gush.harness.EnvVar { name: "PRETEND_EFFORT", value: setup.effort.clone() }, gush.harness.EnvVar { name: gush.core.THREAD_ENV, value: tools.key.clone() }, gush.harness.EnvVar { name: gush.core.DATA_ENV, value: tools.data.clone() }] }
+    }
+    fn terminal(setup: gush.core.Setup) -> Option<gush.harness.Launch> { .Some(gush.harness.Launch { program: "gush-standin", args: ["screen", setup.session.clone()] }) }
+    fn models(agent: gush.core.Agent) -> gush.harness.Launch {
+        // One that isn't there until it's installed.
+        gush.harness.Launch { program: if agent == .Antigravity { "gush-pretend-agy" } else { "gush-standin" }, args: ["models", agent.title()] }
+    }
+    fn install(agent: gush.core.Agent, windows: bool) -> gush.harness.Launch { gush.harness.Launch { program: "gush-standin", args: ["install", agent.title()] } }
+    fn past(agent: gush.core.Agent, folder: str, session: str) -> Option<gush.harness.Question> {
+        // Asked the way the real one is, and it listens the same way. Only what it answers is made up.
+        let real = if session.is_empty() { gush.harness.past_ask(agent, folder) } else { gush.harness.past_words_ask(agent, session) }
+        let .Some(ask) = real else { return .None }
+        .Some(gush.harness.Question { launch: gush.harness.Launch { program: "gush-standin", args: ["past", agent.title(), folder.clone(), session.clone()] }, say: ask.say.clone(), until: ask.until.clone() })
+    }
+    fn account(agent: gush.core.Agent) -> Option<gush.harness.Question> {
+        let .Some(ask) = gush.harness.account_question(agent) else { return .None }
+        .Some(gush.harness.Question { launch: pretend_account("usage", agent), say: ask.say.clone(), until: ask.until.clone() })
+    }
+    fn skills(agent: gush.core.Agent, folder: str) -> Option<gush.harness.Question> {
+        let .Some(ask) = gush.harness.skills_ask(agent, folder) else { return .None }
+        .Some(gush.harness.Question { launch: gush.harness.Launch { program: "gush-standin", args: ["skills", agent.title()] }, say: ask.say.clone(), until: ask.until.clone() })
+    }
+    fn sign_in(agent: gush.core.Agent) -> gush.harness.Question {
+        let real = gush.harness.sign_in_question(agent)
+        gush.harness.Question { launch: pretend_account("sign-in", agent), say: real.say.clone(), until: "" }
+    }
+    fn sign_in_here(agent: gush.core.Agent, far: bool) -> gush.harness.Launch { pretend_account(if far { "sign-in-far" } else { "sign-in-here" }, agent) }
+    fn sign_out(agent: gush.core.Agent) -> gush.harness.Launch { pretend_account("sign-out", agent) }
+    fn begin(_setup: gush.core.Setup, _tools: gush.harness.Tools) -> Talk { Talk { ready: true } }
+    fn hello(mut _t: Talk) -> Vec<str> { [] }
+    fn take(mut _t: Talk, line: str) -> gush.harness.Heard {
+        let .Some(h) = gush.link.read_line<gush.core.Happening>(line) else { return gush.harness.Heard { happenings: [], replies: [] } }
+        gush.harness.Heard { happenings: [h], replies: [] }
+    }
+    fn say(mut _t: Talk, id: str, text: str) -> Vec<str> { [gush.link.write_line(ToPretend.Say { id: id.clone(), text: text.clone() })] }
+    fn answer(mut _t: Talk, ask: str, reply: gush.core.Reply) -> Vec<str> { [gush.link.write_line(ToPretend.Answer { ask: ask.clone(), reply })] }
+    fn stop(mut _t: Talk) -> Vec<str> { [gush.link.write_line(ToPretend.Stop)] }
+    fn gone(mut _t: Talk, _why: str) -> Vec<gush.core.Happening> { [] }
+}

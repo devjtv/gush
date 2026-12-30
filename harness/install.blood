@@ -1,0 +1,34 @@
+/// How each agent is installed, in the words of its own makers. From their documentation on 2026-12-30:
+/// code.claude.com/docs/en/setup, github.com/openai/codex, opencode.ai/docs, github.com/can1357/oh-my-pi, pi.dev and
+/// antigravity.google/docs/getting-started
+namespace gush.harness
+
+/// The one line someone would type themselves.
+pub fn install_line(agent: gush.core.Agent, windows: bool) -> str {
+    if windows {
+        return match agent {
+            .Claude => "irm https://claude.ai/install.ps1 | iex"
+            .Codex => "irm https://chatgpt.com/codex/install.ps1 | iex"
+            // Its makers have no script for Windows.
+            .OpenCode => "npm install -g @opencode/cli"
+            .OhMyPi => "irm https://omp.sh/install.ps1 | iex"
+            .Pi => "irm https://pi.dev/install.ps1 | iex"
+            .Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex"
+        }
+    }
+    match agent {
+        .Claude => "curl -fsSL https://claude.ai/install.sh | bash"
+        .Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+        .OpenCode => "curl -fsSL https://opencode.ai/v2/install | bash"
+        .OhMyPi => "curl -fsSL https://omp.sh/install | sh"
+        .Pi => "curl -fsSL https://pi.dev/install.sh | sh"
+        .Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    }
+}
+
+/// What runs that line. A download that fails has to count, and in a pipe only the last part does by itself.
+pub fn install_command(agent: gush.core.Agent, windows: bool) -> Launch {
+    let line = install_line(agent, windows)
+    if windows { return Launch { program: "powershell", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$$ProgressPreference = 'SilentlyContinue'; $line"] } }
+    Launch { program: "bash", args: ["-c", "set -o pipefail; $line"] }
+}

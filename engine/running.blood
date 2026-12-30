@@ -1,0 +1,138 @@
+/// Starting, finding and stopping the one engine a user has.
+namespace gush.engine
+
+const START_NS: u64 = 15_000_000_000
+
+/// Whether an engine is using this data folder. The lock is let go by the system when an engine dies.
+pub fn is_running(data: str) -> bool needs { std.sys.Fs } {
+    let path = gush.link.contact_path(data)
+    if !(std.sys.Fs.exists(gush.link.private_folder(data)) ?? false) { return false }
+    let .Ok(got) = move (try std.sys.Fs.try_lock_path(path)) else { return true }
+    let .Some(lock) = move got else { return true }
+    std.sys.Fs.Lock.release(move lock)
+    false
+}
+
+/// Where an engine that stopped by itself says why.
+pub fn log_path(data: str) -> str { gush.link.join(gush.link.private_folder(data), "engine.log") }
+
+/// How long someone's shell may take to say where programs are.
+const SHELL_NS: u64 = 6_000_000_000
+const PATH_MARK: str = "<gush-path>"
+
+/// Where programs are, as a terminal knows it. What's opened from the desktop, or over ssh without a terminal, only gets a short
+/// list, and then agents miss everything from Homebrew or nvm. So the person's own shell is asked, with all of its settings.
+priv fn whole_path(folder: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let own = std.sys.Env.var("PATH") ?? ""
+    let term = std.sys.Env.var("TERM") ?? ""
+    let shell = std.sys.Env.var("SHELL") ?? ""
+    // In a terminal it's complete already, and another shell could take the keyboard.
+    if !(term.is_empty() || term == "dumb") || !shell.starts_with("/") { return own }
+    shell_path(folder, ["$name=$value" for (name, value) in std.sys.Env.vars()])
+}
+
+/// What the person's shell has as PATH now, with what `env` has behind it.
+priv fn shell_path(folder: str, had: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let own = env_value(had, "PATH")
+    let shell = env_value(had, "SHELL")
+    if !shell.starts_with("/") { return own }
+    let ask = gush.harness.Launch { program: gush.core.folder_name(shell), args: ["-l", "-i", "-c", "printf '%s%s%s' '$PATH_MARK' \"$$PATH\" '$PATH_MARK'"] }
+    let env = [e.clone() for e in had if !sets(e, "PATH")]
+    env.push("PATH=${gush.link.parent(shell)}:$own")
+    let child = start_program(ask, folder, folder, env) catch { Trouble { .. } => return own }
+    child.close_stdin()
+    let until = std.sys.Clock.now() + SHELL_NS
+    let said = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < until && said.len() < 1_000_000 {
+        match try child.read_stdout_within(mut said, 200_000_000) {
+            .Ok(0) => break,
+            .Ok(_) => {},
+            .Err(e) => if !(e.kind is .TimedOut) { break },
+        }
+    }
+    end_program(move child)
+    joined_path(std.text.from_utf8_lossy(said.view_of()), own)
+}
+
+/// PATH as it is now. Installing something can change it, and an engine runs for days. `had` stays in it.
+fn path_now(folder: str, had: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if !on_windows() { return shell_path(folder, had) }
+    let system = env_value(had, "SystemRoot")
+    let out = env_value(had, "PATH")
+    for key in ["HKCU\\Environment", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"] {
+        let cmd = std.sys.command(gush.link.join(gush.link.join(system, "System32"), "reg.exe"))
+        cmd.args = ["query", key.clone(), "/v", "Path"]
+        cmd.timeout_ns = SHELL_NS
+        let said = std.sys.Process.run_status(cmd) ?? continue
+        for dir in path_in(said.stdout, had) { if !out.lower().split(";").contains(dir.lower()) { out.push(";$dir") } }
+    }
+    out
+}
+
+/// The folders in what `reg query` says, with names such as %USERPROFILE% filled in.
+fn path_in(said: str, env: Vec<str>) -> Vec<str> {
+    for line in said.lines() {
+        let parts = line.split(if line.contains("REG_EXPAND_SZ") { "REG_EXPAND_SZ" } else { "REG_SZ" })
+        if parts.len() < 2 { continue }
+        let out: Vec<str> = []
+        for dir in parts[1].trim().split(";") {
+            let pieces = dir.split("%")
+            let full = ""
+            for i in 0..pieces.len() { full.push(if i % 2 == 0 { pieces[i].clone() } else { env_value(env, pieces[i]) }) }
+            let clean = if full.ends_with("\\") && full.len() > 3 { full[0..full.len() - 1].clone() } else { full.clone() }
+            if clean.len() > 2 { out.push(clean) }
+        }
+        return out
+    }
+    []
+}
+
+/// What the shell said, and after it what was there and the shell doesn't have. Its settings may print anything around it.
+fn joined_path(said: str, own: str) -> str {
+    let parts = said.split(PATH_MARK)
+    let out: Vec<str> = []
+    for text in [if parts.len() >= 3 { parts[parts.len() - 2].clone() } else { "" }, own.clone()] { for dir in text.split(":") { if dir.starts_with("/") && !out.contains(dir) { out.push(dir.clone()) } } }
+    std.text.join(out, ":")
+}
+
+/// A Mac keeps large freed pieces of memory for the program that freed them: after four answers of 60 MB the engine had 529 MB of
+/// nothing. With this it has 3. It's only for the engine, so `agent_env` takes it out again.
+const MAC_CACHE: str = "MallocLargeCache"
+
+/// Makes sure an engine is running. True when it had to be started. `program` is `gush-engine`. It goes on
+/// when the program that called this ends.
+pub fn start_engine(program: str, data: str) -> bool
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if is_running(data) && gush.link.read_contact(data) is .Some(_) { return false }
+    prepare_folders(data)?
+    let cmd = std.sys.command(program)
+    cmd.args = ["serve"]
+    // Not the folder it was called from, which would then be in use for as long as the engine runs.
+    cmd.cwd = data.clone()
+    let env: Vec<str> = []
+    let on_mac_or_linux = !on_windows()
+    if on_mac_or_linux { env.push("PATH=${whole_path(data)}") }
+    for (name, value) in std.sys.Env.vars() { if name.upper() != "GUSH_DATA" && !(on_mac_or_linux && name == "PATH") { env.push("$name=$value") } }
+    env.push("GUSH_DATA=$data")
+    if std.os.target() is .MacOs { env.push("$MAC_CACHE=0") }
+    cmd.env = .Some(env)
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .File { path: log_path(data), append: false }, own_group: false, reset_sigpipe: true, detached: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't start $program" } }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(e) => {
+            let std.sys.IoDetachError { child: stuck, .. } = move e
+            std.sys.IoChild.abort(move stuck)
+            fail Trouble { why: "couldn't start $program" }
+        },
+    }
+    let until = std.sys.Clock.now() + START_NS
+    while std.sys.Clock.now() < until {
+        if is_running(data) && gush.link.read_contact(data) is .Some(_) { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let said = std.sys.Fs.read_text(log_path(data)) ?? ""
+    fail Trouble { why: if said.trim().is_empty() { "the engine didn't start" } else { "the engine didn't start: ${said.trim()}" } }
+}

@@ -1,0 +1,131 @@
+/// Putting answers into words: plain text that's safe in any terminal, tables, and names.
+namespace gush.terminal
+
+/// How a command ended. 0 and 1 mean what they always do.
+pub const DONE: u8 = 0
+pub const FAILED: u8 = 1
+pub const NEEDS_YOU: u8 = 2
+pub const STILL_WORKING: u8 = 3
+
+/// Something went wrong that the caller can do something about. `why` ends with what to do.
+pub struct Wrong { why: str }
+
+/// Text from an agent without anything a terminal would act on.
+pub fn plain(text: str) -> str {
+    let out = ""
+    let code = false
+    for c in text.chars() {
+        let n = c
+        // A colour code goes as a whole: from its start up to the letter that ends it.
+        if n == 27 { code = true; continue }
+        if code { if n != 91 && n >= 64 && n <= 126 { code = false }; if n == 10 { code = false } else { continue } }
+        if n == 10 || n == 9 { std.text.push_scalar(mut out, c); continue }
+        if n < 32 || (n >= 127 && n < 160) || (n >= 0x202A && n <= 0x202E) || (n >= 0x2066 && n <= 0x2069) { continue }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+/// On one line, cut to `most` letters.
+pub fn short(text: str, most: u64) -> str {
+    let line = std.text.join([w.clone() for w in plain(text).replace("\n", " ").replace("\t", " ").split(" ") if !w.is_empty()], " ")
+    if letters(line) <= most { return line }
+    let out = ""
+    let n: u64 = 0
+    for c in line.chars() { if n + 1 >= most { break }; std.text.push_scalar(mut out, c); n += 1 }
+    "${out.trim_end()}…"
+}
+
+priv fn letters(text: str) -> u64 { let n: u64 = 0; for _ in text.chars() { n += 1 }; n }
+
+/// Columns that line up. The last one isn't filled up.
+pub fn table(rows: Vec<Vec<str>>) -> str {
+    let wide: Vec<u64> = []
+    for r in rows { for i in 0..r.len() { let n = letters(r[i]); if i >= wide.len() { wide.push(n) } else if n > wide[i] { wide[i] = n } } }
+    let out = ""
+    for r in rows {
+        let line = ""
+        for i in 0..r.len() {
+            // A column that's empty everywhere takes no room.
+            if wide[i] == 0 { continue }
+            line.push(r[i])
+            if i + 1 < r.len() { for _ in 0..wide[i] + 2 - letters(r[i]) { line.push(" ") } }
+        }
+        out.push("${line.trim_end()}\n")
+    }
+    out
+}
+
+pub fn agent_word(a: gush.core.Agent) -> str { match a { .Claude => "claude", .Codex => "codex", .OpenCode => "opencode", .OhMyPi => "omp", .Pi => "pi", .Antigravity => "agy" } }
+
+pub const AGENTS: [gush.core.Agent; 6] = [.Claude, .Codex, .OpenCode, .OhMyPi, .Pi, .Antigravity]
+
+/// Also takes the names people use for them.
+pub fn agent_called(word: str) -> gush.core.Agent fails { Wrong } {
+    let w = std.text.ascii_lower_str(word).replace("-", "").replace(" ", "").replace("_", "")
+    for a in AGENTS { if w == agent_word(a) || w == std.text.ascii_lower_str(a.title()).replace(" ", "") { return a } }
+    if w == "antigravity" || w == "gemini" { return .Antigravity }
+    fail Wrong { why: "There's no agent called \"${short(word, 40)}\". There are: ${std.text.join([agent_word(a) for a in AGENTS], ", ")}. See which work here: gush agents" }
+}
+
+pub fn permission_word(p: gush.core.Permission) -> str { match p { .PlanOnly => "plan", .AskFirst => "ask", .EditFreely => "edit", .FullAccess => "full" } }
+
+pub fn permission_called(word: str) -> gush.core.Permission fails { Wrong } {
+    match std.text.ascii_lower_str(word) {
+        "plan" => .PlanOnly
+        "ask" => .AskFirst
+        "edit" => .EditFreely
+        "full" => .FullAccess
+        _ => fail Wrong { why: "There's no permission called \"${short(word, 40)}\". There are:\n$PERMISSIONS" }
+    }
+}
+
+pub const PERMISSIONS: str = "  plan   reads and plans, changes nothing\n  ask    asks before changing files or running commands\n  edit   changes files by itself, asks before commands\n  full   never asks"
+
+/// What a person or an agent called a model, and which one that is.
+pub fn model_called(l: gush.core.ModelList, word: str) -> gush.core.Model fails { Wrong } {
+    match l.called(word) { .Ok(m) => m.clone(), .Err(why) => fail Wrong { why: "$why All of them: gush agents ${agent_word(l.agent)}" } }
+}
+
+/// The effort in the agent's own word.
+pub fn effort_called(m: gush.core.Model, word: str) -> str fails { Wrong } { match m.effort_called(word) { .Ok(e) => e.clone(), .Err(why) => fail Wrong { why } } }
+
+/// What a thread is doing, in a word or two.
+pub fn doing_word(t: gush.core.ListedThread) -> str {
+    match t.doing {
+        .Working => "working"
+        .NeedsYou => "needs you"
+        .Failed => "failed"
+        .Nothing => if t.paused_ms > 0 { "waits for its limit" } else if t.closed { "closed" } else if t.last > t.seen { "done" } else { "idle" }
+    }
+}
+
+/// "t3", or "my-server/t3" for whoever asks from another computer.
+pub fn number(t: gush.core.ListedThread) -> str { if t.place.is_empty() { "t${t.number}" } else { "${t.place}/t${t.number}" } }
+
+/// The thread someone means: "t3", its id, or words from its title when only one has them.
+pub fn thread_called(l: gush.core.List, word: str) -> gush.core.ListedThread fails { Wrong } {
+    let low = std.text.ascii_lower_str(word.trim()).clone()
+    for t in l.threads { if "t${t.number}" == low || std.text.ascii_lower_str(number(t)) == low || t.id == low { return t.clone() } }
+    let hits = [t.clone() for t in l.threads if !low.is_empty() && std.text.ascii_lower_str(t.title).contains(low)]
+    if hits.len() == 1 { return hits[0].clone() }
+    if hits.len() > 1 { fail Wrong { why: "${hits.len()} threads have \"${short(word, 40)}\" in their title: ${std.text.join([number(hits[i]) for i in 0..std.num.min(hits.len(), 6)], ", ")}. Say which." } }
+    fail Wrong { why: "There's no thread \"${short(word, 40)}\". See them all: gush ls --all" }
+}
+
+/// The project someone means by its name or folder.
+pub fn project_called(l: gush.core.List, word: str) -> Option<gush.core.ListedProject> {
+    let low = std.text.ascii_lower_str(word).clone()
+    if l.project_at(word) is .Some(i) { return .Some(l.projects[i].clone()) }
+    for p in l.projects { if std.text.ascii_lower_str(p.name) == low { return .Some(p.clone()) } }
+    .None
+}
+
+/// The first `most` characters, and how to get the rest.
+pub fn cut(text: str, most: u64, rest: str) -> str {
+    if most == 0 || letters(text) <= most { return text.clone() }
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() { if n >= most { break }; std.text.push_scalar(mut out, c); n += 1 }
+    "${out.trim_end()}\n[Cut here, ${letters(text) - most} characters left. All of it: $rest]"
+}

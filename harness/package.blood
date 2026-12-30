@@ -1,0 +1,8 @@
+/// Each coding agent's own messages, turned into Gush's words and back. Pure: it can't touch files, the
+/// network or other programs. Only its tests read files, to replay real sessions.
+Package {
+    name: "gush.harness"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "gush.core" }]
+}

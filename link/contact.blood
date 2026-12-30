@@ -1,0 +1,52 @@
+namespace gush.link
+
+/// Where the running engine is and how the two sides prove themselves. Only the user can read the file
+/// this is kept in. Nothing here may be printed, so it can't be shown either.
+@derive(std.Json)
+pub struct Contact {
+    pub process: u32
+    /// On Windows, the port on this computer only. Elsewhere 0.
+    pub port: u16 = 0
+    /// On Mac and Linux, the socket's path. Elsewhere empty.
+    pub socket: str = ""
+    /// The first line a caller sends. The engine looks at nothing else until it matches.
+    pub key: str
+    /// The engine's first line back. Another program that took over an old port can't know it.
+    pub proof: str
+}
+
+/// `child` in the folder `base`, written the way this computer does.
+pub fn join(base: str, child: str) -> str { std.path.join_in(std.path.host_flavor(), base, child) }
+
+/// The folder `path` is in, or "" when it's in none.
+pub fn parent(path: str) -> str { std.path.parent_in(std.path.host_flavor(), path) ?? "" }
+
+/// How long `key` and `proof` are.
+pub const SECRET_LEN: u64 = 64
+
+/// The folder in Gush's data folder that only the user can open.
+pub fn private_folder(data: str) -> str { join(data, "private") }
+
+pub fn contact_path(data: str) -> str { join(private_folder(data), "engine.json") }
+
+/// The engine that says it runs with this data folder. It may have ended without tidying up.
+pub fn read_contact(data: str) -> Option<Contact> needs { std.sys.Fs } {
+    let .Ok(text) = (try std.sys.Fs.read_regular_bounded(contact_path(data), 65_536)) else { return .None }
+    let .Some(c) = read_line<Contact>(std.text.from_utf8_lossy(text.view_of())) else { return .None }
+    if c.key.len() == SECRET_LEN && c.proof.len() == SECRET_LEN && (c.port != 0 || !c.socket.is_empty()) { .Some(c) } else { .None }
+}
+
+/// Starts connecting, without waiting for it. True when it's connected already.
+pub fn dial(c: Contact) -> (std.os.Fd, bool) needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    if c.socket.is_empty() {
+        match move std.sys.Net.connect_start(std.sys.SocketAddr.localhost(c.port))? {
+            .Connected { fd } => (move fd, true),
+            .InProgress { fd } => (move fd, false),
+        }
+    } else {
+        let fd = std.sys.Unix.connect(c.socket)?
+        errdefer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.set_nonblocking(fd, true)?
+        (move fd, true)
+    }
+}

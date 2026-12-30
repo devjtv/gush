@@ -1,0 +1,276 @@
+/// Asking an agent which models it has. Each has a quick command for it that uses nothing of a plan. Checked with
+/// Claude Code 2.1.358, Codex 0.180.0, OpenCode 1.19.6, Oh My Pi 19.8.10, Pi 1.12.0 and
+/// Antigravity CLI 1.6.5.
+namespace gush.harness
+
+pub fn models_command(agent: gush.core.Agent) -> Launch {
+    match agent {
+        .Claude => Launch { program: "claude", args: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--no-session-persistence"] }
+        .Codex => Launch { program: "codex", args: ["debug", "models"] }
+        .OpenCode => Launch { program: "opencode", args: ["models", "--verbose"] }
+        .Pi => Launch { program: "pi", args: ["--mode", "rpc", "--no-session", "--no-extensions", "--no-mcp"] }
+        .Antigravity => Launch { program: "agy", args: ["models"] }
+        _ => Launch { program: "omp", args: ["models", "--json"] }
+    }
+}
+
+/// What to say to it before hanging up.
+pub fn models_question(agent: gush.core.Agent) -> str {
+    if agent == .Pi { return "{\"id\":\"1\",\"type\":\"get_available_models\"}\n{\"id\":\"2\",\"type\":\"get_state\"}\n" }
+    if agent == .Claude { "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n" } else { "" }
+}
+
+/// Files that change when an agent gets other models: its settings and its logins. Only whether they changed
+/// is looked at. `home` is the person's own folder.
+pub fn model_files(agent: gush.core.Agent) -> Vec<str> {
+    match agent {
+        .Claude => [".claude/settings.json", ".claude/.credentials.json"]
+        .Codex => [".codex/config.toml", ".codex/auth.json", ".codex/models.json", ".codex/models_cache.json"]
+        .OpenCode => [".config/opencode/opencode.json", ".config/opencode/opencode.jsonc", ".local/share/opencode/auth.json", ".cache/opencode/models.json", ".local/state/opencode/model.json"]
+        .OhMyPi => [".omp/agent/config.yml", ".omp/agent/models.yml", ".omp/agent/openrouter-models.json", ".omp/agent/settings.json"]
+        .Pi => [".pi/agent/settings.json", ".pi/agent/auth.json", ".pi/agent/models.json"]
+        .Antigravity => [".gemini/antigravity-cli/settings.json"]
+    }
+}
+
+/// The files that say which model it uses by itself, the most telling one first.
+pub fn usual_files(agent: gush.core.Agent) -> Vec<str> {
+    match agent {
+        .Codex => [".codex/config.toml"]
+        .OpenCode => [".config/opencode/opencode.jsonc", ".config/opencode/opencode.json", ".local/state/opencode/model.json"]
+        .OhMyPi => [".omp/agent/config.yml"]
+        .Antigravity => [".gemini/antigravity-cli/settings.json"]
+        .Claude | .Pi => []
+    }
+}
+
+pub fn read_models(agent: gush.core.Agent, text: str) -> gush.core.ModelList {
+    let l = gush.core.ModelList { agent }
+    match agent {
+        .Claude => claude_models(mut l, text)
+        .Codex => codex_models(mut l, text)
+        .OpenCode => opencode_models(mut l, text)
+        .Pi => pi_models(mut l, text)
+        .Antigravity => agy_models(mut l, text)
+        _ => omp_models(mut l, text)
+    }
+    l
+}
+
+priv fn value_of(text: str) -> std.json.Value { std.json.decode_value_bytes(text, 128) ?? std.json.Value.Null }
+
+priv fn words_at(v: std.json.Value, path: [str]) -> Vec<str> { [w.as_str().clone() ?? "" for w in list_at(v, path)] }
+
+priv fn claude_models(mut l: gush.core.ModelList, text: str) {
+    for line in text.lines() {
+        if !line.contains("\"control_response\"") { continue }
+        for m in list_at(value_of(line), ["response", "response", "models"]) {
+            let id = text_at(m, ["resolvedModel"])
+            if id.is_empty() { id = text_at(m, ["value"]) }
+            if text_at(m, ["value"]) == "default" { l.usual = id.clone(); continue }
+            if id.is_empty() || l.models.any({ x => x.id == id }) { continue }
+            l.models.push(gush.core.Model { id, name: text_at(m, ["displayName"]), efforts: words_at(m, ["supportedEffortLevels"]), older: true_at(m, ["overflow"]) })
+        }
+    }
+}
+
+priv fn codex_models(mut l: gush.core.ModelList, text: str) {
+    for m in list_at(value_of(text), ["models"]) {
+        if text_at(m, ["visibility"]) == "hide" || text_at(m, ["visibility"]) == "none" { continue }
+        let id = text_at(m, ["slug"])
+        if id.is_empty() { continue }
+        if l.usual.is_empty() { l.usual = id.clone(); l.effort = text_at(m, ["default_reasoning_level"]) }
+        l.models.push(gush.core.Model { id, name: text_at(m, ["display_name"]), efforts: [text_at(e, ["effort"]) for e in list_at(m, ["supported_reasoning_levels"])] })
+    }
+}
+
+/// OpenCode writes each model's full name on a line, and then all about it as JSON over many lines.
+priv fn opencode_models(mut l: gush.core.ModelList, text: str) {
+    let id = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    for line in text.split("\n") {
+        let bare = line.trim()
+        if line.starts_with("{") { start = at }
+        else if line.starts_with("}") {
+            let m = value_of(text[start..at + 1])
+            // Without tools it can only talk, so it can't do an agent's work.
+            if !id.is_empty() && true_at(m, ["capabilities", "toolcall"]) {
+                let (name, free) = tidy_name(text_at(m, ["name"]))
+                l.models.push(gush.core.Model { id: id.clone(), name, maker: maker_name(text_at(m, ["providerID"])), efforts: keys_at(m, "variants"), free: free || id.ends_with("-free") })
+            }
+            id = ""
+        }
+        else if !bare.is_empty() && !line.starts_with(" ") && bare.contains("/") { id = bare.clone() }
+        at += line.len() + 1
+    }
+}
+
+priv fn omp_models(mut l: gush.core.ModelList, text: str) {
+    for m in list_at(value_of(text), ["models"]) {
+        let id = text_at(m, ["selector"])
+        if id.is_empty() || text_at(m, ["kind"]) != "chat" { continue }
+        let (name, free) = tidy_name(text_at(m, ["name"]))
+        l.models.push(gush.core.Model { id: id.clone(), name, maker: maker_name(text_at(m, ["provider"])), efforts: words_at(m, ["thinking"]), free: free || id.ends_with(":free") })
+    }
+}
+
+/// Pi says which thinking levels a model has by what it maps them to: the lower ones are there unless they're mapped to
+/// nothing, and the highest two only when they're mapped to something.
+priv fn pi_models(mut l: gush.core.ModelList, text: str) {
+    for line in text.lines() {
+        if !line.contains("\"response\"") { continue }
+        let v = value_of(line)
+        if text_at(v, ["command"]) == "get_state" && !text_at(v, ["data", "model", "id"]).is_empty() {
+            l.usual = "${text_at(v, ["data", "model", "provider"])}/${text_at(v, ["data", "model", "id"])}"
+            l.effort = text_at(v, ["data", "thinkingLevel"])
+        }
+        for m in list_at(v, ["data", "models"]) {
+            let id = text_at(m, ["id"])
+            if id.is_empty() || (text_at(m, ["type"]) != "chat" && !text_at(m, ["type"]).is_empty()) { continue }
+            let efforts: Vec<str> = []
+            let map = part_at(m, ["thinkingLevelMap"])
+            for level in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+                let high = level == "xhigh" || level == "max"
+                let there = if map.get_view(level) is .Some(to) { !to.is_null() } else { !high }
+                if true_at(m, ["reasoning"]) && there { efforts.push(level.clone()) }
+            }
+            let (name, free) = tidy_name(text_at(m, ["name"]))
+            l.models.push(gush.core.Model { id: "${text_at(m, ["provider"])}/$id", name, maker: maker_name(text_at(m, ["provider"])), efforts, free: free || id.ends_with(":free") })
+        }
+    }
+}
+
+/// The names inside an object, in the order they're written.
+priv fn keys_at(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inner = part_at(v, [key.clone()])
+    let n = inner.len()
+    if inner is .Object { keys, .. } { for i in 0..n { out.push(keys[i].clone()) } }
+    out
+}
+
+/// "Gemma 4 31B  (free)" is "Gemma 4 31B", and free.
+/// One line for every model at every effort: "gemini-4-neon-high", a tab, "Gemini Neon (High)". The first one is what
+/// it uses until someone picks another.
+priv fn agy_models(mut l: gush.core.ModelList, text: str) {
+    for line in text.lines() {
+        let bits = line.trim().split("\t")
+        if bits.len() != 2 || bits[0].contains(" ") { continue }
+        let (name, _) = agy_name(bits[1])
+        let id = bits[0].clone()
+        let parts = id.split("-")
+        let effort = parts[parts.len() - 1].clone()
+        if name == bits[1] || !gush.core.is_effort(effort) { effort = ""; name = bits[1].clone() } else { id = id[0..id.len() - effort.len() - 1].clone() }
+        if l.usual.is_empty() { l.usual = id.clone(); l.effort = effort.clone() }
+        let known = false
+        for m in mut l.models { if m.id == id { known = true; m.efforts.push(effort.clone()) } }
+        if known { continue }
+        l.models.push(gush.core.Model { id: id.clone(), name, maker: if id.starts_with("claude") { "Anthropic" } else { "Google" }, efforts: if effort.is_empty() { [] } else { [effort] } })
+    }
+    for m in mut l.models { m.efforts = [e.clone() for e in ["low", "medium", "high", "xhigh", "max"] if m.efforts.contains(e)] }
+}
+
+/// "Gemini Neon (High)" as its name and its effort. "Orchestrator (Neon)" has no effort, so it stays whole.
+priv fn agy_name(label: str) -> (str, str) {
+    let at = label.find(" (") ?? return (label.clone(), "")
+    if !label.ends_with(")") { return (label.clone(), "") }
+    let word = label[at + 2..label.len() - 1].lower()
+    if gush.core.is_effort(word) { (label[0..at].clone(), word) } else { (label.clone(), "") }
+}
+
+priv fn tidy_name(name: str) -> (str, bool) {
+    let low = std.text.ascii_lower_str(name).clone()
+    let free = low.ends_with("(free)") || low.ends_with(" free")
+    let end = if low.ends_with("(free)") { name.len() - 6 } else if free { name.len() - 5 } else { name.len() }
+    let words = [w.clone() for w in name[0..end].clone().split(" ") if !w.is_empty()]
+    (std.text.join(words, " "), free)
+}
+
+priv fn maker_name(id: str) -> str {
+    match id {
+        "openrouter" => "OpenRouter", "openai" => "OpenAI", "anthropic" => "Anthropic", "google" => "Google", "opencode" => "OpenCode Zen", "opencode-go" => "OpenCode Go"
+        "deepseek" => "DeepSeek", "xiaomi" => "Xiaomi", "minimax" | "minimax-code" => "MiniMax", "lmstudio" | "lmstudio-local" => "LM Studio", "ollama" => "Ollama"
+        "ollama-cloud" => "Ollama Cloud", "cerebras" => "Cerebras", "groq" => "Groq", "mistral" => "Mistral", "xai" => "xAI", "github-copilot" => "GitHub Copilot", "longcat" => "LongCat"
+        _ => id.clone()
+    }
+}
+
+/// Finds which model the agent uses by itself in one of `usual_files`, as (model, effort).
+pub fn usual_model(agent: gush.core.Agent, file: str, text: str) -> (str, str) {
+    match agent {
+        .Codex => {
+            let model = ""
+            let effort = ""
+            for line in text.lines() {
+                if line.starts_with("[") { break }
+                let bits = line.split("=")
+                if bits.len() < 2 { continue }
+                let value = bits[1].split("#")[0].trim().replace("\"", "").replace("'", "").trim().clone()
+                match bits[0].trim() { "model" => model = value, "model_reasoning_effort" => effort = value, _ => {} }
+            }
+            (model, effort)
+        }
+        .OpenCode => {
+            if file.ends_with("model.json") {
+                let last = list_at(value_of(text), ["recent"])
+                if last.is_empty() { return ("", "") }
+                return ("${text_at(last[0], ["providerID"])}/${text_at(last[0], ["modelID"])}", "")
+            }
+            (setting_in(text, "model"), "")
+        }
+        .OhMyPi => {
+            let inside = false
+            for line in text.lines() {
+                if !line.starts_with(" ") { inside = line.trim() == "modelRoles:"; continue }
+                let t = line.trim()
+                if !inside || !t.starts_with("default:") { continue }
+                let value = t[8..t.len()].trim().replace("\"", "").clone()
+                // "maker/model:high" also says how hard to think, but "maker/model:free" doesn't.
+                let parts = value.split(":")
+                let last = parts[parts.len() - 1].clone()
+                if parts.len() > 1 && (last == "off" || last == "auto" || gush.core.is_effort(last)) { return (value[0..value.len() - last.len() - 1].clone(), last) }
+                return (value, "")
+            }
+            ("", "")
+        }
+        // It keeps the name it shows, such as "Gemini Neon (High)".
+        .Antigravity => {
+            let label = setting_in(text, "model")
+            let (name, effort) = agy_name(label)
+            (name, effort)
+        }
+        .Claude | .Pi => ("", "")
+    }
+}
+
+/// A piece of text from the top level of a JSON file that may have comments, which is why it isn't simply decoded.
+priv fn setting_in(text: str, key: str) -> str {
+    let depth: u64 = 0
+    let last = ""
+    let named = false
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '"' {
+            let start = i + 1
+            i += 1
+            while i < text.len() && text.byte(i) != '"' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+            if i >= text.len() { return "" }
+            if named && depth == 1 && last == key { return text[start..i].clone() }
+            last = text[start..i].clone()
+            named = false
+        } else if c == '/' && i + 1 < text.len() && text.byte(i + 1) == '/' {
+            while i < text.len() && text.byte(i) != '\n' { i += 1 }
+        } else if c == '/' && i + 1 < text.len() && text.byte(i + 1) == '*' {
+            while i + 1 < text.len() && !(text.byte(i) == '*' && text.byte(i + 1) == '/') { i += 1 }
+            i += 1
+        }
+        else if c == ':' { named = true }
+        else if c == ',' { named = false; last = "" }
+        else if c == '{' || c == '[' { depth += 1; named = false }
+        else if (c == '}' || c == ']') && depth > 0 { depth -= 1 }
+        i += 1
+    }
+    ""
+}

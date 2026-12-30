@@ -1,0 +1,399 @@
+/// Claude Code, through `claude -p` with JSON both ways. Checked against real sessions with 2.1.358, kept in
+/// `recordings/`.
+namespace gush.harness
+
+priv fn claude_mode(p: gush.core.Permission) -> str {
+    match p { .AskFirst => "default", .EditFreely => "acceptEdits", .PlanOnly => "plan", .FullAccess => "bypassPermissions" }
+}
+
+priv fn claude_choices(setup: gush.core.Setup) -> Vec<str> {
+    let args: Vec<str> = ["--permission-mode", claude_mode(setup.permission)]
+    if !setup.model.is_empty() { args.push("--model"); args.push(setup.model.clone()) }
+    if !setup.effort.is_empty() { args.push("--effort"); args.push(setup.effort.clone()) }
+    if !setup.session.is_empty() { args.push("--resume"); args.push(setup.session.clone()) }
+    args
+}
+
+/// The key comes from its surroundings, so it isn't in a file or on a command line.
+priv fn claude_command(setup: gush.core.Setup, tools: Tools) -> Launch {
+    let args: Vec<str> = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--permission-prompt-tool", "stdio", "--disallowedTools", "AskUserQuestion",
+    ]
+    for a in claude_choices(setup) { args.push(a.clone()) }
+    if !tools.any() { return Launch { program: "claude", args } }
+    for a in ["--mcp-config", HELPER, "--allowedTools", "mcp__gush", "--append-system-prompt", INSIDE] { args.push(a.clone()) }
+    let entry = mcp_entry(tools.program, "$${${gush.core.DATA_ENV}}", "$${${gush.core.THREAD_ENV}}")
+    Launch { program: "claude", args, helper: "claude-tools.json", helper_text: "{\"mcpServers\":{\"gush\":{$entry}}}" }
+}
+
+priv fn claude_terminal(setup: gush.core.Setup) -> Launch { Launch { program: "claude", args: claude_choices(setup) } }
+
+/// It takes messages from the start, and only names the conversation once it has one.
+priv fn claude_hello(mut t: Talk) -> Vec<str> {
+    t.ready = true
+    ["{\"type\":\"control_request\",\"request_id\":\"gush-hello\",\"request\":{\"subtype\":\"initialize\"}}"]
+}
+
+priv fn claude_send(mut t: Talk, text: str, mut h: Heard) {
+    t.tokens = 0
+    h.replies.push("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${quoted(text)}}}")
+}
+
+priv fn claude_stop(mut t: Talk) -> Vec<str> {
+    let id = t.next
+    t.next += 1
+    ["{\"type\":\"control_request\",\"request_id\":\"gush-stop-$id\",\"request\":{\"subtype\":\"interrupt\"}}"]
+}
+
+priv fn claude_take(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let kind = text_at(v, ["type"])
+    // Messages from a helper that Claude started carry the step that started it.
+    let from_helper = !text_at(v, ["parent_tool_use_id"]).is_empty()
+    if kind == "stream_event" {
+        if !from_helper { claude_piece(mut t, v, mut h) }
+    } else if kind == "assistant" {
+        claude_message(mut t, v, from_helper, mut h)
+    } else if kind == "user" {
+        claude_results(mut t, v, mut h)
+    } else if kind == "control_request" {
+        claude_asks(mut t, v, mut h)
+    } else if kind == "control_cancel_request" {
+        withdraw_ask(mut t, mut h, text_at(v, ["request_id"]))
+    } else if kind == "control_response" {
+        if text_at(v, ["response", "subtype"]) == "error" {
+            h.happenings.push(.Notice { text: "Claude Code refused a request: ${plain_problem(t, text_at(v, ["response", "error"]))}" })
+        }
+    } else if kind == "system" && text_at(v, ["subtype"]) == "init" {
+        // Sent again before every turn.
+        let session = text_at(v, ["session_id"])
+        let model = text_at(v, ["model"])
+        if !session.is_empty() && (session != t.session || model != t.model) {
+            t.session = session.clone()
+            t.model = model.clone()
+            h.happenings.push(.Began { session, model })
+        }
+    } else if kind == "system" && text_at(v, ["subtype"]) == "compact_boundary" {
+        h.happenings.push(.Notice { text: "Claude Code summed up the earlier conversation to make room." })
+    } else if kind == "system" {
+        claude_task(mut t, v, mut h)
+    } else if kind == "rate_limit_event" {
+        claude_limits(mut t, v, mut h)
+    } else if kind == "result" {
+        claude_result(mut t, v, mut h)
+    }
+}
+
+priv fn claude_piece(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let kind = text_at(v, ["event", "type"])
+    if kind == "message_start" {
+        t.turn = text_at(v, ["event", "message", "id"])
+    } else if kind == "message_delta" {
+        let used = claude_tokens(v, ["event", "usage"])
+        if used > 0 { t.tokens = used }
+    } else if kind == "content_block_delta" {
+        let id = "${t.turn}/${number_at(v, ["event", "index"])}"
+        let what = text_at(v, ["event", "delta", "type"])
+        if what == "text_delta" {
+            let more = text_at(v, ["event", "delta", "text"])
+            if more.is_empty() { return }
+            if !t.said.contains(t.turn) { t.said.push(t.turn.clone()) }
+            h.happenings.push(.Said { id, more })
+        } else if what == "thinking_delta" {
+            let more = text_at(v, ["event", "delta", "thinking"])
+            if !more.is_empty() { h.happenings.push(.Thought { id, more }) }
+        }
+    }
+}
+
+/// Everything the last request held, which is how full its memory is.
+priv fn claude_tokens(v: std.json.Value, path: [str]) -> u64 {
+    let n: u64 = 0
+    for key in ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"] {
+        let whole: Vec<str> = []
+        for p in path { whole.push(p.clone()) }
+        whole.push(key.clone())
+        n += number_at(v, whole)
+    }
+    n
+}
+
+/// The service being busy is a `rate_limit` as well, so that only counts once a limit was said to be used up.
+priv fn claude_cause(error: str, used_up: bool) -> gush.core.Cause {
+    match error {
+        "authentication_failed" | "oauth_org_not_allowed" => .SignIn
+        "billing_error" => .Plan
+        "rate_limit" => if used_up { .Limit } else { .Other }
+        _ => .Other
+    }
+}
+
+/// A finished piece of a message. Its text has usually arrived already, bit by bit.
+priv fn claude_message(mut t: Talk, v: std.json.Value, from_helper: bool, mut h: Heard) {
+    // An error from the service comes dressed as something Claude said. `result` repeats it.
+    let error = text_at(v, ["error"])
+    if !error.is_empty() && !from_helper { t.cause = claude_cause(error, t.used_up is .Some(_)) }
+    if true_at(v, ["is_api_error_message"]) || !error.is_empty() { return }
+    let message = text_at(v, ["message", "id"])
+    let n: u64 = 0
+    for part in list_at(v, ["message", "content"]) {
+        let kind = text_at(part, ["type"])
+        if kind == "text" && !from_helper && !t.said.contains(message) {
+            let more = text_at(part, ["text"])
+            if !more.is_empty() { h.happenings.push(.Said { id: "$message/w$n", more }) }
+        } else if kind == "tool_use" {
+            let name = text_at(part, ["name"])
+            let step = claude_step(t.setup.folder, name, part)
+            if name == "Agent" || name == "Task" { claude_helper(mut t, part, mut h) }
+            // What a helper does belongs to the helper.
+            else if from_helper { helper_does(mut t, mut h, text_at(v, ["parent_tool_use_id"]), gush.core.step_doing(step)) }
+            else { begin_step(mut t, mut h, text_at(part, ["id"]), step) }
+        }
+        n += 1
+    }
+}
+
+priv fn claude_helper(mut t: Talk, part: std.json.Value, mut h: Heard) {
+    let name = text_at(part, ["input", "description"])
+    begin_helper(mut t, mut h, text_at(part, ["id"]), gush.core.Helper {
+        agent: .Claude, name: if name.is_empty() { "Helper" } else { name }, task: text_at(part, ["input", "prompt"]), model: text_at(part, ["input", "model"])
+    })
+}
+
+/// Helpers that work in the background tell how they're doing apart from the conversation, also after the turn.
+priv fn claude_task(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let id = text_at(v, ["tool_use_id"])
+    match text_at(v, ["subtype"]) {
+        "task_progress" => helper_does(mut t, mut h, id, text_at(v, ["description"]))
+        "task_notification" => {
+            let (status, said) = (text_at(v, ["status"]), text_at(v, ["summary"]))
+            let problem = if status != "failed" { "" } else if said.is_empty() { "It didn't say what went wrong." } else { said.clone() }
+            end_helper(mut t, mut h, id, if status == "completed" { said } else { "" }, problem, status != "completed" && status != "failed")
+        }
+        _ => ()
+    }
+}
+
+/// Its answer comes back like that of any tool, unless it was sent to work in the background.
+priv fn claude_helper_result(mut t: Talk, v: std.json.Value, part: std.json.Value, mut h: Heard) {
+    let id = text_at(part, ["tool_use_id"])
+    let helper = helper_of(t, id) ?? return
+    let model = text_at(v, ["tool_use_result", "resolvedModel"])
+    if !model.is_empty() { helper.model = model; begin_helper(mut t, mut h, id, helper) }
+    if text_at(v, ["tool_use_result", "status"]) == "async_launched" || true_at(v, ["tool_use_result", "isAsync"]) { return }
+    let said = claude_result_text(part)
+    let failed = true_at(part, ["is_error"])
+    let refused = failed && list_at(v, ["tool_result_meta"]).any({ m => text_at(m, ["permission_decision", "decision"]) == "reject" })
+    let problem = if refused { "Refused" } else if failed && !t.stopping { said.clone() } else { "" }
+    end_helper(mut t, mut h, id, if failed { "" } else { said }, problem, failed && t.stopping)
+}
+
+/// `part` holds the tool's `input`.
+priv fn claude_step(folder: str, name: str, part: std.json.Value) -> gush.core.Step {
+    let input = part_at(part, ["input"])
+    let path = near(folder, any_text(input, ["file_path", "notebook_path", "path"]))
+    match name {
+        "Read" => gush.core.Step { kind: .Read, what: path }
+        "Glob" | "Grep" => gush.core.Step { kind: .Search, what: text_at(input, ["pattern"]) }
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => gush.core.Step { kind: .Edit, what: path }
+        "Bash" | "PowerShell" => gush.core.Step { kind: .Run, what: text_at(input, ["command"]) }
+        "WebFetch" | "WebSearch" => gush.core.Step { kind: .Web, what: any_text(input, ["url", "query"]) }
+        "Task" | "Agent" => gush.core.Step { kind: .Tool, what: "Helper: ${text_at(input, ["description"])}" }
+        _ => gush.core.Step { kind: .Tool, what: tool_name(name) }
+    }
+}
+
+/// "mcp__notes__find" is the `find` tool of `notes`.
+priv fn tool_name(name: str) -> str {
+    if !name.starts_with("mcp__") { return name.clone() }
+    let rest = name[5..name.len()].clone()
+    let at = rest.find("__") ?? return rest
+    "${rest[0..at]}: ${rest[at + 2..rest.len()]}"
+}
+
+priv fn claude_results(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let settled = list_at(v, ["tool_result_meta"])
+    for part in list_at(v, ["message", "content"]) {
+        if text_at(part, ["type"]) != "tool_result" { continue }
+        let id = text_at(part, ["tool_use_id"])
+        if helper_of(t, id) is .Some(_) { claude_helper_result(mut t, v, part, mut h); continue }
+        let step = step_of(t, id) ?? continue
+        if true_at(part, ["is_error"]) {
+            step.failed = true
+            step.note = first_line(claude_result_text(part))
+            for m in settled {
+                if text_at(m, ["id"]) != id { continue }
+                if text_at(m, ["permission_decision", "decision"]) == "reject" { step.note = "Refused" }
+                if text_at(m, ["non_execution_kind"]) == "user-rejected" { step.note = "Refused" }
+            }
+            if was_refused(t, id) { step.note = "Refused" } else if t.stopping { step.note = "Stopped" }
+        } else if step.kind == .Edit {
+            let changes = list_at(v, ["tool_use_result", "structuredPatch"])
+            for c in changes {
+                for line in list_at(c, ["lines"]) {
+                    let said = line.as_str() ?? ""
+                    if said.starts_with("+") { step.added += 1 }
+                    if said.starts_with("-") { step.removed += 1 }
+                }
+            }
+            if changes.is_empty() { step.added = count_lines(text_at(v, ["tool_use_result", "content"])) }
+        }
+        end_step(mut t, mut h, id, step)
+    }
+}
+
+priv fn claude_result_text(part: std.json.Value) -> str {
+    let plain = text_at(part, ["content"])
+    if !plain.is_empty() { return plain }
+    for piece in list_at(part, ["content"]) {
+        let said = text_at(piece, ["text"])
+        if !said.is_empty() { return said }
+    }
+    ""
+}
+
+priv fn claude_asks(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let call = text_at(v, ["request_id"])
+    if text_at(v, ["request", "subtype"]) != "can_use_tool" {
+        h.replies.push("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${quoted(call)},\"error\":\"Gush doesn't offer this\"}}")
+        return
+    }
+    let request = part_at(v, ["request"])
+    let name = text_at(request, ["tool_name"])
+    if name == "AskUserQuestion" {
+        h.replies.push(claude_no(call, "Ask this in a normal message instead, then stop and wait for the answer."))
+        return
+    }
+    let input = json_at(request, ["input"])
+    if input.is_empty() { input = "{}" }
+    let step = claude_step(t.setup.folder, name, request)
+    let why = both(text_at(request, ["decision_reason"]), if step.kind == .Run { text_at(request, ["input", "description"]) } else { "" })
+    if true_at(request, ["input", "dangerouslyDisableSandbox"]) { why = both("This would run outside the sandbox.", why) }
+    let (rules, covers) = claude_always(request, step)
+    if !covers.is_empty() { why = both(why, covers) }
+    let always = if rules.is_empty() { "" } else { claude_yes(call, input, rules) }
+    h.happenings.push(.Asked {
+        id: call.clone(), title: claude_question(name, step), command: claude_exact(name, request), why, can_always: !rules.is_empty()
+    })
+    t.asks.push(OpenAsk {
+        id: call.clone(), call: call.clone(), step: text_at(request, ["tool_use_id"]), always
+        once: claude_yes(call, input, ""), no: claude_no(call, "The person said no to this.")
+    })
+}
+
+priv fn claude_yes(call: str, input: str, rules: str) -> str {
+    let more = if rules.is_empty() { "" } else { ",\"updatedPermissions\":$rules" }
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${quoted(call)},\"response\":{\"behavior\":\"allow\",\"updatedInput\":$input$more}}}"
+}
+
+priv fn claude_no(call: str, why: str) -> str {
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${quoted(call)},\"response\":{\"behavior\":\"deny\",\"message\":${quoted(why)}}}}"
+}
+
+/// What "always" would allow, as Claude's rules and in words. Claude suggests several at once, and some reach much
+/// further than the question, such as all edits for a yes to one command. Only the rule for this very thing is
+/// taken, and only until the conversation closes: nothing is written to the project's settings.
+priv fn claude_always(request: std.json.Value, step: gush.core.Step) -> (str, str) {
+    let rules: Vec<str> = []
+    let covers: Vec<str> = []
+    for s in list_at(request, ["permission_suggestions"]) {
+        let kind = text_at(s, ["type"])
+        if kind == "addRules" && text_at(s, ["behavior"]) == "allow" {
+            rules.push("{\"type\":\"addRules\",\"rules\":${json_at(s, ["rules"])},\"behavior\":\"allow\",\"destination\":\"session\"}")
+            for r in list_at(s, ["rules"]) {
+                let said = text_at(r, ["ruleContent"])
+                if said.is_empty() { covers.push("every use of ${tool_name(text_at(r, ["toolName"]))}") } else if said != step.what { covers.push(said) }
+            }
+        } else if kind == "setMode" && text_at(s, ["mode"]) == "acceptEdits" && step.kind == .Edit {
+            rules.push("{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}")
+            covers.push("every edit in this thread")
+        }
+    }
+    if rules.is_empty() { return ("", "") }
+    ("[${std.text.join(rules, ",")}]", if covers.is_empty() { "" } else { "Always covers: ${std.text.join(covers, ", ")}" })
+}
+
+priv fn claude_question(name: str, step: gush.core.Step) -> str {
+    match name {
+        "ExitPlanMode" => "Start on this plan?"
+        "Write" => "Write ${step.what}?"
+        _ => question_for(step)
+    }
+}
+
+priv fn question_for(step: gush.core.Step) -> str {
+    match step.kind {
+        .Run => "Run this command?"
+        .Edit => if step.what.is_empty() { "Make this change?" } else { "Change ${step.what}?" }
+        .Read => "Read ${step.what}?"
+        .Search => "Search for this?"
+        .Web => "Open this page?"
+        .Tool | .Answer => "Use ${step.what}?"
+    }
+}
+
+/// Exactly what would happen, whole.
+priv fn claude_exact(name: str, request: std.json.Value) -> str {
+    let input = part_at(request, ["input"])
+    let path = any_text(input, ["file_path", "notebook_path"])
+    let said = match name {
+        "Bash" | "PowerShell" => text_at(input, ["command"])
+        "Edit" => {
+            let where_to = if true_at(input, ["replace_all"]) { "$path (everywhere in the file)" } else { path.clone() }
+            change_said(where_to, text_at(input, ["old_string"]), text_at(input, ["new_string"]))
+        }
+        "Write" => change_said(path, "", text_at(input, ["content"]))
+        "ExitPlanMode" => text_at(input, ["plan"])
+        _ => ""
+    }
+    if said.is_empty() { "$name ${input.encode()}" } else { said }
+}
+
+priv fn claude_limits(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let status = text_at(v, ["rate_limit_info", "status"])
+    let kind = text_at(v, ["rate_limit_info", "rateLimitType"])
+    let span = if kind == "five_hour" { "5-hour" } else if kind.starts_with("seven_day") { "weekly" } else { "plan" }
+    if status == "allowed" || status == "allowed_warning" { t.used_up = .None }
+    if status == "rejected" {
+        t.used_up = .Some(gush.core.Limit { span: if kind == "five_hour" { .Hours } else { .Week }, used: 100.0, resets_ms: number_at(v, ["rate_limit_info", "resetsAt"]) * 1000 })
+        tell_once(mut t, mut h, "limit $kind", "Claude's $span limit is used up.")
+    } else if status == "allowed_warning" {
+        let used = (money_at(v, ["rate_limit_info", "utilization"]) * 100.0 + 0.5).to_u64()
+        // Once for every tenth, so a long thread isn't full of these.
+        tell_once(mut t, mut h, "limit $kind ${used / 10}", if used > 0 { "$used% of Claude's $span limit is used." } else { "Claude's $span limit is nearly used up." })
+    }
+}
+
+priv fn claude_result(mut t: Talk, v: std.json.Value, mut h: Heard) {
+    let last = list_at(v, ["usage", "iterations"])
+    if t.tokens == 0 && !last.is_empty() { t.tokens = claude_tokens(last[last.len() - 1], []) }
+    t.limit = claude_memory(t, v)
+    if t.tokens > 0 { h.happenings.push(.Used { tokens: t.tokens, limit: t.limit, cost_usd: money_at(v, ["total_cost_usd"]) }) }
+    let stopped = text_at(v, ["terminal_reason"]).starts_with("aborted")
+    let problem = ""
+    if true_at(v, ["is_error"]) && !stopped {
+        let kind = text_at(v, ["subtype"])
+        problem = if kind == "error_max_turns" {
+            "Claude reached its limit of steps for one turn."
+        } else if kind == "error_max_budget_usd" {
+            "Claude reached the spending limit it was given."
+        } else {
+            let said: Vec<str> = []
+            for e in list_at(v, ["errors"]) { said.push(e.as_str() ?? "") }
+            plain_problem(t, both(text_at(v, ["result"]), std.text.join(said, "\n")))
+        }
+    }
+    end_turn(mut t, mut h, stopped, problem)
+}
+
+/// The memory of the model doing the talking. Side jobs can run on a smaller one.
+priv fn claude_memory(t: Talk, v: std.json.Value) -> u64 {
+    let most: u64 = 0
+    let models = part_at(v, ["modelUsage"])
+    let own = number_at(models, [t.model.clone(), "contextWindow"])
+    if own > 0 { return own }
+    if models is .Object { keys, .. } {
+        for i in 0..keys.len() { most = std.num.max(most, number_at(models, [keys[i].clone(), "contextWindow"])) }
+    }
+    if most > 0 { most } else { t.limit }
+}

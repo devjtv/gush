@@ -1,0 +1,13 @@
+namespace gush.harness
+
+test "every agent has a line to install it, over https and from its makers" {
+    for windows in [true, false] {
+        for a in [gush.core.Agent.Claude, .Codex, .OpenCode, .OhMyPi, .Pi, .Antigravity] {
+            let line = install_line(a, windows)
+            assert line.contains("https://") || line.starts_with("npm install -g @opencode/")
+            assert !line.contains("http://") && !line.contains("sudo")
+            let l = install_command(a, windows)
+            assert l.args[l.args.len() - 1].ends_with(line)
+        }
+    }
+}

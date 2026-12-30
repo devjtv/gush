@@ -1,0 +1,12 @@
+namespace gush.link
+
+test "a greeting before the engine's lines is skipped" {
+    let got = std.bytes.of_str("Welcome!\r\n\n$CONNECTED\r\n{\"a\":1}\n")
+    assert after_greeting(got) is .Some(at) && std.text.from_utf8_lossy(got[at..]) == "{\"a\":1}\n"
+    assert after_greeting(std.bytes.of_str("Welcome!\n$CONNECTED")) is .None
+}
+
+test "the last thing ssh said is the reason" {
+    assert last_line("Warning: x\n\nPermission denied (publickey).\r\n") == "Permission denied (publickey)."
+    assert last_line("\n").is_empty()
+}

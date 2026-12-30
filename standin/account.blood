@@ -1,0 +1,257 @@
+/// Pretends to be an agent that's asked about its account. An account here is one line in a file in the agent's home: the
+/// address, the plan, and how much of both limits is used. A file called `browser` stands for someone signing in.
+namespace gush.standin
+
+pub fn be_account(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let agent: gush.core.Agent = if args[1] == "Codex" { .Codex } else { .Claude }
+    let file = "${std.sys.Env.var(gush.harness.home_name(agent)) ?? "."}/signed-in.txt"
+    if args[0] == "sign-out" {
+        std.sys.Fs.remove(file) ?? ()
+        std.sys.write_text("signed-out.txt", file) ?? ()
+        return 0
+    }
+    if args[0].starts_with("sign-in-") {
+        std.sys.Stdio.write_out("${args[0]}: who? ") ?? ()
+        let typed = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut typed) ?? 0
+        let who = std.text.from_utf8_lossy(typed.view_of()).trim().clone()
+        if who.is_empty() { return 1 }
+        std.sys.write_text(file, "$who,Max,12,34") ?? ()
+        return 0
+    }
+    let lines = gush.link.LineReader.new(gush.link.MAX_LINE)
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        if (std.sys.Stdio.read_in(mut chunk) ?? 0) == 0 { return 0 }
+        lines.add(chunk.view_of())
+        while lines.next() is .Some(line) {
+            let .Whole(text) = line else { continue }
+            if text.contains("get_usage") || text.contains("rateLimits/read") { tell_usage(agent, std.sys.Fs.read_text(file) ?? "") }
+            if text.contains("claude_authenticate") { put_out("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"page\",\"response\":{\"automaticUrl\":\"https://signin.example/claude\"}}}") }
+            if text.contains("login/start") { put_out("{\"id\":2,\"result\":{\"type\":\"chatgpt\",\"loginId\":\"x\",\"authUrl\":\"https://signin.example/codex\"}}") }
+            if text.contains("wait_for_completion") || text.contains("login/start") { wait_for_browser(agent, file) }
+        }
+    }
+}
+
+priv fn put_out(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+priv fn tell_usage(agent: gush.core.Agent, account: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let has = account.trim().split(",")
+    let at = std.sys.Clock.wall().ns / 1_000_000_000
+    if agent == .Codex {
+        let who = if has.len() < 4 { "null" } else { "{\"type\":\"chatgpt\",\"email\":\"${has[0]}\",\"planType\":\"${has[1]}\"}" }
+        put_out("{\"id\":2,\"result\":{\"account\":$who}}")
+        put_out(if has.len() < 4 { "{\"id\":3,\"error\":{\"message\":\"no plan\"}}" } else { "{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":${has[2]},\"windowDurationMins\":300,\"resetsAt\":${at + 3600}},\"secondary\":{\"usedPercent\":${has[3]},\"windowDurationMins\":10080,\"resetsAt\":${at + 172800}}}}}" })
+        return
+    }
+    let who = if has.len() < 4 { "{\"tokenSource\":\"none\"}" } else { "{\"email\":\"${has[0]}\",\"subscriptionType\":\"${has[1]}\"}" }
+    put_out("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"who\",\"response\":{\"account\":$who}}}")
+    let limits = if has.len() < 4 { "null" } else { "{\"five_hour\":${limit_said(has[2], at + 3600)},\"seven_day\":${limit_said(has[3], at + 172800)}}" }
+    put_out("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"usage\",\"response\":{\"rate_limits\":$limits}}}")
+}
+
+priv fn limit_said(used: str, at: i64) -> str { "{\"utilization\":$used,\"resets_at\":\"${std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000_000 })}\"}" }
+
+priv fn wait_for_browser(agent: gush.core.Agent, file: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..600 {
+        std.sys.Clock.sleep(std.time.millis(100))
+        let did = std.sys.Fs.read_text("browser.txt") ?? ""
+        if did.is_empty() { continue }
+        std.sys.Fs.remove("browser.txt") ?? ()
+        let good = did != "no"
+        if good { std.sys.write_text(file, did) ?? () }
+        put_out(if agent == .Codex { "{\"method\":\"account/login/completed\",\"params\":{\"loginId\":\"x\",\"success\":$good,\"error\":${if good { "null" } else { "\"access was refused\"" }}}}" }
+            else if good { "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"done\",\"response\":{}}}" }
+            else { "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"done\",\"error\":\"access was refused\"}}" })
+        return
+    }
+}
+
+// The check
+
+/// Waits for something about an account that fits, and takes it off the list.
+fn Window.hears(mut w: Window, what: str, fits: |gush.link.FromEngine| -> bool) -> gush.link.FromEngine needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + 20 * SECOND
+    while std.sys.Clock.now() < until {
+        for i in 0..w.news.len() {
+            if !fits(w.news[i]) { continue }
+            let got = w.news[i].clone()
+            w.news = [w.news[k].clone() for k in 0..w.news.len() if k != i]
+            return got
+        }
+        w.look(SECOND / 50)
+    }
+    fail Wrong { what: "it never heard $what; there was ${w.news}" }
+}
+
+fn Window.says_of(mut w: Window, id: str) -> gush.core.AccountSays needs { Everything } fails { Wrong } {
+    let .AccountSays { says, .. } = w.hears("how $id goes", { m => m is .AccountSays { account, .. } && account == id })? else { fail Wrong { what: "nothing about $id" } }
+    says.clone()
+}
+
+/// Every file in a folder with what's in it, and what kind of thing the rest is.
+priv fn all_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let left: Vec<str> = [folder.clone()]
+    while (try left.pop()) is .Ok(f) {
+        for e in std.sys.Fs.list(f) ?? [] {
+            let path = gush.link.join(f, e.name)
+            let .Ok(s) = (try std.sys.Fs.lstat(path)) else { continue }
+            if s.kind is .Dir { left.push(path.clone()); out.push("$path is a folder") } else { out.push("$path: ${std.sys.Fs.read_text(path) ?? "?"}") }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn refs(used: str, more: Vec<str>) -> gush.link.ToEngine {
+    let all: Vec<gush.core.AccountRef> = [gush.core.AccountRef { agent: .Codex, used: true }]
+    let ids: Vec<str> = [""]
+    for m in more { ids.push(m.clone()) }
+    for id in ids { all.push(gush.core.AccountRef { agent: .Claude, account: id.clone(), used: id == used }) }
+    .Account { ask: .Watch { accounts: all } }
+}
+
+fn accounts(p: Place) -> str needs { Everything } fails { Wrong } {
+    end_engine(p)
+    let first = gush.link.join(p.data, "first/claude")
+    let codex = gush.link.join(p.data, "first/codex")
+    let chat = gush.link.join(first, "projects/ferry/chat.jsonl")
+    let browser = gush.link.join(p.data, "browser.txt")
+    let place = gush.link.join(gush.link.private_folder(p.data), "accounts/claude-a1")
+    try {
+        for f in ["projects/ferry", "skills/tides"] { std.sys.Fs.make_dir_all(gush.link.join(first, f))? }
+        std.sys.Fs.make_dir_all(gush.link.join(codex, "sessions"))?
+        std.sys.write_text(chat, "an old chat")?
+        std.sys.write_text(gush.link.join(first, "skills/tides/SKILL.md"), "how tides work")?
+        std.sys.write_text(gush.link.join(first, ".credentials.json"), "the first one's own")?
+        std.sys.write_text(gush.link.join(first, "settings.json"), "{\"apiKeyHelper\":\"x\",\"env\":{\"ANTHROPIC_API_KEY\":\"k\",\"KEEP\":\"1\"},\"theme\":\"dark\"}")?
+        std.sys.write_text(gush.link.join(first, "signed-in.txt"), "sam@example.com,max,15,86")?
+        std.sys.write_text(gush.link.join(codex, "config.toml"), "model_provider = \"other\"\n[tui]\nx = 1\n")?
+    } catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write the first account" } }
+    let before = all_in(gush.link.join(p.data, "first"))
+    let _ = run_own(p, "start", ["CLAUDE_CONFIG_DIR=$first", "CODEX_HOME=$codex", "ANTHROPIC_API_KEY=from outside"])?
+    let w = window(p, "t1", 0)?
+    defer w.close()
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while !(w.client.reach() is .Ready) && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+
+    // The first account, as it is without Gush.
+    w.client.ask(refs("", []))
+    let .Account { look } = w.hears("the first account", { m => m is .Account { look } && look.agent == .Claude })? else { return "" }
+    make_sure(look.who == "sam@example.com" && look.plan == "Max" && [(l.span, l.used) for l in look.limits] == [(gush.core.Span.Hours, 15.0), (.Week, 86.0)] && look.limits[1].resets_ms > look.at_ms, "the first account was $look")?
+    let .Account { look: other } = w.hears("Codex", { m => m is .Account { look } && look.agent == .Codex })? else { return "" }
+    make_sure(!other.signed_in && other.limits.is_empty(), "Codex without a plan was $other")?
+    let s = setup(p, "t1")
+    s.agent = .Claude
+    w.client.order(.Open(s))
+    w.client.order(.Follow { thread: "t1", after: 0 })
+    w.say("t1", "m1", "account")
+    w.ended(1, 10)?
+    make_sure(w.said() == "on claude ", "the agent was ${w.said()}")?
+
+    // A second one signs in, and the same thread goes on with it.
+    w.client.ask(.Account { ask: .SignIn { agent: .Claude, account: "a1" } })
+    make_sure(w.says_of("a1")? == .Waiting { page: "https://signin.example/claude" }, "there was no page")?
+    make_sure((try std.sys.write_text(browser, "work@example.com,team,100,40")).is_ok(), "couldn't write the file")?
+    make_sure(w.says_of("a1")? == .SignedIn, "it wasn't signed in")?
+    w.client.ask(refs("a1", ["a1"]))
+    let .Account { look: second } = w.hears("the second account", { m => m is .Account { look } && look.account == "a1" })? else { return "" }
+    make_sure(second.who == "work@example.com" && second.used_up(second.at_ms) is .Some(_), "the second account was $second")?
+    w.say("t1", "m2", "account")
+    w.ended(2, 10)?
+    make_sure(w.said().ends_with("on claude-a1 "), "after the change the agent was ${w.said()}")?
+
+    // It has the settings and the chats, and no one's sign-in or key.
+    let settings = std.sys.Fs.read_text(gush.link.join(place, "settings.json")) ?? ""
+    make_sure(settings == "{\"env\":{\"KEEP\":\"1\"},\"theme\":\"dark\"}", "its settings are $settings")?
+    make_sure((std.sys.Fs.read_text(gush.link.join(place, "projects/ferry/chat.jsonl")) ?? "") == "an old chat", "it doesn't have the chats")?
+    make_sure(!(std.sys.Fs.exists(gush.link.join(place, ".credentials.json")) ?? true), "it has the first one's sign-in")?
+
+    // Changing while it works waits for the next message, and going away waits as well.
+    w.say("t1", "m3", "count 15 100")
+    w.wait_letters(w.said().len() + 6)?
+    w.client.ask(.Account { ask: .Remove { agent: .Claude, account: "a1" } })
+    make_sure(w.says_of("a1")? is .Stays { .. }, "it was taken out from under a working agent")?
+    w.client.ask(refs("", ["a1"]))
+    w.say("t1", "m4", "account")
+    w.ended(4, 15)?
+    make_sure(w.said().ends_with("w14 w15 on claude "), "changing while it worked gave ${w.said()}")?
+
+    // Signing in again to one that's there. When that goes wrong it stays as it was, and when it works it's asked anew.
+    w.client.ask(.Account { ask: .SignIn { agent: .Claude, account: "a1" } })
+    make_sure(w.says_of("a1")? is .Waiting { .. }, "there was no page to sign in again")?
+    make_sure((try std.sys.write_text(browser, "no")).is_ok(), "couldn't write the file")?
+    make_sure(w.says_of("a1")? is .Failed { .. } && (std.sys.Fs.exists(place) ?? false), "a failed sign-in took the account away")?
+    w.client.ask(.Account { ask: .SignIn { agent: .Claude, account: "a1" } })
+    make_sure(w.says_of("a1")? is .Waiting { .. }, "there was no page the second time")?
+    w.news = []
+    make_sure((try std.sys.write_text(browser, "work@example.com,team,3,4")).is_ok(), "couldn't write the file")?
+    make_sure(w.says_of("a1")? == .SignedIn, "it wasn't signed in again")?
+    let _ = w.hears("the account after signing in again", { m => m is .Account { look } && look.account == "a1" && look.limits.len() == 2 && look.limits[0].used == 3.0 })?
+
+    // Cancelled, and refused by the page. Neither leaves anything behind.
+    w.client.ask(.Account { ask: .SignIn { agent: .Claude, account: "a2" } })
+    make_sure(w.says_of("a2")? is .Waiting { .. }, "there was no page to cancel")?
+    w.client.ask(.Account { ask: .Cancel { account: "a2" } })
+    make_sure(w.says_of("a2")? == .Failed { why: "" }, "it wasn't cancelled")?
+    w.client.ask(.Account { ask: .SignIn { agent: .Codex, account: "a3" } })
+    make_sure(w.says_of("a3")? == .Waiting { page: "https://signin.example/codex" }, "Codex gave no page")?
+    make_sure((try std.sys.write_text(browser, "no")).is_ok(), "couldn't write the file")?
+    make_sure(w.says_of("a3")? == .Failed { why: "The sign-in didn't work: access was refused" }, "a refusal went unnoticed")?
+    make_sure([e.name.clone() for e in std.sys.Fs.list(gush.link.join(gush.link.private_folder(p.data), "accounts")) ?? []] == ["claude-a1"], "a folder was left behind")?
+
+    // Taken out: signed out, its folder gone, and everything behind the links still there.
+    w.client.ask(.Account { ask: .Remove { agent: .Claude, account: "a1" } })
+    make_sure(w.says_of("a1")? == .Removed, "it wasn't taken out")?
+    make_sure(!(std.sys.Fs.exists(place) ?? true), "its folder is still there")?
+    make_sure((std.sys.Fs.read_text(gush.link.join(p.data, "signed-out.txt")) ?? "").contains("claude-a1"), "it wasn't signed out")?
+    let after = all_in(gush.link.join(p.data, "first"))
+    make_sure(after == before, "the first account changed: $after")?
+    // Names that would lead somewhere else do nothing.
+    w.client.ask(.Account { ask: .Remove { agent: .Claude, account: "../../first/claude" } })
+    w.client.ask(.Account { ask: .SignIn { agent: .Claude, account: "../x" } })
+    make_sure(w.says_of("../x")? is .Failed { .. }, "it took a name that leads somewhere else")?
+    make_sure(all_in(gush.link.join(p.data, "first")) == before, "the first account was touched")?
+    ""
+}
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+/// A thread that waits for its limit: nothing goes to the agent before the time, not even when the engine starts again meanwhile.
+fn limit_wait(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "hello")
+    w.ended(1, 10)?
+    let until = wall_ms() + 2500
+    w.client.order(.Pause { thread: "t1", until_ms: until })
+    w.say("t1", "m2", "time")
+    w.ended(2, 10)?
+    let went: u64 = 0
+    for e in w.entries { if e.what is .Sent { id, .. } && id == "m2" { went = e.at_ms } }
+    make_sure(went >= until && went < until + 1500, "it went out ${went.to_i64() - until.to_i64()} ms after its time")?
+    // Letting go early.
+    w.client.order(.Pause { thread: "t1", until_ms: wall_ms() + 3_600_000 })
+    w.say("t1", "m3", "hello")
+    w.look(SECOND)
+    make_sure(w.count_ended() == 2 && w.entries.any({ e => e.what is .Waits { id, .. } && id == "m3" }), "it didn't wait")?
+    w.client.order(.Pause { thread: "t1", until_ms: 0 })
+    w.ended(3, 10)?
+    // The engine starts again, and nobody opens the thread.
+    until = wall_ms() + 4000
+    w.client.order(.Pause { thread: "t1", until_ms: until })
+    w.say("t1", "m4", "hello")
+    w.look(SECOND / 2)
+    end_engine(p)
+    let _ = run_own(p, "start", [])?
+    let path = gush.link.join(p.data, "threads/thread-t1/history.jsonl")
+    let text = std.sys.Fs.read_text(path) ?? ""
+    make_sure(!text.contains("\"Sent\":{\"id\":\"m4\""), "it went out when the engine stopped")?
+    let stop = std.sys.Clock.now() + 12 * SECOND
+    while !text.contains("\"Sent\":{\"id\":\"m4\"") && std.sys.Clock.now() < stop { std.sys.Clock.sleep(std.time.millis(100)); text = std.sys.Fs.read_text(path) ?? "" }
+    make_sure(text.contains("\"Sent\":{\"id\":\"m4\"") && wall_ms() >= until, "it never went out after the engine started again")?
+    ""
+}

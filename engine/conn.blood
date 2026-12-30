@@ -1,0 +1,231 @@
+/// The engine's side of its connections to windows.
+namespace gush.engine
+
+/// A place for one caller, free while it has no `fd`. A window that stops reading costs one buffer: what it misses stays in the history file,
+/// and it's read from there once there's room again.
+linear struct Conn {
+    fd: Option<std.os.Fd>
+    stage: Stage
+    key: std.bytes.Bytes
+    lines: gush.link.LineReader
+    out: gush.link.Outbox
+    follows: Vec<Following>
+    /// Which followed thread is next in line, so a long history doesn't keep the others waiting.
+    next: u64
+    began: u64
+    /// The poller tells us when there's room to send again.
+    waits_for_room: bool
+    /// The thread whose agent this is, or empty for a window. With the stage `Tools` it speaks MCP.
+    asker: str
+    tools: gush.toolbox.Server
+}
+
+@derive(Copy, Eq)
+enum Stage { Key, Hello, Open, Refused, Tools }
+
+@derive(Copy)
+struct Following { thread: u64, at: u64 }
+
+/// The most a window has waiting, apart from one entry that's bigger than this by itself.
+const ROOM: u64 = 262_144
+const COPY_STEP: u64 = 65_536
+/// Answers aren't in any file, so a window that keeps asking and never reads is cut off.
+const TOO_MUCH: u64 = 4 * gush.link.MAX_LINE
+/// How long a caller gets to prove itself.
+const KNOCK_NS: u64 = 5_000_000_000
+const MOST_CONNS: u64 = 256
+/// A little under the limit, so a message this long still fits once it's an entry.
+const LONGEST_ASK: u64 = gush.link.MAX_LINE - 4096
+const READ_BYTES: u64 = 65_536
+
+fn Conn.close(move c: Conn) needs { std.sys.Net } {
+    let Conn { fd, .. } = move c
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+fn Conn.used(c: Conn) -> bool { c.fd is .Some(_) }
+
+fn Conn.is_open(c: Conn) -> bool { c.used() && c.stage is .Open }
+
+fn Conn.follows_thread(c: Conn, at: u64) -> bool { c.follows.any({ f => f.thread == at }) }
+
+fn Conn.deadline(c: Conn) -> Option<u64> { if !c.used() || c.stage is .Open | .Tools { .None } else { .Some(c.began + KNOCK_NS) } }
+
+fn Hub.let_in(mut h: Hub, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        match move (try std.sys.Net.accept_nonblocking(listener)) {
+            .Err(e) => if !e.is_interrupted() { return },
+            .Ok(fd) => {
+                let slot: u64 = h.conns.len_linear()
+                let used: u64 = 0
+                for i in 0..h.conns.len_linear() { if h.conns[i].used() { used += 1 } else if slot == h.conns.len_linear() { slot = i } }
+                let token = std.sys.Token { raw: FIRST_CONN + slot }
+                if used >= MOST_CONNS || (try std.sys.Poll.register_fd(mut h.poller, fd.borrow(), token, std.sys.Interest.of(.Readable))).is_err() {
+                    std.sys.Net.close_quiet(move fd)
+                    continue
+                }
+                let c = Conn {
+                    fd: .Some(move fd), stage: .Key, key: std.bytes.Bytes.new(), lines: gush.link.LineReader.new(LONGEST_ASK), out: gush.link.Outbox.new(),
+                    follows: [], next: 0, began: std.sys.Clock.now(), waits_for_room: false, asker: "", tools: gush.toolbox.Server.new(),
+                }
+                if slot == h.conns.len_linear() {
+                    h.conns.push_linear(move c)
+                } else {
+                    let old = std.mem.replace<Conn>(mut h.conns[slot], move c)
+                    old.close()
+                }
+            },
+        }
+    }
+}
+
+priv fn Hub.drop_conn(mut h: Hub, conn: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    if h.conns[conn].stage is .Tools { h.drop_asker(conn) }
+    let had = std.mem.replace<Option<std.os.Fd>>(mut h.conns[conn].fd, .None)
+    if move had is .Some(fd) {
+        std.sys.Poll.deregister_fd(mut h.poller, fd.borrow()) ?? ()
+        std.sys.Net.close_quiet(move fd)
+    }
+    h.conns[conn].out = gush.link.Outbox.new()
+    h.conns[conn].lines = gush.link.LineReader.new(LONGEST_ASK)
+    h.conns[conn].follows = []
+}
+
+/// Queues an answer for one window.
+fn Hub.say(mut h: Hub, conn: u64, message: gush.link.FromEngine) {
+    if h.conns[conn].used() { h.conns[conn].out.add_line(gush.link.write_line(message)) }
+}
+
+fn Hub.serve_conn<T: Speaks>(mut h: Hub, conn: u64, event: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    if conn >= h.conns.len_linear() || !event.readable { return }
+    let chunk = std.bytes.Bytes.new()
+    let got = if h.conns[conn].fd is .Some(fd) { try std.sys.Net.recv_upto(fd, mut chunk, READ_BYTES) } else { return }
+    match got {
+        .Ok(0) => h.drop_conn(conn),
+        .Ok(_) => if !h.take_bytes<T>(conn, chunk.view_of()) { h.drop_conn(conn) },
+        .Err(e) => if !(e.kind is .WouldBlock) && !e.is_interrupted() { h.drop_conn(conn) },
+    }
+}
+
+/// False when the caller should be cut off.
+priv fn Hub.take_bytes<T: Speaks>(mut h: Hub, conn: u64, bytes: [u8]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if h.conns[conn].stage is .Key {
+        // Nothing a caller sends is looked at until it has shown the key.
+        h.conns[conn].key.push_bytes(bytes)
+        let want = std.bytes.of_str("${h.contact.key}\n")
+        if h.conns[conn].key.len() < want.len() { return true }
+        let all = std.mem.replace(mut h.conns[conn].key, std.bytes.Bytes.new())
+        if !std.crypto.ct_eq(all.view_of()[0..want.len()], want) { return false }
+        h.conns[conn].lines.add(all.view_of()[want.len()..])
+        h.conns[conn].out.add_line(h.contact.proof)
+        h.conns[conn].stage = .Hello
+    } else {
+        h.conns[conn].lines.add(bytes)
+    }
+    loop {
+        let .Some(got) = h.conns[conn].lines.next() else { return true }
+        if h.conns[conn].stage is .Refused { continue }
+        if h.conns[conn].stage is .Hello {
+            let hello: Option<gush.link.Hello> = if got is .Whole(text) { gush.link.read_line<gush.link.Hello>(text) } else { .None }
+            let .Some(theirs) = hello else { return false }
+            if theirs.gush != gush.link.VERSION {
+                h.say(conn, .Refused { why: "This window and the engine are different versions of Gush." })
+                // It gets to read that, and nothing it says counts any more.
+                h.conns[conn].stage = .Refused
+                continue
+            }
+            if !theirs.key.is_empty() {
+                let .Some(asker) = thread_of_key(h.contact, theirs.key) else {
+                    // From an engine that's gone, or made up.
+                    if theirs.tools { return false }
+                    h.say(conn, .Refused { why: "Gush doesn't know the thread this comes from. Its engine was started again since." })
+                    h.conns[conn].stage = .Refused
+                    continue
+                }
+                h.conns[conn].asker = asker
+                if theirs.tools { h.conns[conn].stage = .Tools; continue }
+            } else if theirs.tools { return false }
+            h.conns[conn].stage = .Open
+            // An earlier window may have had this place. This one knows nothing yet.
+            h.projects.wants.retain({ w => w.0 != conn })
+            h.lists.watching = [(w.0, w.1) for w in h.lists.watching if w.0 != conn]
+            h.say(conn, .Welcome { gush: gush.link.VERSION, level: gush.link.LEVEL })
+            continue
+        }
+        if h.conns[conn].stage is .Tools {
+            if got is .Whole(text) { h.take_tool_line<T>(conn, text) }
+            continue
+        }
+        let message: Option<gush.link.ToEngine> = if got is .Whole(text) { gush.link.read_line<gush.link.ToEngine>(text) } else { .None }
+        match message {
+            .Some(m) => h.answer<T>(conn, m),
+            .None => h.say(conn, .Problem { thread: "", text: if got is .TooLong { "That was too big for the engine to take." } else { "The engine didn't understand that." } }),
+        }
+    }
+}
+
+fn Hub.follow(mut h: Hub, conn: u64, thread: u64, after: u64) needs { std.sys.Fs } {
+    let .Ok(at) = (try h.threads[thread].history.place_after(after)) else {
+        h.say(conn, .Problem { thread: h.threads[thread].setup.thread.clone(), text: "The thread's history can't be read." })
+        return
+    }
+    h.unfollow(conn, thread)
+    h.conns[conn].follows.push(Following { thread, at })
+}
+
+fn Hub.unfollow(mut h: Hub, conn: u64, thread: u64) {
+    h.conns[conn].follows.retain({ f => f.thread != thread })
+}
+
+/// Gives every window what's new to it, as far as it has room.
+fn Hub.send_news(mut h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for i in 0..h.conns.len_linear() {
+        if !h.conns[i].used() { continue }
+        let late = h.conns[i].deadline() is .Some(at) && now >= at
+        if late || (try h.fill(i)).is_err() { h.drop_conn(i) }
+    }
+}
+
+/// Tops up what one window has waiting and sends what it takes.
+priv fn Hub.fill(mut h: Hub, conn: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs } fails { std.sys.IoError } {
+    let sent: u64 = 0
+    // Whether the poller should come back to this one as soon as there's room.
+    let wants = false
+    loop {
+        while h.conns[conn].out.waiting() < ROOM {
+            let .Some(i) = h.behind(conn) else { break }
+            h.conns[conn].next = i + 1
+            let f = h.conns[conn].follows[i]
+            let to = h.threads[f.thread].history.copy_out(f.at, COPY_STEP, mut h.conns[conn].out)?
+            h.conns[conn].follows[i] = Following { thread: f.thread, at: to }
+            sent += to - f.at
+        }
+        if h.conns[conn].fd is .Some(fd) { h.conns[conn].out.flush(fd)? }
+        if h.conns[conn].out.waiting() > TOO_MUCH { fail std.sys.IoError { kind: .TimedOut, path: "window" } }
+        wants = h.conns[conn].out.waiting() > 0
+        if wants || h.behind(conn) is .None { break }
+        if sent >= 4 * ROOM {
+            // A full helping. The others get a turn before the rest.
+            wants = true
+            break
+        }
+    }
+    if wants != h.conns[conn].waits_for_room {
+        let reading = std.sys.Interest.of(.Readable)
+        let interest = if wants { reading.with(.Writable) } else { reading }
+        if h.conns[conn].fd is .Some(fd) { std.sys.Poll.modify_fd(mut h.poller, fd.borrow(), std.sys.Token { raw: FIRST_CONN + conn }, interest)? }
+        h.conns[conn].waits_for_room = wants
+    }
+}
+
+/// The next followed thread, in turn, that has something this window wasn't given yet.
+priv fn Hub.behind(h: Hub, conn: u64) -> Option<u64> {
+    let count = h.conns[conn].follows.len()
+    for step in 0..count {
+        let i = (h.conns[conn].next + step) % count
+        let f = h.conns[conn].follows[i]
+        if f.at < h.threads[f.thread].history.end { return .Some(i) }
+    }
+    .None
+}

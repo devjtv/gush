@@ -1,0 +1,158 @@
+namespace gush
+
+priv fn at_end(text: str) -> Writing { Writing.new(0, text) }
+
+priv fn does(mut w: Writing, asks: Vec<WriteAsk>) { for a in asks { w.obey(a) } }
+
+/// Every letter is one wide, so a line is as long as it has letters.
+priv fn cut(text: str, room: f32) -> Vec<str> { [text[l.from..l.upto].clone() for l in lines_in(text, room, { _, _ => 1.0 })] }
+
+test "typing, moving and deleting go by whole letters" {
+    let w = at_end("")
+    does(mut w, [.Put("a"), .Put("é"), .Put("👩‍👩‍👧"), .Step { unit: .Grapheme, right: false, extend: false }])
+    assert w.caret == 3
+    does(mut w, [.Erase { unit: .Grapheme, right: true }])
+    assert w.text == "aé"
+    does(mut w, [.Erase { unit: .Grapheme, right: false }, .Put("b")])
+    assert w.text == "ab" && w.caret == 2
+}
+
+test "what's selected is replaced, and an arrow leaves it at its side" {
+    let w = at_end("one two three")
+    does(mut w, [.Word(5)])
+    assert w.selected() == "two"
+    does(mut w, [.Step { unit: .Grapheme, right: false, extend: false }])
+    assert w.caret == 4 && w.selected() == ""
+    does(mut w, [.Step { unit: .Word, right: true, extend: true }, .Put("2")])
+    assert w.text == "one 2 three" && w.caret == 5
+    does(mut w, [.All, .Cut])
+    assert w.text == ""
+}
+
+test "one step back takes a word, not a letter or everything" {
+    let w = at_end("")
+    for c in ["f", "i", "x", " ", "i", "t"] { does(mut w, [.Put(c.clone())]) }
+    does(mut w, [.Undo])
+    assert w.text == "fix"
+    does(mut w, [.Undo])
+    assert w.text == ""
+    // There's nothing further back.
+    does(mut w, [.Undo])
+    assert w.text == ""
+    does(mut w, [.Redo, .Redo])
+    assert w.text == "fix it"
+    does(mut w, [.Undo, .Put("!"), .Redo])
+    assert w.text == "fix!"
+}
+
+test "pasted text from Windows has plain line ends, and is one step back" {
+    let w = at_end("a")
+    does(mut w, [.Put("1\r\n2\r3")])
+    assert w.text == "a1\n2\n3"
+    does(mut w, [.Undo])
+    assert w.text == "a"
+}
+
+test "letters that aren't settled yet aren't in the text" {
+    let w = at_end("a")
+    does(mut w, [.Form("に")])
+    assert w.text == "a" && w.forming == "に"
+    does(mut w, [.Put("日")])
+    assert w.text == "a日" && w.forming == ""
+}
+
+test "lines break at spaces, long words break anywhere, and nothing gets lost" {
+    assert cut("one two three", 8.0) == ["one two ", "three"]
+    assert cut("abcdefghij", 4.0) == ["abcd", "efgh", "ij"]
+    assert cut("a\n\nb\n", 9.0) == ["a", "", "b", ""]
+    assert cut("", 9.0) == [""]
+    for text in ["one two three four", "https://example.com/a/very/long/address and more", "a  b   c", "é👩‍👩‍👧é é"] {
+        for room in [1.0f32, 3.0, 7.0] { assert std.text.join(cut(text, room), "") == text }
+    }
+}
+
+test "the cursor's line, and End on a line that goes on" {
+    let text = "one two three"
+    let lines = lines_in(text, 8.0, { _, _ => 1.0 })
+    assert line_of(lines.view_of(), 7) == 0 && line_of(lines.view_of(), 8) == 1
+    assert end_of(text, lines[0]) == 7 && end_of(text, lines[1]) == 13
+}
+
+test "a long message moves no further than the cursor needs, unless someone scrolled" {
+    let w = at_end("x")
+    assert first_line(w, 5, 4, 8) == 0
+    assert first_line(w, 20, 19, 8) == 12
+    w.first = 12
+    assert first_line(w, 20, 14, 8) == 12 && first_line(w, 20, 3, 8) == 3
+    w.obey(.Scroll(5))
+    assert first_line(w, 20, 19, 8) == 5
+    w.obey(.Put("y"))
+    assert first_line(w, 20, 19, 8) == 12
+}
+
+test "nearest place to a press" {
+    let stops: Vec<(u64, f32)> = [(0, 0.0), (1, 10.0), (4, 20.0)]
+    assert nearest(stops.view_of(), -5.0) == 0 && nearest(stops.view_of(), 6.0) == 1 && nearest(stops.view_of(), 90.0) == 4
+}
+
+test "each message box keeps its own text and cursor, and sending starts afresh" {
+    let s = sample(Look.graphite())
+    s.panes = [3, 6]
+    update(mut s, .Write { side: 0, first: 0, ask: .Put("hello") })
+    update(mut s, .Write { side: 0, first: 0, ask: .Step { unit: .Grapheme, right: false, extend: false } })
+    update(mut s, .Write { side: 1, first: 0, ask: .Put("other") })
+    assert s.focus == 1 && s.threads[3].draft == "hello" && s.threads[6].draft == "other"
+    update(mut s, .Write { side: 0, first: 0, ask: .Put("-") })
+    assert s.threads[3].draft == "hell-o" && s.writing(0).caret == 5
+    update(mut s, .Send(0))
+    assert s.threads[3].draft == "" && s.writing(0).caret == 0 && s.threads[6].draft == "other"
+    update(mut s, .Write { side: 1, first: 0, ask: .All })
+    update(mut s, .Write { side: 1, first: 0, ask: .Copy })
+    assert s.copied == "other"
+}
+
+priv fn go_earlier_in(mut s: State, back: bool) { update(mut s, .Write { side: 0, first: 0, ask: .Earlier { back } }) }
+
+test "the Up arrow brings back what you sent, and Down goes on to an empty box" {
+    let s = sample(Look.graphite())
+    s.page = .Threads
+    let t = s.shown()
+    s.threads[t].draft = ""
+    s.threads[t].items = [.You { text: "one" }, .Says { text: "ok" }, .You { text: "two" }, .You { text: "two" }, .You { text: "[From a helper]\n\nhi" }]
+    s.panes = [t]
+    s.focus = 0
+    go_earlier_in(mut s, true)
+    assert s.threads[t].draft == "two"
+    go_earlier_in(mut s, true)
+    go_earlier_in(mut s, true)
+    assert s.threads[t].draft == "one"
+    go_earlier_in(mut s, false)
+    assert s.threads[t].draft == "two"
+    go_earlier_in(mut s, false)
+    assert s.threads[t].draft == "" && s.earlier is .None
+    go_earlier_in(mut s, true)
+    update(mut s, .Write { side: 0, first: 0, ask: .Put("!") })
+    // Changed, so it's a new message now.
+    assert s.threads[t].draft == "two!" && !s.is_earlier(s.writing(0))
+}
+
+test "a thread gets another name, and keeps its own without one" {
+    let s = sample(Look.graphite())
+    s.page = .Threads
+    let t = s.panes[0]
+    let had = s.threads[t].title.clone()
+    update(mut s, .NameThread(0))
+    assert s.naming_thread is .Some((_, n)) && n == had
+    update(mut s, .ThreadCalled("Seats"))
+    update(mut s, .ThreadNamed(false))
+    assert s.threads[t].title == had && s.naming_thread is .None
+    update(mut s, .NameThread(0))
+    update(mut s, .ThreadCalled("  "))
+    update(mut s, .ThreadNamed(true))
+    assert s.threads[t].title == had
+    update(mut s, .NameThread(0))
+    update(mut s, .ThreadCalled("Seats"))
+    // Going elsewhere keeps it.
+    update(mut s, .ShowPage(.New))
+    assert s.threads[t].title == "Seats" && s.naming_thread is .None
+}

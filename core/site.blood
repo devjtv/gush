@@ -1,0 +1,119 @@
+/// A project's website: where it lives, and what importing and deploying do.
+namespace gush.core
+
+/// Import copies the server's site to your computer. Deploy sends your work to the server.
+@derive(Copy, Eq, std.Show)
+pub enum Way { Import, Deploy }
+
+@derive(Copy, Eq, std.Show)
+pub enum Side { Here, Server }
+
+@derive(Copy, Eq, std.Show)
+pub enum SignIn { Key, Password }
+
+/// One server the site runs on, such as staging or production.
+@derive(Eq, std.Show)
+pub struct Environment {
+    pub name: str
+    pub host: str = ""
+    pub port: str = "22"
+    pub user: str = ""
+    pub root: str = "public_html"
+    pub url: str = ""
+    pub sign_in: SignIn = .Key
+    /// Every server counts as live until a person says it isn't.
+    pub live: bool = true
+    /// The branch that belongs here.
+    pub branch: str = "main"
+    pub database: bool = true
+    pub uploads: bool = false
+    pub pull: bool = true
+    pub build: bool = true
+    pub clear_cache: bool = true
+    pub imported: str = ""
+    pub deployed: str = ""
+}
+
+/// An extra command someone added to every import or deploy.
+@derive(Eq, std.Show)
+pub struct OwnStep {
+    pub name: str
+    pub way: Way
+    pub side: Side
+    pub command: str
+    pub on: bool = true
+}
+
+@derive(Eq, std.Show)
+pub struct RunStep {
+    pub name: str
+    pub side: Side
+    /// Set for people's own steps, so nobody runs a command they haven't seen.
+    pub command: str = ""
+    pub status: Status = .Idle
+    pub took: str = ""
+    pub note: str = ""
+}
+
+@derive(Eq, std.Show)
+pub struct Run {
+    pub way: Way
+    pub environment: str
+    pub steps: Vec<RunStep> = []
+    pub status: Status = .Working
+    pub took: str = ""
+    pub when: str = ""
+    /// Only looked at what would happen. Nothing was changed.
+    pub trial: bool = false
+}
+
+@derive(Eq, std.Show)
+pub struct SavedCopy { pub when: str, pub size: str, pub why: str }
+
+@derive(Eq, std.Show)
+pub struct Site {
+    pub local: str = ""
+    pub local_up: bool = false
+    pub environments: Vec<Environment> = []
+    pub own_steps: Vec<OwnStep> = []
+    pub run: Option<Run> = .None
+    pub past: Vec<Run> = []
+    pub copies: Vec<SavedCopy> = []
+}
+
+pub fn Way.verb(w: Way) -> str { match w { .Import => "Import", .Deploy => "Deploy" } }
+
+/// Every step a run will take, in order. What people confirm and what runs both come from here, so the two
+/// can't differ.
+pub fn Site.steps(s: Site, e: Environment, way: Way) -> Vec<RunStep> {
+    let out: Vec<RunStep> = [RunStep { name: "Sign in to ${e.name}", side: .Server }]
+    match way {
+        .Import => {
+            if e.database {
+                out.push(RunStep { name: "Save a copy of your database", side: .Here })
+                out.push(RunStep { name: "Copy the server's database here", side: .Server })
+                out.push(RunStep { name: "Change web addresses to your local one", side: .Here })
+            }
+            if e.uploads { out.push(RunStep { name: "Copy uploaded files here", side: .Server }) }
+        }
+        .Deploy => {
+            // The server's code comes first: if it can't update, the site is still exactly as it was.
+            if e.pull { out.push(RunStep { name: "Get the latest code on the server", side: .Server }) }
+            if e.build {
+                out.push(RunStep { name: "Build the theme", side: .Here })
+                out.push(RunStep { name: "Swap in the new theme, keeping the old one", side: .Server })
+            }
+        }
+    }
+    for o in s.own_steps {
+        if o.on && o.way == way { out.push(RunStep { name: o.name.clone(), side: o.side, command: o.command.clone() }) }
+    }
+    if way == .Deploy && e.clear_cache { out.push(RunStep { name: "Clear the cache", side: .Server }) }
+    out
+}
+
+/// Whether the project is online anywhere we know of.
+pub fn Site.online(s: Site) -> bool { !s.environments.is_empty() }
+
+/// Whether work on `branch` belongs on this server.
+pub fn Environment.takes(e: Environment, branch: str) -> bool { e.branch == branch }

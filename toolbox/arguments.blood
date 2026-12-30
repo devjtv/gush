@@ -1,0 +1,245 @@
+/// Checking what an agent passed to a tool, and turning it into a `Call`. Everything wrong is said at once, in
+/// words that tell the agent how to do it right.
+namespace gush.toolbox
+
+@derive(Eq, std.Show)
+priv enum Value { Text(str), Number(u64), YesNo(bool), Names(Vec<str>) }
+
+@derive(Eq, std.Show)
+priv struct Given { name: str, value: Value }
+
+/// What to do, and how to show the answer.
+@derive(Eq, std.Show)
+pub struct Wanted { pub call: gush.core.Call, pub shape: Shape = Shape {} }
+
+/// How much of a text to show.
+@derive(Copy, Eq, std.Show)
+pub struct Shape { pub from: u64 = 0, pub length: u64 = 2000 }
+
+/// The error holds every problem, one on each line.
+pub fn wanted(tool: Tool, args: Option<std.json.DocNode>) -> Result<Wanted, str> {
+    let given: Vec<Given> = []
+    let wrong: Vec<str> = []
+    if args is .Some(node) {
+        if !node.is_object() && !node.is_null() { return .Err("\"arguments\" has to be an object.") }
+        let fields = node.fields()
+        while fields.next(node) is .Some(f) {
+            let name = f.key_str()
+            let known: Option<Arg> = .None
+            for a in tool.args { if a.name == name { known = .Some(a.clone()) } }
+            match known {
+                .Some(a) => {
+                    // Some models send null for whatever they leave out.
+                    if f.value.is_null() { continue }
+                    if has_value(given, name) { wrong.push("\"$name\" was given twice."); continue }
+                    match read_value(a, f.value) {
+                        .Ok(value) => {
+                            if holds_secret(value) { wrong.push("\"$name\" looks like it holds a password or a key. Those can't be sent through tools. Leave it out, and ask the person to enter it in Gush.") }
+                            given.push(Given { name, value })
+                        }
+                        .Err(why) => wrong.push(why)
+                    }
+                }
+                .None => wrong.push(unknown(tool, name))
+            }
+        }
+    }
+    for a in tool.args {
+        if a.needed && !has_value(given, a.name) {
+            let said = false
+            for w in wrong { if w.starts_with("\"${a.name}\"") { said = true } }
+            if !said { wrong.push("\"${a.name}\" is missing. ${a.about}") }
+        }
+    }
+    if wrong.is_empty() {
+        match to_call(tool.name, given) { .Ok(w) => return .Ok(w), .Err(why) => wrong.push(why) }
+    }
+    .Err(std.text.join(wrong, "\n"))
+}
+
+priv fn unknown(tool: Tool, name: str) -> str {
+    let low = std.text.ascii_lower_str(name).clone()
+    if low == "live" { return "Whether a site is live can't be set here. Only a person can say it isn't, in Gush." }
+    for w in ["pass", "secret", "token", "key", "credential"] {
+        if low.contains(w) { return "\"${one_line(name, 60)}\" can't be sent through a tool. A person enters passwords and keys in Gush." }
+    }
+    let names = [a.name.clone() for a in tool.args]
+    "\"${one_line(name, 60)}\" isn't something ${tool.name} takes. It takes: ${std.text.join(names, ", ")}."
+}
+
+/// Lenient where the meaning is clear: some agents send numbers and yes or no as text.
+priv fn read_value(a: Arg, node: std.json.DocNode) -> Result<Value, str> {
+    match a.kind {
+        .Text { longest } => {
+            let .Some(text) = node.as_str() else { return .Err("\"${a.name}\" has to be text.") }
+            if text.trim().is_empty() { return .Err("\"${a.name}\" is empty.") }
+            if characters(text) > longest { return .Err("\"${a.name}\" is too long: at most $longest characters.") }
+            .Ok(.Text(if a.name == "task" || a.name == "message" { text } else { text.trim() }))
+        }
+        .Number { least, most } => {
+            let n: Option<u64> = node.as_u64()
+            if n.is_none() && node.is_str() { n = whole_number(node.as_str() ?? "") }
+            let .Some(v) = n else { return .Err("\"${a.name}\" has to be a whole number from $least to $most.") }
+            if v < least || v > most { return .Err("\"${a.name}\" has to be from $least to $most.") }
+            .Ok(.Number(v))
+        }
+        .YesNo => {
+            if node.as_bool() is .Some(b) { return .Ok(.YesNo(b)) }
+            let text = node.as_str() ?? ""
+            if text == "true" { return .Ok(.YesNo(true)) }
+            if text == "false" { return .Ok(.YesNo(false)) }
+            .Err("\"${a.name}\" has to be true or false.")
+        }
+        .Choice { of } => {
+            let text = node.as_str() ?? ""
+            if of.contains(text) { return .Ok(.Text(text)) }
+            .Err("\"${a.name}\" has to be one of: ${std.text.join(of, ", ")}.")
+        }
+        .Names { most } => {
+            let names: Vec<str> = []
+            if node.as_str() is .Some(one) { names.push(one.trim()) } else {
+                if !node.is_array() { return .Err("\"${a.name}\" has to be a list of thread ids.") }
+                let each = node.elems()
+                while each.next(node) is .Some(x) {
+                    let .Some(text) = x.as_str() else { return .Err("\"${a.name}\" has to be a list of thread ids.") }
+                    let id = text.trim()
+                    if !names.contains(id) { names.push(id) }
+                }
+            }
+            if names.is_empty() || names.contains("") { return .Err("\"${a.name}\" needs at least one thread id, and none may be empty.") }
+            if names.len() > most { return .Err("\"${a.name}\" can hold at most $most thread ids.") }
+            .Ok(.Names(names))
+        }
+    }
+}
+
+priv fn whole_number(text: str) -> Option<u64> {
+    try { .Some(std.text.parse_u64(text)?) } catch { std.Malformed { .. } => .None, std.Overflow => .None }
+}
+
+pub fn characters(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn holds_secret(v: Value) -> bool {
+    match v {
+        .Text(t) => has_secret(t)
+        .Names(list) => has_secret(std.text.join(list, "\n"))
+        .Number(_) => false
+        .YesNo(_) => false
+    }
+}
+
+priv fn has_value(given: Vec<Given>, name: str) -> bool {
+    for g in given { if g.name == name { return true } }
+    false
+}
+
+priv fn text_of(given: Vec<Given>, name: str) -> Option<str> {
+    for g in given { if g.name == name { if g.value is .Text(t) { return .Some(t.clone()) } } }
+    .None
+}
+
+priv fn number_of(given: Vec<Given>, name: str) -> Option<u64> {
+    for g in given { if g.name == name { if g.value is .Number(n) { return .Some(n) } } }
+    .None
+}
+
+priv fn yes_no(given: Vec<Given>, name: str) -> Option<bool> {
+    for g in given { if g.name == name { if g.value is .YesNo(b) { return .Some(b) } } }
+    .None
+}
+
+priv fn agent_of(given: Vec<Given>) -> Option<gush.core.Agent> {
+    if text_of(given, "agent") is .Some(w) { return agent_named(w) }
+    .None
+}
+
+priv fn permission_of(given: Vec<Given>) -> Option<gush.core.Permission> {
+    if text_of(given, "permission") is .Some(w) { return permission_named(w) }
+    .None
+}
+
+priv fn to_call(tool: str, given: Vec<Given>) -> Result<Wanted, str> {
+    let project = text_of(given, "project") ?? ""
+    let thread = text_of(given, "thread") ?? ""
+    let environment = text_of(given, "environment") ?? ""
+    for name in ["model", "effort"] {
+        if text_of(given, name) is .Some(x) { if !plain_choice(x) { return .Err("\"$name\" isn't a name list_agents returns.") } }
+    }
+    let shape = Shape {}
+    let call: gush.core.Call = match tool {
+        "list_agents" => .ListComputers { computer: text_of(given, "computer") ?? "", agent: agent_of(given) }
+        "list_projects" => .ListProjects { skip: number_of(given, "skip") ?? 0 }
+        "list_threads" => .ListThreads { project, status: status_named(text_of(given, "status") ?? ""), skip: number_of(given, "skip") ?? 0 }
+        "start_thread" => .StartThread(gush.core.NewThread {
+            task: text_of(given, "task") ?? ""
+            title: one_line(text_of(given, "title") ?? "", 120)
+            agent: agent_of(given)
+            model: text_of(given, "model") ?? ""
+            effort: text_of(given, "effort") ?? ""
+            computer: text_of(given, "computer") ?? ""
+            project
+            permission: permission_of(given)
+            own_copy: yes_no(given, "own_copy") ?? false
+        })
+        "send_message" => .SendMessage { thread, text: text_of(given, "message") ?? "" }
+        "wait_for_threads" => {
+            let threads: Vec<str> = []
+            for g in given { if g.value is .Names(list) { threads = list.clone() } }
+            .WaitForThreads { threads, all: text_of(given, "until") != .Some("any"), seconds: number_of(given, "seconds") ?? LONGEST_WAIT }
+        }
+        "read_thread" => {
+            shape = Shape { from: number_of(given, "from") ?? 0, length: number_of(given, "length") ?? 2000 }
+            let history = text_of(given, "show") == .Some("history")
+            let part: gush.core.Part = match number_of(given, "entry") {
+                .Some(n) => .Entry { number: n }
+                .None => if history { .History { before: number_of(given, "before") ?? 0 } } else { .Result }
+            }
+            if number_of(given, "before").is_some() && !history { return .Err("\"before\" only goes with show \"history\".") }
+            .ReadThread { thread, part }
+        }
+        "stop_thread" => .StopThread { thread }
+        "read_project" => .ReadProject { project }
+        "change_project" => {
+            let change = gush.core.ProjectChange {
+                agent: agent_of(given), model: text_of(given, "model"), effort: text_of(given, "effort"), permission: permission_of(given)
+                own_copy: yes_no(given, "own_copy"), local: text_of(given, "local_address")
+            }
+            if change == (gush.core.ProjectChange {}) { return .Err("Nothing to change. Pass at least one setting.") }
+            if change.local is .Some(at) { if !web_address(at) { return .Err("\"local_address\" has to start with http:// or https:// and can't hold a user name or password.") } }
+            .ChangeProject { project, change }
+        }
+        "change_project_look" => {
+            let (name, picture) = (text_of(given, "name") ?? "", text_of(given, "picture") ?? "")
+            if name.trim().is_empty() && picture.trim().is_empty() { return .Err("Nothing to change. Pass \"picture\" or \"name\".") }
+            .ChangeLook { project, name: name.trim().clone(), picture: picture.trim().clone() }
+        }
+        "read_site" => .ReadSite { project }
+        "set_up_environment" => {
+            let sign_in: Option<gush.core.SignIn> = match text_of(given, "sign_in") {
+                .Some(w) => .Some(if w == "password" { .Password } else { .Key })
+                .None => .None
+            }
+            let port: Option<str> = match number_of(given, "port") { .Some(n) => .Some("$n"), .None => .None }
+            let change = gush.core.EnvironmentChange {
+                host: text_of(given, "host"), port, user: text_of(given, "user"), root: text_of(given, "folder")
+                url: text_of(given, "address"), sign_in, branch: text_of(given, "branch"), database: yes_no(given, "database")
+                uploads: yes_no(given, "uploads"), pull: yes_no(given, "pull"), build: yes_no(given, "build"), clear_cache: yes_no(given, "clear_cache")
+            }
+            if change == (gush.core.EnvironmentChange {}) { return .Err("Nothing to change. Pass at least one setting.") }
+            // Said now, so the agent can put it right before a person is asked anything.
+            if problem_with(set_up(.None, environment, change)) is .Some(why) { return .Err(why) }
+            .SetUpEnvironment { project, environment, change }
+        }
+        "test_sign_in" => .TestSignIn { project, environment }
+        "trial_run" => .StartRun { project, environment, way: if text_of(given, "way") == .Some("import") { .Import } else { .Deploy }, trial: true }
+        "import_site" => .StartRun { project, environment, way: .Import, trial: false }
+        "deploy_site" => .StartRun { project, environment, way: .Deploy, trial: false }
+        "follow_run" => .FollowRun { project, seconds: number_of(given, "seconds") ?? LONGEST_WAIT }
+        _ => return .Err("Unknown tool.")
+    }
+    .Ok(Wanted { call, shape })
+}

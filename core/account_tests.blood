@@ -1,0 +1,82 @@
+namespace gush.core
+
+const T0: u64 = 1_800_000_000_000
+
+priv fn hours(used: f64, left_ms: u64) -> Limit { Limit { span: .Hours, used, resets_ms: T0 + left_ms } }
+
+test "the colour of a limit depends on the time that has passed" {
+    let hour: u64 = 3_600_000
+    // Half of the time has passed.
+    assert hours(74.0, hour * 5 / 2).heat(T0) == .Plain
+    assert hours(75.0, hour * 5 / 2).heat(T0) == .Warm
+    assert hours(89.9, hour * 5 / 2).heat(T0) == .Warm
+    assert hours(90.0, hour * 5 / 2).heat(T0) == .Hot
+    // Nearly over, so 80% is less than the time that has passed.
+    assert hours(80.0, hour / 4).heat(T0) == .Plain
+    assert hours(95.0, hour / 4).heat(T0) == .Hot
+    // Nobody said when it resets.
+    assert Limit { span: .Week, used: 80.0 }.heat(T0) == .Warm
+    assert Limit { span: .Week, used: 80.0 }.passed(T0) is .None
+}
+
+test "a limit that was reset is empty, and odd numbers stay within the bar" {
+    assert hours(100.0, 0).at(T0) == 0.0
+    assert hours(100.0, 1).at(T0) == 100.0
+    assert hours(130.0, 60_000).at(T0) == 100.0
+    assert hours(0.0 - 4.0, 60_000).at(T0) == 0.0
+    assert hours(10.0, 18_000_000).passed(T0) == .Some(0.0)
+    // Further away than the whole span.
+    assert hours(10.0, 90_000_000).passed(T0) == .Some(0.0)
+}
+
+test "what's used up, and who has room" {
+    let a = AccountLook { agent: .Claude, signed_in: true, limits: [hours(100.0, 60_000), Limit { span: .Week, used: 100.0, resets_ms: T0 + 90_000_000 }], at_ms: T0 }
+    // The one that takes longest counts.
+    assert a.used_up(T0) is .Some(l) && l.span == .Week
+    assert !a.has_room(T0) && a.has_room(T0 + 90_000_000)
+    a.signed_in = false
+    assert !a.has_room(T0 + 90_000_000)
+    assert !AccountLook { agent: .Claude, signed_in: true }.has_room(T0)
+    assert !a.is_old(T0 + LOOK_OLD_MS) && a.is_old(T0 + LOOK_OLD_MS + 1)
+}
+
+test "how long it takes" {
+    for (ms, said) in [(0u64, "1m"), (60_000, "1m"), (60_001, "2m"), (3_600_000, "1h"), (7_800_000, "2h 10m"), (86_400_000, "1d"), (115_200_000, "1d 8h")] { assert left_said(T0, T0 + ms) == said }
+}
+
+test "the time on the clock" {
+    // A Friday, 15:00 where the clock is ten hours ahead.
+    let now: u64 = 1_798_779_600_000
+    let zone: i64 = 36_000_000
+    assert clock_said(now, now + 2_400_000, zone) == "15:40"
+    assert clock_said(now, now + 32_400_000, zone) == "Sat 00:00"
+    assert clock_said(now, now, 0) == "05:00"
+    assert clock_said(now, now, 0 - 21_600_000) == "23:00"
+}
+
+test "names of accounts can't lead to another folder" {
+    for id in ["a1", "a1798500000000", "side-one"] { assert is_account_id(id) }
+    for id in ["", "..", "../x", "a/b", "a b", "a.b", "é"] { assert !is_account_id(id) }
+}
+
+test "accounts in the settings" {
+    let s = Settings {}
+    assert s.accounts_of(.Claude) == [""] && s.account_in_use(.Claude) == ""
+    s.use_account(.Claude, "gone")
+    assert s.account_in_use(.Claude) == ""
+    s.add_account(.Claude, "a1")
+    s.add_account(.Claude, "a1")
+    s.use_account(.Claude, "a1")
+    // The first one can have a name too, and still comes first and once.
+    s.name_account(.Claude, "", " Home ")
+    assert s.accounts_of(.Claude) == ["", "a1"] && s.account_in_use(.Claude) == "a1" && s.account_named(.Claude, "") == "Home"
+    assert s.accounts_of(.Codex) == [""]
+    s.reset(.Agents)
+    assert s.accounts_of(.Claude) == ["", "a1"]
+    s.drop_account(.Claude, "")
+    s.drop_account(.Claude, "a1")
+    assert s.accounts_of(.Claude) == [""] && s.account_in_use(.Claude) == "" && s.account_named(.Claude, "") == "Home"
+    // Settings from before there were accounts.
+    let old = read_settings("{\"theme\":\"Sea\"}")?
+    assert old.usage && old.accounts.is_empty()
+}

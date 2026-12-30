@@ -1,0 +1,65 @@
+/// Small helpers for reading an agent's JSON. What an agent sends is never trusted to have the right shape:
+/// anything missing or odd reads as empty.
+namespace gush.harness
+
+/// The text at `path`, or "" when there is none.
+priv fn text_at(v: std.json.Value, path: [str]) -> str {
+    let at: view std.json.Value = v
+    for key in path { if at.get_view(key) is .Some(next) { at = next } else { return "" } }
+    at.as_str() ?? ""
+}
+
+priv fn number_at(v: std.json.Value, path: [str]) -> u64 {
+    let at: view std.json.Value = v
+    for key in path { if at.get_view(key) is .Some(next) { at = next } else { return 0 } }
+    if at.as_u64() is .Some(n) { return n }
+    let n = at.as_f64() ?? return 0
+    if n > 0.0 { n.to_u64() } else { 0 }
+}
+
+priv fn money_at(v: std.json.Value, path: [str]) -> f64 {
+    let at: view std.json.Value = v
+    for key in path { if at.get_view(key) is .Some(next) { at = next } else { return 0.0 } }
+    at.as_f64() ?? 0.0
+}
+
+priv fn true_at(v: std.json.Value, path: [str]) -> bool {
+    let at: view std.json.Value = v
+    for key in path { if at.get_view(key) is .Some(next) { at = next } else { return false } }
+    at.as_bool() ?? false
+}
+
+/// The JSON at `path`, exactly as it would be written, or "" when there is none.
+priv fn json_at(v: std.json.Value, path: [str]) -> str {
+    let at: view std.json.Value = v
+    for key in path { if at.get_view(key) is .Some(next) { at = next } else { return "" } }
+    if at.is_null() { "" } else { at.encode() }
+}
+
+/// The part at `path` on its own, or null when there is none.
+priv fn part_at(v: std.json.Value, path: [str]) -> std.json.Value {
+    let at: view std.json.Value = v
+    for key in path { if at.get_view(key) is .Some(next) { at = next } else { return std.json.Value.Null } }
+    at.to_owned()
+}
+
+/// The items of the list at `path`.
+priv fn list_at(v: std.json.Value, path: [str]) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let at: view std.json.Value = v
+    for key in path { if at.get_view(key) is .Some(next) { at = next } else { return out } }
+    if !at.is_array() { return out }
+    for i in 0..at.len() { if at.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+/// The first of `keys` that holds some text.
+priv fn any_text(v: std.json.Value, keys: [str]) -> str {
+    for key in keys {
+        let found = text_at(v, [key.clone()])
+        if !found.is_empty() { return found }
+    }
+    ""
+}
+
+priv fn quoted(text: str) -> str { std.json.encode(text) }

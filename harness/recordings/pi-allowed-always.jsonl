@@ -1,0 +1,170 @@
+{"way":"to","msg":{"id":"1","type":"get_state"}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-1","method":"setStatus","statusKey":"gush","statusText":"asks:all"}}
+{"way":"from","msg":{"id":"1","type":"response","command":"get_state","success":true,"data":{"model":{"type":"chat","id":"nvidia/nemotron-3.5-lightning:free","name":"NVIDIA: Nemotron 3.5 Lightning (free)","api":"openai-completions","provider":"openrouter","reasoning":true,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":1000000,"maxTokens":65536},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"id-2","autoCompactionEnabled":true,"messageCount":0,"pendingMessageCount":0}}}
+{"way":"to","msg":{"id":"2","type":"prompt","message":"Create a file called tide.txt with the two lines \"high\" and \"low\" using your write tool, then use your edit tool to change \"low\" to \"ebb\", then use your bash tool to run exactly: ls. Then answer with one short sentence."}}
+{"way":"from","msg":{"id":"2","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}}
+{"way":"from","msg":{"type":"agent_start"}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Create a file called tide.txt with the two lines \"high\" and \"low\" using your write tool, then use your edit tool to change \"low\" to \"ebb\", then use your bash tool to run exactly: ls. Then answer with one short sentence."}]}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Create a file called tide.txt with the two lines \"high\" and \"low\" using your write tool, then use your edit tool to change \"low\" to \"ebb\", then use your bash tool to run exactly: ls. Then answer with one short sentence."}]}}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"pending"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"The"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" user wants me"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to:\n\n1"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Create a"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" file called"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" tide.txt with"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" two"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" lines \"high"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\" and \""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"low\""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" using write tool"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":".\n2."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Use edit tool"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to change \""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"low\" to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"ebb\"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\n3. Use"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" bash tool to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" run exactly:"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" ls.\n4"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Then answer"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with one short"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" sentence.\n\nI"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" need to output"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" using"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" the tools"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" in"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" order. First"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":", write"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" tide"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":".txt with content"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"high\\n"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"low\". Then"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" edit"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to replace"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"low\""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" with \"ebb"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\". Then bash"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" ls. Then"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" answer with a"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" short sentence."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\n\nLet"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"'s do that"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"call-3","toolName":"write"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":"{\"path\": \"tide.txt\", \"content\": \"high\\nlow\"}"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"The user wants me to:\n\n1. Create a file called tide.txt with two lines \"high\" and \"low\" using write tool.\n2. Use edit tool to change \"low\" to \"ebb\".\n3. Use bash tool to run exactly: ls.\n4. Then answer with one short sentence.\n\nI need to output using the tools in order. First, write tide.txt with content \"high\\nlow\". Then edit to replace \"low\" with \"ebb\". Then bash ls. Then answer with a short sentence.\n\nLet's do that."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":{"type":"toolCall","id":"call-3","name":"write","arguments":{"path":"tide.txt","content":"high\nlow"}}}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"The user wants me to:\n\n1. Create a file called tide.txt with two lines \"high\" and \"low\" using write tool.\n2. Use edit tool to change \"low\" to \"ebb\".\n3. Use bash tool to run exactly: ls.\n4. Then answer with one short sentence.\n\nI need to output using the tools in order. First, write tide.txt with content \"high\\nlow\". Then edit to replace \"low\" with \"ebb\". Then bash ls. Then answer with a short sentence.\n\nLet's do that."},{"type":"toolCall","id":"call-3","name":"write","arguments":{"path":"tide.txt","content":"high\nlow"}}],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":2109,"output":150,"cacheRead":2112,"cacheWrite":0,"reasoning":111,"totalTokens":4371,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":true}},"stopReason":"toolUse","rawStopReason":"tool_calls","durationMs":2578,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"tool_execution_start","toolCallId":"call-3","toolName":"write","args":{"path":"tide.txt","content":"high\nlow"}}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-4","method":"select","title":"{\"gush\":{\"step\":\"call-3\",\"tool\":\"write\",\"outside\":false,\"input\":{\"path\":\"tide.txt\",\"content\":\"high\\nlow\"}}}","options":["once","always","no"]}}
+{"way":"to","msg":{"type":"extension_ui_response","id":"id-4","value":"once"}}
+{"way":"from","msg":{"type":"tool_execution_end","toolCallId":"call-3","toolName":"write","result":{"content":[{"type":"text","text":"Successfully wrote to tide.txt"}]},"isError":false,"durationMs":3}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"toolResult","toolCallId":"call-3","toolName":"write","content":[{"type":"text","text":"Successfully wrote to tide.txt"}],"isError":false,"durationMs":3}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"toolResult","toolCallId":"call-3","toolName":"write","content":[{"type":"text","text":"Successfully wrote to tide.txt"}],"isError":false,"durationMs":3}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"pending"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Now"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" edit \""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"low\" to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"ebb\"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Use edit tool"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Need to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" match"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" exact"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" text"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"low\"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" But"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" the file has"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" two lines:"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"high\\n"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"low\"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" The \"low"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\" appears on"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" second line."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" I'll edit"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" old"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Text \""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"low\" to"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" new"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Text \"ebb"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"\". Must ensure"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" unique"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" match"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". There"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"'s only one"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"low\"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Let"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"'s do edit"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"call-5","toolName":"edit"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":"{\"path\": \"tide.txt\", \"edits\": [{\"oldText\": \"low\", \"newText\": \"ebb\"}]}"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"Now edit \"low\" to \"ebb\". Use edit tool. Need to match exact text \"low\". But the file has two lines: \"high\\nlow\". The \"low\" appears on second line. I'll edit oldText \"low\" to newText \"ebb\". Must ensure unique match. There's only one \"low\". Let's do edit."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":{"type":"toolCall","id":"call-5","name":"edit","arguments":{"path":"tide.txt","edits":[{"oldText":"low","newText":"ebb"}]}}}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Now edit \"low\" to \"ebb\". Use edit tool. Need to match exact text \"low\". But the file has two lines: \"high\\nlow\". The \"low\" appears on second line. I'll edit oldText \"low\" to newText \"ebb\". Must ensure unique match. There's only one \"low\". Let's do edit."},{"type":"toolCall","id":"call-5","name":"edit","arguments":{"path":"tide.txt","edits":[{"oldText":"low","newText":"ebb"}]}}],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":169,"output":125,"cacheRead":4224,"cacheWrite":0,"reasoning":73,"totalTokens":4518,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":true}},"stopReason":"toolUse","rawStopReason":"tool_calls","durationMs":1573,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"tool_execution_start","toolCallId":"call-5","toolName":"edit","args":{"path":"tide.txt","edits":[{"oldText":"low","newText":"ebb"}]}}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-6","method":"select","title":"{\"gush\":{\"step\":\"call-5\",\"tool\":\"edit\",\"outside\":false,\"input\":{\"path\":\"tide.txt\",\"edits\":[{\"oldText\":\"low\",\"newText\":\"ebb\"}]}}}","options":["once","always","no"]}}
+{"way":"to","msg":{"type":"extension_ui_response","id":"id-6","value":"always"}}
+{"way":"from","msg":{"type":"tool_execution_end","toolCallId":"call-5","toolName":"edit","result":{"content":[{"type":"text","text":"Successfully replaced 1 block(s) in tide.txt."}],"details":{"diff":" 1 high\n-2 low\n+2 ebb","patch":"--- tide.txt\n+++ tide.txt\n@@ -1,2 +1,2 @@\n high\n-low\n\\ No newline at end of file\n+ebb\n\\ No newline at end of file\n","firstChangedLine":2}},"isError":false,"durationMs":3}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"toolResult","toolCallId":"call-5","toolName":"edit","content":[{"type":"text","text":"Successfully replaced 1 block(s) in tide.txt."}],"details":{"diff":" 1 high\n-2 low\n+2 ebb","patch":"--- tide.txt\n+++ tide.txt\n@@ -1,2 +1,2 @@\n high\n-low\n\\ No newline at end of file\n+ebb\n\\ No newline at end of file\n","firstChangedLine":2},"isError":false,"durationMs":3}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"toolResult","toolCallId":"call-5","toolName":"edit","content":[{"type":"text","text":"Successfully replaced 1 block(s) in tide.txt."}],"details":{"diff":" 1 high\n-2 low\n+2 ebb","patch":"--- tide.txt\n+++ tide.txt\n@@ -1,2 +1,2 @@\n high\n-low\n\\ No newline at end of file\n+ebb\n\\ No newline at end of file\n","firstChangedLine":2},"isError":false,"durationMs":3}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"pending"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Now"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" bash ls."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"call-7","toolName":"bash"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"delta":"{\"command\": \"ls\"}"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"Now bash ls."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":{"type":"toolCall","id":"call-7","name":"bash","arguments":{"command":"ls"}}}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Now bash ls."},{"type":"toolCall","id":"call-7","name":"bash","arguments":{"command":"ls"}}],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":321,"output":29,"cacheRead":4224,"cacheWrite":0,"reasoning":4,"totalTokens":4574,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":true}},"stopReason":"toolUse","rawStopReason":"tool_calls","durationMs":784,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"tool_execution_start","toolCallId":"call-7","toolName":"bash","args":{"command":"ls"}}}
+{"way":"from","msg":{"type":"extension_ui_request","id":"id-8","method":"select","title":"{\"gush\":{\"step\":\"call-7\",\"tool\":\"bash\",\"outside\":false,\"input\":{\"command\":\"ls\"}}}","options":["once","always","no"]}}
+{"way":"to","msg":{"type":"extension_ui_response","id":"id-8","value":"once"}}
+{"way":"from","msg":{"type":"tool_execution_update","toolCallId":"call-7","toolName":"bash","args":{"command":"ls"},"partialResult":{"content":[]}}}
+{"way":"from","msg":{"type":"tool_execution_update","toolCallId":"call-7","toolName":"bash","args":{"command":"ls"},"partialResult":{"content":[{"type":"text","text":"tide.txt\n"}],"details":{}}}}
+{"way":"from","msg":{"type":"tool_execution_end","toolCallId":"call-7","toolName":"bash","result":{"content":[{"type":"text","text":"tide.txt\n"}],"structuredContent":{"output":"tide.txt\n","truncated":false,"exit_code":0,"wall_time_seconds":0.1}},"isError":false,"durationMs":70}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"toolResult","toolCallId":"call-7","toolName":"bash","content":[{"type":"text","text":"tide.txt\n"}],"isError":false,"durationMs":70}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"toolResult","toolCallId":"call-7","toolName":"bash","content":[{"type":"text","text":"tide.txt\n"}],"isError":false,"durationMs":70}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"turn_start"}}
+{"way":"from","msg":{"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"pending"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"Now"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" answer with one"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" short sentence."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" I need"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" to respond with"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" a short sentence"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":". Something like"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" \"File tide"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":".txt now"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" contains 'high"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"' and '"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"ebb'.\""}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" But"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" must be one"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" short sentence."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":" Let"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"'s craft."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":1}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"File"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":" tide"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":".txt now contains"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":" “high”"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":" and “ebb"}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"”."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0,"content":"Now answer with one short sentence. I need to respond with a short sentence. Something like \"File tide.txt now contains 'high' and 'ebb'.\" But must be one short sentence. Let's craft."}}}
+{"way":"from","msg":{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"File tide.txt now contains “high” and “ebb”."}}}
+{"way":"from","msg":{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Now answer with one short sentence. I need to respond with a short sentence. Something like \"File tide.txt now contains 'high' and 'ebb'.\" But must be one short sentence. Let's craft."},{"type":"text","text":"File tide.txt now contains “high” and “ebb”."}],"api":"openai-completions","provider":"openrouter","model":"nvidia/nemotron-3.5-lightning:free","usage":{"input":370,"output":57,"cacheRead":4224,"cacheWrite":0,"reasoning":43,"totalTokens":4651,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0,"totalFromProvider":true}},"stopReason":"stop","rawStopReason":"stop","durationMs":895,"thinkingLevel":"low"}}}
+{"way":"from","msg":{"type":"turn_end","message":{},"toolResults":[]}}
+{"way":"from","msg":{"type":"agent_end","messages":[],"willRetry":false}}
+{"way":"from","msg":{"type":"agent_settled","aborted":false}}

@@ -1,0 +1,195 @@
+/// Keeps the lists of models up to date while a window is open. An agent is asked again when its settings, its
+/// logins or its program changed, when someone opens the menu, and now and then for what changed elsewhere.
+namespace gush.engine
+
+struct ModelsJob { agent: gush.core.Agent, account: str, launch: gush.harness.Launch, env: Vec<str>, folder: str, seen: str, force: bool, find: bool = false }
+
+/// `list` is empty-handed when nothing had changed.
+struct ModelsDone { agent: gush.core.Agent, seen: str, list: Option<gush.core.ModelList>, path: str = "" }
+
+/// What the engine knows about one agent's models.
+struct Known { list: gush.core.ModelList, seen: str, checked_ns: u64, asked_ns: u64, busy: bool, force: bool }
+
+/// How often to look for new places programs can be in while an agent is missing: soon when someone wants to choose, and
+/// now and then by itself.
+const PLACES_SOON_NS: u64 = 10_000_000_000
+const PLACES_NS: u64 = 180_000_000_000
+
+const CHECK_NS: u64 = 5_000_000_000
+/// Opening the menu twice in a row doesn't ask twice.
+const FRESH_NS: u64 = 3_000_000_000
+const STALE_NS: u64 = 1_800_000_000_000
+const ASK_NS: u64 = 40_000_000_000
+/// Said nothing more for this long: then what it said may be all.
+const SAID_ALL_NS: u64 = 2_500_000_000
+const MOST_LIST: u64 = 16_777_216
+
+const LISTED: [gush.core.Agent; 6] = [.Claude, .Codex, .OpenCode, .OhMyPi, .Pi, .Antigravity]
+
+fn models_task(jobs: std.sync.Channel<ModelsJob>, done: std.sync.Channel<ModelsDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let path = ""
+    if j.find {
+        path = path_now(j.folder, j.env)
+        j.env = with_path(j.env, path)
+    }
+    // Files are still looked at where they are without Gush: an account's settings are copies of those.
+    let seen = looks_of(j)
+    if !j.force && seen == j.seen { let _ = done.send(ModelsDone { agent: j.agent, seen, list: .None, path }) } else {
+        let list = ask_models(j)
+        // Asking can touch the agent's own files, and that mustn't count as a change.
+        let _ = done.send(ModelsDone { agent: j.agent, seen: looks_of(j), list: .Some(list), path })
+    }
+    waker.wake()
+}
+
+fn home_of(env: Vec<str>) -> str { env_value(env, if on_windows() { "USERPROFILE" } else { "HOME" }) }
+
+/// When each file that matters was last changed, as one piece of text to compare.
+priv fn looks_of(j: ModelsJob) -> str needs { std.sys.Fs } {
+    let files = [gush.link.join(home_of(j.env), f) for f in gush.harness.model_files(j.agent)]
+    match try find_program(j.launch, j.env) {
+        .Ok(f) => { files.push(f.program.clone()); if f.args.len() > j.launch.args.len() { files.push(f.args[0].clone()) } },
+        .Err(_) => return "missing",
+    }
+    let out = ""
+    for f in files { out.push(if (try std.sys.Fs.stat(f)) is .Ok(s) { "${s.modified.ns}/${s.len} " } else { "- " }) }
+    out
+}
+
+priv fn ask_models(j: ModelsJob) -> gush.core.ModelList needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let none = gush.core.ModelList { agent: j.agent }
+    let text = hear_models(j) catch { Trouble { why } => { none.problem = "${why[0..1].upper()}${why[1..why.len()]}."; return none } }
+    let list = gush.harness.read_models(j.agent, text)
+    if list.models.is_empty() { none.problem = "${j.agent.title()} didn't say which models it has."; return none }
+    // Its settings only say something about the agent itself, not about a stand-in for it.
+    let own = j.launch.program == gush.harness.models_command(j.agent).program
+    for f in if own { gush.harness.usual_files(j.agent) } else { [] } {
+        let bytes = std.sys.Fs.read_regular_bounded(gush.link.join(home_of(j.env), f), 4_194_304) catch { std.sys.IoError { .. } => continue }
+        let (model, effort) = gush.harness.usual_model(j.agent, f, std.text.from_utf8_lossy(bytes.view_of()))
+        if model.is_empty() { continue }
+        // Antigravity keeps the name of its model, not its id.
+        for m in list.models { if m.name == model { model = m.id.clone() } }
+        if list.find(model) is .None {
+            // Codex can be told to use one that isn't in its own list. The others can't.
+            if j.agent != .Codex { continue }
+            list.models.push(gush.core.Model { id: model.clone(), name: model.clone() })
+        }
+        list.usual = model
+        if !effort.is_empty() { list.effort = effort }
+        break
+    }
+    list
+}
+
+priv fn hear_models(j: ModelsJob) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let child = start_program(j.launch, j.folder, j.folder, account_env(j.folder, j.env, j.agent, j.account)?)?
+    let until = std.sys.Clock.now() + ASK_NS
+    let ask = gush.harness.models_question(j.agent)
+    if !ask.is_empty() { (try child.write_all(std.bytes.of_str(ask))).ok() ?? () }
+    child.close_stdin()
+    let said = std.bytes.Bytes.new()
+    let late = false
+    let heard: u64 = 0
+    let since = std.sys.Clock.now()
+    loop {
+        // Some say it all and then never end.
+        if said.len() != heard { heard = said.len(); since = std.sys.Clock.now() }
+        else if heard > 0 && since > 0 && std.sys.Clock.now() > since + SAID_ALL_NS {
+            since = 0
+            if !gush.harness.read_models(j.agent, std.text.from_utf8_lossy(said.view_of())).models.is_empty() { break }
+        }
+        if std.sys.Clock.now() > until || said.len() > MOST_LIST { late = true; break }
+        match try child.read_stdout_within(mut said, 200_000_000) {
+            .Ok(0) => break,
+            .Ok(_) => {},
+            .Err(e) => if !(e.kind is .TimedOut) { break },
+        }
+    }
+    end_program(move child)
+    if late { fail Trouble { why: "${j.agent.title()} took too long to say which models it has" } }
+    std.text.from_utf8_lossy(said.view_of())
+}
+
+// The engine's side
+
+priv fn lists_path(data: str) -> str { gush.link.join(data, "models.json") }
+
+fn read_lists(data: str) -> Vec<Known> needs { std.sys.Fs } {
+    let kept = (try std.json.decode<Vec<gush.core.ModelList>>(std.sys.Fs.read_text(lists_path(data)) ?? "[]")).ok() ?? []
+    let out: Vec<Known> = []
+    for a in LISTED {
+        let list = gush.core.ModelList { agent: a }
+        for k in kept { if k.agent == a { list = k.clone() } }
+        out.push(Known { list, seen: "", checked_ns: 0, asked_ns: 0, busy: false, force: false })
+    }
+    out
+}
+
+/// Tells a new window what's known, or that someone opened the menu for `agent`.
+fn Hub.tell_models(mut h: Hub, conn: u64, agent: Option<gush.core.Agent>, now: u64) {
+    if agent is .Some(a) {
+        for k in mut h.known { if k.list.agent == a && (k.asked_ns == 0 || now > k.asked_ns + FRESH_NS) { k.force = true } }
+        return
+    }
+    for k in h.known.clone() { if !k.list.models.is_empty() || !k.list.problem.is_empty() { h.say(conn, .Models { list: k.list.clone() }) } }
+}
+
+fn Hub.next_look<T: Speaks>(mut h: Hub, now: u64) -> Option<ModelsJob> {
+    if h.stopping || !h.watched() { return .None }
+    for i in 0..h.known.len() {
+        let k = h.known[i].clone()
+        if k.busy || !(k.force || k.checked_ns == 0 || now >= k.checked_ns + CHECK_NS) { continue }
+        h.known[i].busy = true
+        h.known[i].force = false
+        let missing = k.seen == "missing"
+        if missing && h.places_ns == 0 { h.places_ns = now }
+        let find = missing && now > h.places_ns + (if k.force { PLACES_SOON_NS } else { PLACES_NS })
+        if find { h.places_ns = now }
+        let force = k.force || (k.asked_ns > 0 && now > k.asked_ns + STALE_NS)
+        return .Some(ModelsJob { agent: k.list.agent, account: h.account_of(k.list.agent), launch: Speaks.models<T>(k.list.agent), env: h.env.clone(), folder: h.data.clone(), seen: k.seen.clone(), force, find })
+    }
+    .None
+}
+
+fn Hub.watched(h: Hub) -> bool {
+    for i in 0..h.conns.len_linear() { if h.conns[i].is_open() { return true } }
+    h.wants_lists()
+}
+
+/// When the next look is due, for the engine's nap.
+fn Hub.look_due(h: Hub) -> Option<u64> {
+    if !h.watched() { return .None }
+    let due: Option<u64> = .None
+    for k in h.known { if !k.busy { let at = if k.force { 0 } else { k.checked_ns + CHECK_NS }; due = .Some(std.num.min(due ?? at, at)) } }
+    due
+}
+
+fn with_path(env: Vec<str>, path: str) -> Vec<str> {
+    let out = [e.clone() for e in env if !sets(e, "PATH")]
+    out.push("PATH=$path")
+    out
+}
+
+fn Hub.look_done(mut h: Hub, d: ModelsDone, now: u64) needs { std.sys.Fs } {
+    if !d.path.is_empty() && d.path != env_value(h.env, "PATH") {
+        // There are new places. What's missing may be in one of them, and what starts from now on needs them too.
+        h.env = with_path(h.env, d.path)
+        for k in mut h.known { if k.seen == "missing" && k.list.agent != d.agent { k.force = true } }
+    }
+    for i in 0..h.known.len() {
+        if h.known[i].list.agent != d.agent { continue }
+        h.known[i].busy = false
+        h.known[i].checked_ns = now
+        h.known[i].seen = d.seen.clone()
+        let .Some(list) = d.list else { return }
+        h.known[i].asked_ns = now
+        // An agent that's there but didn't answer this once still has the models it had.
+        if list.models.is_empty() && !h.known[i].list.models.is_empty() && d.seen != "missing" { return }
+        if list == h.known[i].list { return }
+        h.known[i].list = list.clone()
+        for c in 0..h.conns.len_linear() { if h.conns[c].is_open() { h.say(c, .Models { list: list.clone() }) } }
+        std.sys.Fs.write_atomic(lists_path(h.data), std.bytes.of_str(std.json.encode([k.list.clone() for k in h.known]))) ?? ()
+        return
+    }
+}

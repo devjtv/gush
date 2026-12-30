@@ -1,0 +1,30 @@
+namespace gush.terminal
+
+test "the computer comes from --on or from a thread's name" {
+    let known: Vec<str> = ["hub"]
+    assert where_to(["ls", "--on", "hub"], known)? == Where { on: "hub", words: ["ls"] }
+    assert where_to(["wait", "--on=hub", "t3"], known)? == Where { on: "hub", words: ["wait", "t3"] }
+    assert where_to(["wait", "HUB/t3", "hub/t4"], known)? == Where { on: "hub", words: ["wait", "t3", "t4"] } || where_to(["wait", "HUB/t3", "hub/t4"], known)?.words == ["wait", "t3", "t4"]
+    // What isn't a computer or a thread stays what it is, and so does everything after --.
+    for words in [["new", "see src/t3"], ["new", "other/t3"], ["new", "hub/tests"]] { assert where_to([w.clone() for w in words], known)?.on.is_empty() }
+    assert where_to(["new", "--", "--on", "hub"], known)?.on.is_empty()
+    assert (try where_to(["ls", "--on"], known)) is .Err(_)
+    assert (try where_to(["wait", "t1", "hub/t2"], known)) is .Err(Wrong { why }) && why.contains("each computer")
+    assert (try where_to(["ls", "--on", "a", "--on", "b"], known)) is .Err(_)
+}
+
+test "folders are meant for the other computer" {
+    let bash = "C:\\Program Files\\Git\\usr\\bin\\bash.exe"
+    assert paths_there(["project", "add", "C:/Program Files/Git/home/me/ferry"], "C:\\Users\\me", bash) == ["project", "add", "/home/me/ferry"]
+    assert paths_there(["project", "add", "C:/Program Files/Git/home/me/ferry"], "C:\\Users\\me", "C:\\Program Files\\Git\\bin\\bash.exe") == ["project", "add", "/home/me/ferry"]
+    assert paths_there(["new", "--project", "C:/Users/me/code/ferry", "C:/Users/me/x is broken"], "C:\\Users\\me", bash) == ["new", "--project", "~/code/ferry", "C:/Users/me/x is broken"]
+    assert paths_there(["new", "--project=/home/me/ferry", "x"], "/home/me", "") == ["new", "--project=~/ferry", "x"]
+    assert paths_there(["new", "-C", "/home/other", "x"], "/home/me", "") == ["new", "-C", "/home/other", "x"]
+}
+
+test "what a computer says about itself" {
+    let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF"
+    assert read_seen("Welcome\nLinux x86_64\n$sum  /home/me/.local/bin/gush\n") is .Some(s) && s.system == "linux" && s.chip == "x64" && s.sum.starts_with("0123") && s.sum.ends_with("abcdef")
+    assert read_seen("Darwin arm64\n") is .Some(s) && s == Seen { system: "mac", chip: "arm64", sum: "" }
+    assert read_seen("'uname' is not recognized\n") is .None
+}

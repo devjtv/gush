@@ -1,0 +1,282 @@
+/// Pictures in the chat: what an agent looked at, and what you send along. They're read and made smaller beside the
+/// window, so a large one never holds it up, and only those on screen are kept: the window holds 256 at most.
+namespace gush
+
+/// One that can be shown. `size` is `.None` until a file of yours has been read.
+pub struct Shot { pub key: str, pub label: str, pub from: ShotFrom, pub size: Option<(u64, u64)> }
+
+pub enum ShotFrom {
+    /// A file on this computer.
+    File(str)
+    /// The engine's copy, by its thread's place in the list.
+    Kept { thread: u64, name: str }
+}
+
+/// What the task beside the window is asked to draw: a file, or the bytes that came from an engine.
+pub struct ShotAsk { pub key: str, pub path: str = "", pub data: str = "", pub most: u64 }
+
+/// A drawn one. Without pixels it can't be shown.
+pub struct Drawn { pub key: str, pub w: u64 = 0, pub h: u64 = 0, pub pixels: Vec<u8> = [] }
+
+struct Held { key: str, id: ui.ImageId, w: u64, h: u64 }
+
+/// The pictures that are ready.
+pub struct Shots { held: Vec<Held> = [], asked: Vec<str> = [] }
+
+/// As large as they get in a chat, and when one is opened.
+const SMALL_SIDE: u64 = 760
+const LARGE_SIDE: u64 = 1600
+/// The most that are kept while others are wanted.
+priv const MOST_HELD: u64 = 60
+/// The newest of a chat that are kept ready.
+priv const MOST_EACH: u64 = 30
+const LARGE: str = "large:"
+
+pub fn picture_key(thread: str, name: str) -> str { "$thread/$name" }
+
+fn Shots.find(p: Shots, key: str) -> Option<u64> { p.held.find_index({ h => h.key == key }) }
+
+/// Whether it turned out not to be a picture.
+fn Shots.no_good(p: Shots, key: str) -> bool { if p.find(key) is .Some(i) { p.held[i].w == 0 } else { false } }
+
+priv fn of_file(s: State, path: str) -> Shot {
+    let key = "file:$path"
+    let size: Option<(u64, u64)> = if s.shots.find(key) is .Some(i) { .Some((s.shots.held[i].w, s.shots.held[i].h)) } else { .None }
+    Shot { key, label: gush.core.folder_name(path), from: .File(path.clone()), size }
+}
+
+/// The pictures among some files, without those that can't be read.
+fn State.shots_of(s: State, files: Vec<str>) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    for f in files { if gush.core.is_picture(f) { let one = of_file(s, f); if !s.shots.no_good(one.key) { out.push(move one) } } }
+    out
+}
+
+/// What the agent looked at in one go.
+fn State.shots_in(s: State, thread: u64, steps: [gush.core.Step]) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    for x in steps {
+        let size = gush.core.picture_size(x.picture) ?? continue
+        let key = picture_key(s.threads[thread].id, x.picture)
+        if !s.shots.no_good(key) { out.push(Shot { key, label: gush.core.folder_name(x.what), from: .Kept { thread, name: x.picture.clone() }, size: .Some(size) }) }
+    }
+    out
+}
+
+/// Everything on screen that has pictures.
+fn State.wanted_shots(s: State) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    if s.page == .New { for x in s.shots_of(s.fresh.files) { out.push(x.clone()) } }
+    if s.page != .Threads { return out }
+    for t in s.panes {
+        for x in s.shots_of(s.threads[t].files) { out.push(x.clone()) }
+        let n: u64 = 0
+        let i = s.threads[t].items.len()
+        while i > 0 && n < MOST_EACH {
+            i -= 1
+            let some = match s.threads[t].items[i] {
+                .Steps { steps, .. } => s.shots_in(t, steps.view_of())
+                .You { text } => s.shots_of(gush.core.without_files(text).1)
+                _ => []
+            }
+            n += some.len()
+            for x in some { out.push(x.clone()) }
+        }
+    }
+    out
+}
+
+/// Asks for what's missing and takes in what came. True while something is still on its way.
+pub fn State.look_after_shots(mut s: State, host: u64, asks: std.sync.Channel<ShotAsk>) -> bool needs { ui.WindowHost } {
+    s.keep_shots(host, s.wanted_shots())
+    s.ask_shots(asks)
+}
+
+fn State.ask_shots(mut s: State, asks: std.sync.Channel<ShotAsk>) -> bool {
+    for (key, data) in std.mem.take(mut s.came_shots) {
+        if data.is_empty() {
+            // It's gone.
+            s.shots.asked.retain({ k => k != key && k != "$LARGE$key" })
+            if s.shots.find(key) is .None { s.shots.held.push(Held { key: key.clone(), id: ui.ImageId.none(), w: 0, h: 0 }) }
+            continue
+        }
+        let large = "$LARGE$key"
+        if s.shots.asked.contains(large) { let _ = asks.send(ShotAsk { key: large, data: data.clone(), most: LARGE_SIDE }) }
+        if s.shots.asked.contains(key) { let _ = asks.send(ShotAsk { key: key.clone(), data: data.clone(), most: SMALL_SIDE }) }
+    }
+    for x in s.wanted_shots() { s.ask_shot(x, x.key, SMALL_SIDE, asks) }
+    if s.over == .Picture && s.viewing.at < s.viewing.all.len() {
+        let x = s.viewing.all[s.viewing.at].clone()
+        s.ask_shot(x, "$LARGE${x.key}", LARGE_SIDE, asks)
+    }
+    !s.shots.asked.is_empty()
+}
+
+priv fn State.ask_shot(mut s: State, x: Shot, key: str, most: u64, asks: std.sync.Channel<ShotAsk>) {
+    if s.shots.find(key) is .Some(_) || s.shots.asked.contains(key) { return }
+    match x.from {
+        .File(path) => { let _ = asks.send(ShotAsk { key: key.clone(), path: path.clone(), most }) }
+        .Kept { thread, name } => {
+            let on = s.threads[thread].computer
+            // It's asked for again once that computer is back.
+            if on > 0 && !s.far[on - 1].ready { return }
+            s.ask_on(on, .Picture { thread: s.threads[thread].id.clone(), name: name.clone() })
+        }
+    }
+    s.shots.asked.push(key.clone())
+}
+
+/// Gives the window the pictures that were drawn. Ones that aren't wanted any more make room.
+fn State.keep_shots(mut s: State, host: u64, wanted: Vec<Shot>) needs { ui.WindowHost } {
+    for d in std.mem.take(mut s.drawn_shots) {
+        s.shots.asked.retain({ k => k != d.key })
+        let at = s.shots.find(d.key)
+        if at is .None && s.shots.held.len() >= MOST_HELD { at = s.shots.held.find_index({ h => !wanted.any({ x => h.key == x.key }) && !(h.key == d.key) }) }
+        let id = if at is .Some(i) { s.shots.held[i].id } else { ui.ImageId.none() }
+        if d.w > 0 { id = put(host, id, d.pixels.view_of(), d.w, d.h) }
+        let one = Held { key: d.key.clone(), id, w: if id.is_none() { 0 } else { d.w }, h: d.h }
+        if at is .Some(i) { s.shots.held[i] = one } else { s.shots.held.push(one) }
+    }
+}
+
+/// Reads and draws pictures beside the window, one after the other.
+pub fn draw_shots(asks: std.sync.Channel<ShotAsk>, news: std.sync.Channel<News>) needs { std.sys.Fs } {
+    while (try asks.recv()) is .Ok(a) { let _ = news.send(.Drew(draw_shot(a))) }
+}
+
+priv fn opened(bytes: [u8]) -> Option<image.Image> { (try image.decode(bytes, image.Caps { max_pixels: 60_000_000 })).ok() }
+
+pub fn draw_shot(a: ShotAsk) -> Drawn needs { std.sys.Fs } {
+    let none = Drawn { key: a.key.clone() }
+    let whole: image.Image = if a.path.is_empty() {
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(a.data), .Standard) catch { std.Malformed { .. } => return none }
+        opened(bytes.view_of()) ?? return none
+    } else {
+        let bytes = std.sys.Fs.read_regular_bounded(a.path, 60_000_000) catch { std.sys.IoError { .. } => return none }
+        opened(bytes.view_of()) ?? return none
+    }
+    let (w, h) = gush.core.fitted(whole.w.to_f32(), whole.h.to_f32(), a.most.to_f32(), a.most.to_f32())
+    if w.to_u32() < whole.w { whole = image.resample(whole, w.to_u32(), h.to_u32(), .Lanczos) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return none } }
+    Drawn { key: a.key.clone(), w: whole.w.to_u64(), h: whole.h.to_u64(), pixels: whole.pixels.clone() }
+}
+
+// In the chat
+
+/// How large one alone and one of several can be.
+priv const ALONE: (f32, f32) = (280.0, 180.0)
+priv const BESIDE: (f32, f32) = (160.0, 104.0)
+priv const SHOT_GAP: f32 = 8.0
+/// More than this are only counted.
+priv const SHOTS_SHOWN: u64 = 8
+
+/// A few pictures in rows. A press opens one large. `to_end` puts them at the right.
+fn shot_rows(s: State, mut v: ui.View<Msg>, all: Vec<Shot>, room: f32, to_end: bool) {
+    let l = s.look
+    let most = if all.len() == 1 { ALONE } else { BESIDE }
+    let n = std.num.min(all.len(), SHOTS_SHOWN)
+    let rows: Vec<Vec<(u64, f32, f32)>> = []
+    let used = room + 1.0
+    for i in 0..n {
+        let (pw, ph) = all[i].size ?? (640, 480)
+        // Pictures of a screen with fine pixels show at half their size. The smallest still have to be pressed.
+        let (w, h) = gush.core.fitted(pw.to_f32(), ph.to_f32(), std.num.min(most.0, room), most.1)
+        if used + w > room { rows.push([]); used = 0.0 }
+        used += w + SHOT_GAP
+        let last = rows.len() - 1
+        rows[last].push((i, w, h))
+    }
+    v.col("shots", ui.Box { w: .Fixed { pt: room }, gap: SHOT_GAP, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for r in 0..rows.len() {
+            v.row_ix(r, ui.Box { w: .Fixed { pt: room }, align: .Start, justify: if to_end { .End } else { .Start }, gap: SHOT_GAP }) { mut v =>
+                for (i, w, h) in rows[r] { shot(s, mut v, all, i, w, h) }
+                if all.len() > n && r + 1 == rows.len() {
+                    v.row("more", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.06)) }) }) { mut v =>
+                        v.on_click(.View { all: all.clone(), at: n })
+                        v.describe_label("Show the other ${all.len() - n} pictures")
+                        v.text_box("t", "and ${all.len() - n} more", .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn shot(s: State, mut v: ui.View<Msg>, all: Vec<Shot>, i: u64, w: f32, h: f32) {
+    let l = s.look
+    let frame = v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(l.line), bg: .Some(l.tint(l.sheet, 0.04)), clip_children: true, animate: true, transition: .Curve(TOUCH.enter), hover_bg: .Some(l.tint(l.sheet, 0.10)) })
+    v.row("s$i", ui.Box { w: .Fixed { pt: std.num.max(24.0, w) + 2.0 }, h: .Fixed { pt: std.num.max(24.0, h) + 2.0 }, align: .Center, justify: .Center, style: frame }) { mut v =>
+        v.on_click(.View { all: all.clone(), at: i })
+        v.describe_label("Open ${all[i].label}")
+        shot_image(s, mut v, all[i].key, w, h)
+    }
+}
+
+/// The picture itself, once it's there.
+fn shot_image(s: State, mut v: ui.View<Msg>, key: str, w: f32, h: f32) {
+    let at = s.shots.find(key) ?? return
+    if s.shots.held[at].w == 0 { return }
+    v.image_styled("img", ui.Size { w, h }, s.shots.held[at].id, v.style(arrives(ui.Style { radius: 8.0 })))
+    v.decorative()
+}
+
+// Opened large
+
+/// The pictures that are open, and which one is in view.
+pub struct Viewing { pub all: Vec<Shot> = [], pub at: u64 = 0 }
+
+/// Goes to the one before or after, and round at the ends.
+pub fn State.view_next(mut s: State, on: bool) {
+    let n = s.viewing.all.len()
+    if s.over != .Picture || n < 2 { return }
+    s.viewing.at = (s.viewing.at + if on { 1 } else { n - 1 }) % n
+}
+
+fn viewer(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
+    let l = s.look
+    if s.viewing.at >= s.viewing.all.len() { return }
+    let live = s.over == .Picture
+    let one = s.viewing.all[s.viewing.at].clone()
+    let several = s.viewing.all.len() > 1
+    let large = "$LARGE${one.key}"
+    // The small one stands in until the large one is ready, in the same place.
+    let from = if s.shots.find(large) is .Some(_) && !s.shots.no_good(large) { large } else { one.key.clone() }
+    let (pw, ph) = one.size ?? (if s.shots.find(from) is .Some(i) { (s.shots.held[i].w, s.shots.held[i].h) } else { (640, 480) })
+    let real = if s.shots.find(large) is .Some(i) && s.shots.held[i].w > 0 { (s.shots.held[i].w, s.shots.held[i].h) } else { (pw, ph) }
+    let (iw, ih) = gush.core.fitted(real.0.to_f32(), real.1.to_f32(), w - 150.0, h - 130.0)
+    let dim = v.style(ui.Style { overlay: true, opacity: seen, blocks_input: live, bg: .Some(ui.Color.from_rgb(if l.dark { 0x060608 } else { 0x1c1c20 }, 0.86)) })
+    let white = ui.Color.from_rgb(0xffffff, 0.92)
+    v.col("over", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, gap: 14.0, style: dim }) { mut v =>
+        if live { v.on_click(.CloseOver) }
+        v.key(.Escape, ui.Mods {}, .CloseOver)
+        if several { v.key(.Right, ui.Mods {}, .ViewNext(true)); v.key(.Left, ui.Mods {}, .ViewNext(false)) }
+        v.describe_label("Close the picture")
+        v.row("mid", ui.Box { w: .Fixed { pt: w }, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
+            if several { turn_button(mut v, "back", false) }
+            v.row("frame", ui.Box { w: .Fixed { pt: iw }, h: .Fixed { pt: ih }, style: v.style(ui.Style { overlay: true, blocks_input: false, radius: 10.0, clip_children: true, scale: 0.97 + 0.03 * seen }) }) { mut v =>
+                if s.shots.find(from) is .Some(i) && s.shots.held[i].w > 0 { v.image_styled("img", ui.Size { w: iw, h: ih }, s.shots.held[i].id, v.style(ui.Style { overlay: true, radius: 10.0 })); v.decorative() }
+            }
+            if several { turn_button(mut v, "on", true) }
+        }
+        let small = ui.Font.sized(13.0, TEXT_MEDIUM)
+        v.row("says", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 10.0 }) { mut v =>
+            v.text_box("n", fit(mut v, one.label, small, w - 240.0), .Hug, .Hug, v.style(ui.Style { font: small, color: .Some(white), overlay: true }))
+            if several { v.text_box("at", "${s.viewing.at + 1} of ${s.viewing.all.len()}", .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(white.with_alpha(0.6)), overlay: true })) }
+        }
+    }
+}
+
+priv fn turn_button(mut v: ui.View<Msg>, key: str, on: bool) {
+    let white = ui.Color.from_rgb(0xffffff, 0.9)
+    v.row(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, overlay: true, blocks_input: false, hover_bg: .Some(white.with_alpha(0.14)) }) }) { mut v =>
+        v.on_click(.ViewNext(on))
+        v.describe_label(if on { "The next picture" } else { "The picture before" })
+        v.canvas("i", ui.Size { w: ICON_PT, h: ICON_PT }) { mut p, _ =>
+            p.set_overlay(true)
+            let st = ui.canvas.StrokeStyle { width: 1.5, ink: white, caps: ui.CAP_ROUND }
+            let (a, b): (f32, f32) = if on { (6.0, 10.0) } else { (10.0, 6.0) }
+            p.line(spot(a, 3.5), spot(b, 8.0), st)
+            p.line(spot(b, 8.0), spot(a, 12.5), st)
+        }
+        v.decorative()
+    }
+}

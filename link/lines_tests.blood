@@ -1,0 +1,57 @@
+namespace gush.link
+
+priv fn all_lines(mut r: LineReader) -> Vec<Line> {
+    let out: Vec<Line> = []
+    while r.next() is .Some(line) { out.push(line.clone()) }
+    out
+}
+
+test "lines come out whole however the bytes were cut" {
+    let text = "{\"a\":1}\r\nsecond ü line\n\nlast"
+    let bytes = std.bytes.of_str(text)
+    for size in [1u64, 2, 3, 7, 100] {
+        let r = LineReader.new(1000)
+        let got: Vec<Line> = []
+        let at: u64 = 0
+        while at < bytes.len() {
+            let end = std.num.min(at + size, bytes.len())
+            r.add(bytes.view_of()[at..end])
+            for l in all_lines(mut r) { got.push(l.clone()) }
+            at = end
+        }
+        let want: Vec<Line> = [.Whole("{\"a\":1}"), .Whole("second ü line"), .Whole("")]
+        assert got == want
+        assert r.rest() == "last"
+    }
+}
+
+test "a line that is too long is dropped once and the next one still arrives" {
+    let r = LineReader.new(10)
+    let got: Vec<Line> = []
+    for _ in 0..1000 {
+        r.add(std.bytes.of_str("0123456789"))
+        for l in all_lines(mut r) { got.push(l.clone()) }
+        assert r.held.len() <= 20
+    }
+    r.add(std.bytes.of_str("end\nshort\n0123456789ab\nok\n"))
+    for l in all_lines(mut r) { got.push(l.clone()) }
+    let want: Vec<Line> = [.TooLong, .Whole("short"), .TooLong, .Whole("ok")]
+    assert got == want
+}
+
+test "messages survive the trip, and unknown fields don't matter" {
+    let setup = gush.core.Setup { thread: "t1", agent: .Codex, folder: "C:\\code \"x\"" }
+    for order in [
+        gush.core.Order.Open(setup), .Send { thread: "t1", id: "m1", text: "two\nlines" },
+        .Answer { thread: "t1", ask: "a", reply: .Always }, .Follow { thread: "t1", after: 7 },
+    ] {
+        let message = ToEngine.Order { order: order.clone() }
+        let line = write_line(message)
+        assert !line.contains("\n")
+        assert read_line<ToEngine>(line) == .Some(message)
+    }
+    assert read_line<ToEngine>("{\"type\":\"Status\",\"new\":[1]}") == .Some(ToEngine.Status)
+    assert read_line<ToEngine>("{\"type\":\"Order\"") is .None
+    assert read_line<ToEngine>("{\"type\":\"Later\"}") is .None
+    assert read_line<gush.core.Setup>("{\"thread\":\"t\",\"agent\":\"Pi\",\"folder\":\"/x\"}") is .Some(s) && s.permission == .AskFirst
+}

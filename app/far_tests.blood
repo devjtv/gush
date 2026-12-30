@@ -1,0 +1,206 @@
+namespace gush
+
+priv fn hub() -> gush.link.FarComputer { gush.link.FarComputer { name: "hub", host: "me@hub" } }
+
+/// A window with the project ferry here, and a computer called hub.
+priv fn with_hub() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry", awake: true }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.obey()
+    s.set_computers([hub()])
+    s
+}
+
+priv fn there(id: str, folder: str) -> gush.core.ListedThread {
+    gush.core.ListedThread { id: id.clone(), number: 1, title: "Far away", folder: folder.clone(), agent: .Claude, model: "m1", permission: "Ask first", at_ms: 4_000_000, last: 3 }
+}
+
+priv fn from_hub(mut s: State, news: gush.core.ListNews) { s.take_far("hub", .Heard(.List { news: news.clone() })) }
+
+test "a project of the same name is one project, and its threads know their computer" {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, projects: [gush.core.ListedProject { folder: "/home/me/Ferry", name: "Ferry" }, gush.core.ListedProject { folder: "/home/me/other", name: "other" }], threads: [there("a", "/home/me/Ferry"), there("b", "/home/me/new")] })
+    assert s.projects.len() == 3 && s.projects[0].places.len() == 1 && s.projects[1].name == "other" && s.projects[1].folder.is_empty() && s.projects[2].name == "new"
+    let a = s.thread_called("a") ?? 99
+    assert s.threads[a].computer == 1 && s.threads[a].project == 0 && s.threads[a].status == .Finished
+    assert s.setup_of(a).folder == "/home/me/Ferry"
+    // Nothing of it goes to the engine here.
+    s.asks = []
+    s.list_ready = true
+    s.send_list()
+    assert !s.asks.any({ x => x is .List { ask, .. } && (ask is .Thread { .. } || ask is .Project { project } && project.name != "ferry") })
+}
+
+test "orders go to the thread's computer" {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, threads: [there("a", "/home/me/ferry")] })
+    assert s.order_goes(.Stop { thread: "a" }) == 1 && s.order_goes(.Stop { thread: "nobody" }) == 0
+    s.far[0].lists = [gush.core.ModelList { agent: .Claude, models: [gush.core.Model { id: "far-one", name: "Far One" }], usual: "far-one" }]
+    s.page = .New
+    s.fresh.project = 0
+    s.move_fresh(1)
+    assert s.fresh.model == "far-one"
+    s.fresh.draft = "hello"
+    update(mut s, .Send(0))
+    let at = s.shown()
+    assert s.threads[at].computer == 1 && s.orders.len() == 3 && s.orders[0] is .Open(setup) && setup.folder == "/home/me/ferry" && setup.model == "far-one"
+    for o in s.orders { assert s.order_goes(o) == 1 }
+}
+
+test "what changes here is told once, and what changes there comes in" {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, threads: [there("a", "/home/me/ferry")] })
+    s.send_far()
+    s.far[0].asks = []
+    let a = s.thread_called("a") ?? 99
+    s.threads[a].title = "New name"
+    s.send_far()
+    s.send_far()
+    assert s.far[0].asks.len() == 1 && s.far[0].asks[0] is .List { ask: .Thread { thread }, change } && thread.title == "New name" && change > 0
+    // Something older arrives before the answer. It doesn't undo what was just changed.
+    from_hub(mut s, gush.core.ListNews { threads: [there("a", "/home/me/ferry")] })
+    assert s.threads[a].title == "New name"
+    let now = there("a", "/home/me/ferry")
+    now.title = "From there"
+    from_hub(mut s, gush.core.ListNews { heard: s.far[0].count, threads: [now] })
+    assert s.threads[a].title == "From there"
+}
+
+test "it's all there again at the next start, before the computer answers" {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, projects: [gush.core.ListedProject { folder: "/home/me/other", name: "other" }], threads: [there("a", "/home/me/ferry")] })
+    let a = s.thread_called("a") ?? 99
+    s.threads[a].draft = "half a mess"
+    let next = begin(Look.graphite(), gush.core.read_desk(s.desk().text())?, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    next.set_computers([hub()])
+    let b = next.thread_called("a") ?? 99
+    assert next.threads[b].draft == "half a mess" && next.threads[b].computer == 1 && next.projects.len() == 2 && next.projects[0].places.len() == 1
+    assert next.known_computers().len() == 2 && !next.computers[1].away.is_empty()
+}
+
+test "a computer that's taken out leaves nothing behind" {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, projects: [gush.core.ListedProject { folder: "/home/me/other", name: "other" }], threads: [there("a", "/home/me/ferry"), there("b", "/home/me/only-there")] })
+    s.set_computers([])
+    assert s.known_computers() == [0] && s.projects.len() == 1 && s.projects[0].places.is_empty()
+    assert !s.is_open(s.thread_called("a") ?? 99) && s.desk().threads.is_empty()
+    // It says something once more before it's gone.
+    from_hub(mut s, gush.core.ListNews { whole: true, threads: [there("z", "/x")] })
+    assert s.thread_called("z") is .None
+}
+
+test "adding a computer goes step by step" {
+    let s = with_hub()
+    update(mut s, .Join(.Typing))
+    update(mut s, .JoinHost("-oProxyCommand=x"))
+    update(mut s, .Join(.Looking))
+    assert s.commands.is_empty() && !s.joining.trouble.is_empty() && s.joining.step == .Typing
+    update(mut s, .JoinOffer("studio"))
+    assert s.commands == [["computer", "add", "studio"]] && s.joining.step == .Looking
+    s.command_ran(["computer", "add", "studio"], false, "studio answers, but Gush isn't there yet. Put it there: gush computer add studio --install")
+    assert s.joining.step == .Bare
+    update(mut s, .Join(.Copying))
+    assert s.commands[1] == ["computer", "add", "studio", "--install"]
+    s.command_ran(["computer", "add", "studio", "--install"], true, "Added studio")
+    assert s.joining.step == .Closed
+    // An answer to something that was cancelled changes nothing.
+    update(mut s, .Join(.Typing))
+    s.command_ran(["computer", "add", "studio"], false, "no")
+    assert s.joining.step == .Typing && s.joining.trouble.is_empty()
+}
+
+test "a project is added on another computer, and a mistake says why" {
+    let s = with_hub()
+    update(mut s, .PlaceOn("hub"))
+    update(mut s, .PlaceIt)
+    assert s.commands.is_empty()
+    update(mut s, .PlaceFolder("~/code/peir"))
+    update(mut s, .PlaceIt)
+    assert s.commands == [["project", "add", "~/code/peir", "--on", "hub"]]
+    s.command_ran(s.commands[0], false, "There's no folder at ~/code/peir.\nThis ran on hub.")
+    assert s.joining.placed == "There's no folder at ~/code/peir." && s.joining.placing == "hub"
+    s.command_ran(s.commands[0], true, "Added")
+    assert s.joining.placing.is_empty()
+}
+
+test "accounts here say nothing about a thread on another computer" {
+    let s = with_hub()
+    s.live = true
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, threads: [there("a", "/home/me/ferry")] })
+    let a = s.thread_called("a") ?? 99
+    s.page = .Threads
+    s.panes = [a]
+    s.take_account(gush.core.AccountLook { agent: .Claude, account: "", signed_out: true, at_ms: 1 })
+    assert s.unusable(s.threads[a]) is .None && s.usage() is .None
+    s.threads[a].cause = .SignIn
+    assert s.unusable(s.threads[a]) == .Some(.SignedOut)
+}
+
+test "a file from this computer never goes with a message to another one" {
+    let s = with_hub()
+    s.live = true
+    s.fresh.computer = 0
+    s.attach(NEW_ONE, "C:\\notes.txt")
+    assert s.fresh.files == ["C:\\notes.txt"]
+    s.move_fresh(s.computer_named("hub"))
+    assert s.fresh.computer > 0 && s.fresh.files.is_empty()
+    s.attach(NEW_ONE, "C:\\notes.txt")
+    assert s.fresh.files.is_empty()
+}
+
+priv fn named_there(folder: str, name: str) -> gush.core.ListedProject { gush.core.ListedProject { folder: folder.clone(), name: name.clone(), awake: true, picture: "/its/own.png" } }
+
+priv fn names_sent(s: State) -> Vec<str> { [p.name.clone() for p in projects_sent(s)] }
+
+priv fn projects_sent(s: State) -> Vec<gush.core.ListedProject> {
+    let out: Vec<gush.core.ListedProject> = []
+    for a in s.far[0].asks { if a is .List { ask, .. } && ask is .Project { project } { out.push(project.clone()) } }
+    out
+}
+
+test "a project that's renamed on one computer is renamed on all of them" {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, projects: [named_there("/home/me/Ferry", "Ferry"), named_there("/home/me/other", "other")] })
+    s.send_far()
+    // Finding each other changes neither name.
+    assert s.projects[0].name == "ferry" && names_sent(s).is_empty()
+    // There, for one that's only there and one that's here too. The engine here hears of it.
+    from_hub(mut s, gush.core.ListNews { projects: [named_there("/home/me/Ferry", "Boats"), named_there("/home/me/other", "Another")] })
+    s.send_far()
+    assert s.projects.len() == 2 && s.projects[0].name == "Boats" && s.projects[1].name == "Another" && names_sent(s).is_empty()
+    // Here. What else that computer keeps about it stays.
+    s.projects[0].name = "Ships"
+    s.send_far()
+    s.send_far()
+    assert names_sent(s) == ["Ships"] && projects_sent(s)[0].picture == "/its/own.png" && projects_sent(s)[0].folder == "/home/me/Ferry"
+    // Something from before it heard doesn't put the old name back.
+    from_hub(mut s, gush.core.ListNews { projects: [named_there("/home/me/Ferry", "Boats")] })
+    assert s.projects[0].name == "Ships"
+    from_hub(mut s, gush.core.ListNews { heard: s.far[0].count, projects: [named_there("/home/me/Ferry", "Ships")] })
+    s.send_far()
+    assert s.projects[0].name == "Ships" && names_sent(s).len() == 1
+}
+
+test "a new name counts too when it was given while the window was closed" {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, projects: [named_there("/home/me/ferry", "ferry"), named_there("/home/me/other", "other")] })
+    let next = begin(Look.graphite(), gush.core.read_desk(s.desk().text())?, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    next.set_computers([hub()])
+    next.take_far("hub", .Ready { old: false })
+    from_hub(mut next, gush.core.ListNews { whole: true, projects: [named_there("/home/me/ferry", "Boats"), named_there("/home/me/other", "Another")] })
+    assert next.projects.len() == 2 && next.projects[0].name == "Boats" && next.projects[1].name == "Another"
+    // From before Gush kept both names: only one that's nowhere else can follow.
+    for p in mut s.projects { for x in mut p.places { x.here = ""; x.there = "" } }
+    from_hub(mut s, gush.core.ListNews { whole: true, projects: [named_there("/home/me/ferry", "Boats"), named_there("/home/me/other", "Another")] })
+    s.send_far()
+    assert s.projects[0].name == "ferry" && s.projects[1].name == "Another"
+}

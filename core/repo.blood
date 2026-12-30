@@ -1,0 +1,172 @@
+/// What the changes view shows and asks for. Reading git's own words happens here, so it can be tested
+/// without git. `engine/repo.blood` runs it.
+namespace gush.core
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum ChangeKind { Changed, New, Deleted, Conflict }
+
+/// One changed file. `path` is from the top of the repository.
+@derive(Eq, std.Show, std.Json)
+pub struct Changed {
+    pub path: str
+    pub kind: ChangeKind = .Changed
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    /// Git doesn't know it yet.
+    pub fresh: bool = false
+    /// Why its lines can't be shown, such as for a picture.
+    pub note: str = ""
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct PastCommit { pub says: str, pub at_ms: u64, pub pushed: bool }
+
+/// One look at a folder.
+@derive(Eq, std.Show, std.Json)
+pub struct RepoLook {
+    /// False when the folder doesn't use git. `why` is for when git had something to say about it.
+    pub git: bool
+    pub why: str = ""
+    pub branch: str = ""
+    pub files: Vec<Changed> = []
+    /// How many more files changed than are listed.
+    pub more: u64 = 0
+    pub commits: Vec<PastCommit> = []
+    /// Commits that aren't on any server, also those further back than `commits` goes.
+    pub unpushed: u64 = 0
+    pub can_push: bool = false
+}
+
+@derive(Eq, std.Show, std.Json)
+pub enum RepoAsk {
+    Look
+    Lines { path: str, fresh: bool }
+    /// Commits these files as they are now, and nothing else. `fresh` are the ones git doesn't know yet.
+    Commit { says: str, paths: Vec<str>, fresh: Vec<str> }
+    Push
+}
+
+@derive(Eq, std.Show, std.Json)
+pub enum RepoSays {
+    Looked { look: RepoLook }
+    Lines { path: str, lines: Vec<DiffLine>, note: str }
+    /// Empty when it worked.
+    Committed { problem: str }
+    Pushed { problem: str }
+}
+
+/// The most files that are listed, and the most lines of one that are shown.
+pub const MOST_FILES: u64 = 300
+pub const MOST_LINES: u64 = 500
+
+/// Reads `git diff --raw --numstat -z`: first every file's kind, then every file's counts.
+pub fn read_changed(text: str) -> Vec<Changed> {
+    let out: Vec<Changed> = []
+    let kind: Option<ChangeKind> = .None
+    for part in text.split("\u{0}") {
+        if kind is .Some(k) {
+            if !out.any({ c => c.path == part }) { out.push(Changed { path: part.clone(), kind: k }) }
+            kind = .None
+            continue
+        }
+        if part.starts_with(":") {
+            kind = .Some(if part.ends_with("A") { .New } else if part.ends_with("D") { .Deleted } else if part.ends_with("U") { .Conflict } else { .Changed })
+            continue
+        }
+        let bits = part.split("\t")
+        if bits.len() < 3 { continue }
+        let path = part[bits[0].len() + bits[1].len() + 2..].clone()
+        for c in mut out {
+            if c.path != path { continue }
+            if bits[0] == "-" { c.note = "Not a text file" } else { c.added = number_in(bits[0]); c.removed = number_in(bits[1]) }
+        }
+    }
+    out
+}
+
+/// What `git status --porcelain=v2 --branch -z` says besides the files that `read_changed` has.
+@derive(Eq, std.Show)
+pub struct Standing { pub branch: str = "", pub empty: bool = false, pub fresh: Vec<str> = [] }
+
+pub fn read_standing(text: str) -> Standing {
+    let s = Standing {}
+    for part in text.split("\u{0}") {
+        if part.starts_with("# branch.head ") { s.branch = part["# branch.head ".len()..].clone() }
+        else if part == "# branch.oid (initial)" { s.empty = true }
+        else if part.starts_with("? ") { s.fresh.push(part[2..].clone()) }
+    }
+    if s.branch == "(detached)" { s.branch = "No branch" }
+    s
+}
+
+/// The lines of one file's patch, with their numbers. What's left out in between becomes a gap.
+pub fn read_patch(text: str) -> Vec<DiffLine> {
+    let out: Vec<DiffLine> = []
+    let old: u64 = 0
+    let new: u64 = 0
+    let inside = false
+    for line in text.split("\n") {
+        if line.starts_with("@@ ") {
+            let bits = line.split(" ")
+            if bits.len() < 3 { continue }
+            old = number_in(bits[1][1..].clone())
+            new = number_in(bits[2][1..].clone())
+            if inside || new > 1 { out.push(DiffLine { kind: .Gap, at: 0, text: "…" }) }
+            inside = true
+            continue
+        }
+        if !inside || line.is_empty() { continue }
+        let words = shown(line[1..].clone())
+        if line.starts_with("+") { out.push(DiffLine { kind: .Added, at: new, text: words }); new += 1 }
+        else if line.starts_with("-") { out.push(DiffLine { kind: .Removed, at: old, text: words }); old += 1 }
+        else if line.starts_with(" ") { out.push(DiffLine { kind: .Same, at: new, text: words }); old += 1; new += 1 }
+    }
+    cut_lines(mut out)
+    out
+}
+
+/// A file that's all new.
+pub fn new_lines(text: str) -> Vec<DiffLine> {
+    let all = text.split("\n")
+    if all.len() > 0 && all[all.len() - 1].is_empty() { all.truncate(all.len() - 1) }
+    let out: Vec<DiffLine> = [DiffLine { kind: .Added, at: i + 1, text: shown(all[i]) } for i in 0..all.len()]
+    cut_lines(mut out)
+    out
+}
+
+priv fn cut_lines(mut out: Vec<DiffLine>) {
+    if out.len() <= MOST_LINES { return }
+    let more = out.len() - MOST_LINES
+    out.truncate(MOST_LINES)
+    out.push(DiffLine { kind: .Gap, at: 0, text: "… and ${counted(more, "more line")}" })
+}
+
+/// Tabs become spaces, and what's left of a Windows line break goes. Very long lines are cut.
+priv fn shown(line: str) -> str {
+    let text = line.replace("\r", "").replace("\t", "    ")
+    if text.len() <= 400 { return text }
+    "${text[0..text.floor_char_boundary(400)]}…"
+}
+
+priv fn number_in(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() { let c = text.byte(i); if c < '0' || c > '9' || n > 100_000_000 { break }; n = n * 10 + (c - '0').to_u64() }
+    n
+}
+
+/// Reads `git log --format=%H%x1f%ct%x1f%s -z`. `waiting` are the names of commits that aren't on a server.
+pub fn read_commits(text: str, waiting: str) -> Vec<PastCommit> {
+    let out: Vec<PastCommit> = []
+    for part in text.split("\u{0}") {
+        let bits = part.split("\u{1f}")
+        if bits.len() < 3 { continue }
+        out.push(PastCommit { says: bits[2].clone(), at_ms: big_number(bits[1]) * 1000, pushed: !waiting.contains(bits[0]) })
+    }
+    out
+}
+
+priv fn big_number(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() { let c = text.byte(i); if c < '0' || c > '9' || i > 14 { break }; n = n * 10 + (c - '0').to_u64() }
+    n
+}

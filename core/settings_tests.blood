@@ -1,0 +1,100 @@
+namespace gush.core
+
+priv const SOME: [Agent; 3] = [.Claude, .Codex, .Pi]
+
+test "settings come back from their file as they were" {
+    let s = Settings {}
+    s.set_amount(.AtOnce, 12)
+    s.branch_start = "work/"
+    s.set_choice(AgentChoice { agent: .Codex, effort: "Low" }, SOME)
+    assert s.set_keys(.Site, Keys { key: "g", cmd: true, shift: true }) == ""
+    assert read_settings(s.text())? == s
+}
+
+test "an older file without some settings still opens, with the usual values" {
+    let s = read_settings("{\"colours\":\"Light\"}")?
+    assert s.colours == .Light
+    assert s.subagents.at_once == 6
+    assert s.subagents.started == 20
+    assert s.keys(.Search).said() == "Ctrl+K"
+}
+
+test "numbers stay within their limits, even from a file changed by hand" {
+    let s = read_settings("{\"subagents\":{\"at_once\":9000,\"deepest\":0}}")?
+    assert s.subagents.at_once == Amount.AtOnce.most()
+    assert s.subagents.deepest == 1
+    s.set_amount(.AtOnce, 1)
+    s.nudge(.AtOnce, false)
+    assert s.subagents.at_once == 1
+}
+
+test "steps of five land on fives and stop at the ends" {
+    let s = Settings {}
+    s.nudge(.Started, true)
+    assert s.subagents.started == 25
+    s.set_amount(.Started, 7)
+    s.nudge(.Started, true)
+    assert s.subagents.started == 10
+    s.set_amount(.Started, 7)
+    s.nudge(.Started, false)
+    assert s.subagents.started == 5
+    s.nudge(.Started, false)
+    assert s.subagents.started == 1
+}
+
+test "one agent always stays on, and new threads don't start with one that's off" {
+    let s = Settings {}
+    s.set_choice(AgentChoice { agent: .Claude, on: false }, SOME)
+    assert s.agent == .Codex
+    s.set_choice(AgentChoice { agent: .Codex, on: false }, SOME)
+    s.set_choice(AgentChoice { agent: .Pi, on: false }, SOME)
+    assert s.choice(.Pi).on
+    assert s.agent == .Pi
+}
+
+test "a shortcut can't take another's keys, type a letter, or replace copy and paste" {
+    let s = Settings {}
+    assert s.set_keys(.Site, Keys { key: "k", cmd: true }) == "Ctrl+K is already used for Search."
+    assert s.set_keys(.Site, Keys { key: "g" }) != ""
+    assert s.set_keys(.Site, Keys { key: "v", cmd: true }) != ""
+    assert s.keys(.Site) == Keys {}
+    assert s.set_keys(.Site, Keys { key: "F6" }) == ""
+    assert s.set_keys(.Search, Keys {}) == ""
+    assert s.set_keys(.Site, Keys { key: "k", cmd: true }) == ""
+}
+
+test "one page can be put back without touching the others" {
+    let s = Settings {}
+    s.set_amount(.AtOnce, 2)
+    s.sound = true
+    s.reset(.Subagents)
+    assert s.subagents == Subagents {}
+    assert s.sound
+}
+
+test "everything larger and smaller goes in tens, and stops where it can't be read or doesn't fit" {
+    let s = Settings {}
+    s.nudge(.Size, true)
+    assert s.size == 110
+    for _ in 0..20 { s.nudge(.Size, true) }
+    assert s.size == 160
+    for _ in 0..20 { s.nudge(.Size, false) }
+    assert s.size == 80
+    assert s.keys(.Bigger).said().ends_with("+Plus") && s.keys(.Smaller).said().ends_with("+Minus")
+}
+
+test "agents nobody chose a permission for follow the one for every agent" {
+    // From before there was one: what was kept with a star or a model was only the usual one of that time.
+    let old = read_settings("{\"agents\":[{\"agent\":\"Claude\",\"permission\":\"Ask first\"},{\"agent\":\"Codex\",\"permission\":\"Plan only\"}]}")?
+    assert old.may(.Claude) == "Full access" && old.may(.Codex) == "Plan only" && old.may(.Pi) == "Full access"
+    // From now on it's a choice.
+    let c = old.choice(.Claude)
+    c.permission = "Ask first"
+    old.set_choice(move c, SOME)
+    assert read_settings(old.text())?.may(.Claude) == "Ask first"
+}
+
+test "settings from when a project's row could name its computer still work" {
+    let s = read_settings("{\"colours\":\"Light\",\"rows\":{\"logo\":true,\"branch\":false,\"computer\":true,\"pulls\":true,\"agents\":true,\"small\":false}}")?
+    assert !s.rows.branch && s.colours == .Light
+}

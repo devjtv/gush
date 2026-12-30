@@ -1,0 +1,89 @@
+namespace gush.harness
+
+const WHO: str = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"who\",\"response\":{\"account\":{\"email\":\"sam@example.com\",\"subscriptionType\":\"claude_max\"}}}}"
+
+priv fn usage(limits: str) -> str { "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"usage\",\"response\":{\"rate_limits\":$limits}}}" }
+
+test "what Claude Code says about its account" {
+    let a = read_account(.Claude, "$WHO\nnot json\n${usage("{\"five_hour\":{\"utilization\":15,\"utilization_precise\":15.4,\"resets_at\":\"2027-01-01T10:00:00Z\"},\"seven_day\":{\"utilization\":86,\"resets_at\":\"soon\"},\"seven_day_opus\":null}")}")
+    assert a.signed_in && a.who == "sam@example.com" && a.plan == "Max"
+    assert a.limits == [gush.core.Limit { span: .Hours, used: 15.4, resets_ms: 1_798_797_600_000 }, gush.core.Limit { span: .Week, used: 86.0 }]
+}
+
+test "answers that are odd or missing give no limits" {
+    for odd in ["null", "{}", "[]", "{\"five_hour\":null}", "{\"five_hour\":{\"utilization\":null}}", "{\"five_hour\":{\"utilization\":\"15\"}}"] { assert read_account(.Claude, usage(odd)).limits.is_empty() }
+    let nobody = read_account(.Claude, "{\"response\":{\"request_id\":\"who\",\"response\":{\"account\":{\"tokenSource\":\"none\"}}}}")
+    assert !nobody.signed_in && nobody.who.is_empty()
+    assert read_account(.Claude, "") == gush.core.AccountLook { agent: .Claude }
+    assert read_account(.Codex, "{\"id\":2,\"result\":{\"account\":null}}\n{\"id\":3,\"error\":{\"message\":\"x\"}}") == gush.core.AccountLook { agent: .Codex }
+}
+
+test "what Codex says about its account" {
+    let a = read_account(.Codex, "{\"id\":2,\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"sam@example.com\",\"planType\":\"plus\"}}}\n{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":8,\"windowDurationMins\":300,\"resetsAt\":1800000000},\"secondary\":{\"usedPercent\":31,\"windowDurationMins\":10080,\"resetsAt\":null}}}}")
+    assert a.signed_in && a.plan == "Plus"
+    assert a.limits == [gush.core.Limit { span: .Hours, used: 8.0, resets_ms: 1_800_000_000_000 }, gush.core.Limit { span: .Week, used: 31.0 }]
+    // A free plan has only the long one.
+    let free = read_account(.Codex, "{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":50,\"windowDurationMins\":10080,\"resetsAt\":1800000000},\"secondary\":null}}}")
+    assert free.limits.len() == 1 && free.limits[0].span == .Week
+}
+
+test "signing in" {
+    let (page, next) = sign_in_heard(.Claude, "{\"response\":{\"subtype\":\"success\",\"request_id\":\"page\",\"response\":{\"automaticUrl\":\"https://signin.example/a?b=c\"}}}")
+    assert page == .Some(.Waiting { page: "https://signin.example/a?b=c" }) && next.contains("wait_for_completion") && next.ends_with("\n")
+    // Only a web page is ever opened.
+    let (odd, _) = sign_in_heard(.Claude, "{\"response\":{\"subtype\":\"success\",\"request_id\":\"page\",\"response\":{\"automaticUrl\":\"file:///c:/x.exe\"}}}")
+    assert odd is .Some(.Failed { .. })
+    assert sign_in_heard(.Claude, "{\"response\":{\"subtype\":\"success\",\"request_id\":\"done\",\"response\":{}}}").0 == .Some(.SignedIn)
+    assert sign_in_heard(.Claude, "{\"response\":{\"subtype\":\"error\",\"request_id\":\"done\",\"error\":\"no\"}}").0 == .Some(.Failed { why: "The sign-in didn't work: no" })
+    assert sign_in_heard(.Claude, "{\"type\":\"system\"}").0 is .None
+    assert sign_in_heard(.Codex, "{\"id\":2,\"result\":{\"authUrl\":\"https://signin.example/\"}}").0 == .Some(.Waiting { page: "https://signin.example/" })
+    assert sign_in_heard(.Codex, "{\"method\":\"account/login/completed\",\"params\":{\"success\":true}}").0 == .Some(.SignedIn)
+    assert sign_in_heard(.Codex, "{\"method\":\"account/login/completed\",\"params\":{\"success\":false,\"error\":null}}").0 == .Some(.Failed { why: "The sign-in didn't work." })
+}
+
+test "settings for another account" {
+    assert copied_text(.Claude, "settings.json", "{\"apiKeyHelper\":\"x\",\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"k\",\"A\":\"1\"},\"model\":\"opus\"}") == "{\"env\":{\"A\":\"1\"},\"model\":\"opus\"}"
+    assert copied_text(.Claude, "settings.json", "broken") == "{}"
+    assert copied_text(.Claude, "CLAUDE.md", "# {hi") == "# {hi"
+    let own = "model = \"deep\"\nmodel_provider = \"deepseek\" # mine\nmodel_catalog_json = \"x\"\napproval = \"never\"\n\n[model_providers.deepseek]\nmodel = \"stays\"\n"
+    assert codex_maker(own) == "deepseek"
+    assert copied_text(.Codex, "config.toml", own) == "approval = \"never\"\n\n[model_providers.deepseek]\nmodel = \"stays\"\n"
+    // One that uses OpenAI keeps its model.
+    assert copied_text(.Codex, "config.toml", "model = \"gpt-6.1\"\n") == "model = \"gpt-6.1\"\n"
+    assert codex_maker("[a]\nmodel_provider = \"x\"\n") == "openai"
+}
+
+/// How a turn ends when the agent says these lines about it.
+priv fn ends(agent: gush.core.Agent, lines: Vec<str>) -> (gush.core.Cause, Option<gush.core.Limit>) {
+    let t = Talk.new(gush.core.Setup { thread: "t", agent, folder: "/x", session: "s" })
+    let _ = t.hello()
+    let _ = t.say("m1", "hi")
+    let out: (gush.core.Cause, Option<gush.core.Limit>) = (.Other, .None)
+    for l in lines { for h in t.take(l).happenings { if h is .Ended { cause, limit, .. } { out = (cause, limit) } } }
+    out
+}
+
+priv fn claude_ends(error: str, before: str) -> (gush.core.Cause, Option<gush.core.Limit>) {
+    ends(.Claude, [
+        "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\",\"model\":\"m\"}", before.clone()
+        "{\"type\":\"assistant\",\"message\":{\"id\":\"1\",\"content\":[{\"type\":\"text\",\"text\":\"No\"}]},\"error\":\"$error\"}"
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"No\",\"terminal_reason\":\"api_error\"}"
+    ])
+}
+
+test "what stopped Claude Code" {
+    let none = "{\"type\":\"system\"}"
+    let rejected = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"seven_day\",\"resetsAt\":1800000000}}"
+    assert claude_ends("authentication_failed", none).0 == .SignIn
+    assert claude_ends("billing_error", none).0 == .Plan
+    assert claude_ends("server_error", none).0 == .Other
+    // A busy service says the same, but no limit was used up.
+    assert claude_ends("rate_limit", none).0 == .Other
+    assert claude_ends("rate_limit", rejected) == (gush.core.Cause.Limit, Option.Some(gush.core.Limit { span: .Week, used: 100.0, resets_ms: 1_800_000_000_000 }))
+}
+
+test "Claude Code says when it summed up" {
+    let t = Talk.new(gush.core.Setup { thread: "t", agent: .Claude, folder: "/ferry" })
+    let h = Talk.take(mut t, "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"session_id\":\"s\",\"compact_metadata\":{\"trigger\":\"auto\",\"pre_tokens\":167000}}")
+    assert h.happenings.len() == 1 && h.happenings[0] is .Notice { text } && text.contains("summed up")
+}

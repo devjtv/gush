@@ -1,0 +1,209 @@
+/// Site settings: each environment, your own steps, and saved copies of the database.
+namespace gush
+
+priv const RAIL_W: f32 = 200.0
+priv fn label_w(room: f32) -> f32 { if room < 420.0 { 104.0 } else { 150.0 } }
+
+pub fn site_settings(s: State, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let p = s.site_of
+    let site = s.projects[p].site
+    if !site.online() { return }
+    let side = if width < 700.0 { 168.0 } else { RAIL_W }
+    let bg = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
+    let title = v.style(ink(14.0, TEXT_BOLD, l.ink))
+    let small = v.style(ink(13.0, TEXT, l.faint))
+    v.col("settings", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: bg }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, gap: 10.0, pad: ui.Insets { left: 22.0, top: 0.0, right: 10.0 + caption_w(), bottom: 0.0 } }) { mut v =>
+            v.text_box("t", "Site settings", .Hug, .Hug, title)
+            v.text_box("p", s.projects[p].name, .Hug, .Hug, small)
+            v.space()
+            tool(s, mut v, "close", "x", "Close settings", false, l.sheet, .ShowPage(.Threads))
+        }
+        v.row("body", ui.Box { h: .Fill, gap: 28.0, pad: ui.Insets { left: 12.0, top: 10.0, right: 22.0, bottom: 0.0 } }) { mut v =>
+            v.col("rail", ui.Box { w: .Fixed { pt: side }, gap: 1.0 }) { mut v =>
+                for i in 0..site.environments.len() { rail(s, mut v, "e$i", "server", site.environments[i].name, .Environment(i)) }
+                rail_add(s, mut v)
+                v.spacer("sp", .Fill, .Fixed { pt: 14.0 })
+                rail(s, mut v, "local", "monitor", "On your computer", .Local)
+                rail(s, mut v, "steps", "terminal", "Your own steps", .Steps)
+                rail(s, mut v, "copies", "database", "Saved databases", .Copies)
+            }
+            let room = std.num.min(620.0, width - side - 62.0)
+            v.scroll("part", ui.Box { w: .Fill, h: .Fill, gap: 28.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 30.0 } }) { mut v =>
+                let key = match s.part { .Environment(at) => "e$at", .Local => "local", .Steps => "steps", .Copies => "copies" }
+                v.col(key, ui.Box { gap: 28.0, style: v.style(arrives(ui.Style {})) }) { mut v => match s.part {
+                    .Environment(at) => environment(s, mut v, site.environments[std.num.min(at, site.environments.len() - 1)], room)
+                    .Local => on_computer(s, mut v, site, room)
+                    .Steps => own_steps(s, mut v, site, room)
+                    .Copies => copies(s, mut v, site, room)
+                } }
+            }
+        }
+    }
+}
+
+priv fn rail(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, part: Part) {
+    rail_row(s, mut v, key, name, says, s.part == part, .PickPart(part))
+}
+
+/// One entry in the list down the left of a settings page.
+pub fn rail_row(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, on: bool, move msg: Msg) {
+    let l = s.look
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(l.tint(l.sheet, if on { 0.10 } else { 0.0 })), hover_bg: .Some(l.tint(l.sheet, if on { 0.10 } else { 0.05 })), animate: true, transition: .Curve(TOUCH.enter) })
+    let text = v.style(ink(13.0, if on { TEXT_MEDIUM } else { TEXT }, if on { l.ink } else { l.quiet }))
+    v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+        v.on_click(msg.clone())
+        icon(s, mut v, "i", name, if on { .Ink } else { .Faint })
+        v.text_box("t", says, .Hug, .Hug, text)
+    }
+}
+
+priv fn rail_add(s: State, mut v: ui.View<Msg>) {
+    let l = s.look
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
+    let text = v.style(ink(13.0, TEXT, l.faint))
+    v.row("add", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+        v.on_click(.Nothing)
+        icon(s, mut v, "i", "plus", .Faint)
+        v.text_box("t", "Add an environment", .Hug, .Hug, text)
+    }
+}
+
+/// A heading with a line of explanation under it.
+pub fn title(l: Look, mut v: ui.View<Msg>, text: str, says: str) {
+    let head = v.style(ink(15.0, TEXT_BOLD, l.ink))
+    let small = v.style(ink(13.0, TEXT, l.quiet))
+    v.col("title", ui.Box { gap: 4.0, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: ROW_PAD, bottom: 8.0 } }) { mut v =>
+        v.text("t", text, head)
+        if !says.is_empty() { v.text("s", says, small) }
+    }
+}
+
+priv fn setting(s: State, mut v: ui.View<Msg>, key: str, label: str, value: str, code: bool, room: f32, field: EnvField) {
+    let l = s.look
+    let name = v.style(ink(13.0, TEXT, l.quiet))
+    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 7.0 })
+    let text = v.style(ui.Style { font: ui.Font.sized(13.0, if code { CODE } else { TEXT }), color: .Some(if value.is_empty() { l.faint } else { l.ink }), bg: .Some(l.tint(l.sheet, 0.05)), pad: ui.Insets.xy(1.0, 0.0) })
+    v.row(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        v.text_box("l", label, .Fixed { pt: label_w(room) }, .Hug, name)
+        v.row("b", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: box }) { mut v =>
+            v.field("f", label, value, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: text }) { move typed => .EditEnv { field, text: move typed } }
+        }
+    }
+}
+
+/// A switch with what it does beside it.
+pub fn flip(l: Look, mut v: ui.View<Msg>, key: str, label: str, says: str, on: bool, room: f32, move msg: Msg) {
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
+    let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    v.row(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: if says.is_empty() { 36.0 } else { 50.0 } }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: row }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label("$label: ${if on { "on" } else { "off" }}")
+        v.col("w", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("n", label, name)
+            if !says.is_empty() { v.text("s", says, small) }
+        }
+        switch(l, mut v, key, on)
+    }
+}
+
+/// The switch itself.
+pub fn switch(l: Look, mut v: ui.View<Msg>, key: str, on: bool) {
+    let on_by = v.spring("$key-on", if on { 1.0 } else { 0.0 }, TOUCH)
+    let track = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.mix_srgb(l.tint(l.sheet, 0.22), l.ink, std.f32.clamp(on_by, 0.0, 1.0))) })
+    let knob = v.style(ui.Style { radius: 7.0, bg: .Some(l.sheet) })
+    v.row("track", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets { left: 2.0 + 14.0 * on_by, top: 0.0, right: 0.0, bottom: 0.0 }, style: track }) { mut v =>
+        v.rect("knob", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: knob })
+    }
+}
+
+priv fn environment(s: State, mut v: ui.View<Msg>, e: gush.core.Environment, room: f32) {
+    let l = s.look
+    let name = v.style(ink(13.0, TEXT, l.quiet))
+    let text = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
+    v.col("server", ui.Box { gap: 6.0 }) { mut v =>
+        title(l, mut v, "Server", "How your computer signs in, and where the site is.")
+        setting(s, mut v, "name", "Name", e.name, false, room, .Name)
+        setting(s, mut v, "url", "Web address", e.url, false, room, .Url)
+        setting(s, mut v, "host", "Server", e.host, true, room, .Host)
+        setting(s, mut v, "user", "User", e.user, true, room, .User)
+        setting(s, mut v, "port", "Port", e.port, true, room, .Port)
+        setting(s, mut v, "root", "Folder", e.root, true, room, .Root)
+        setting(s, mut v, "branch", "Branch", e.branch, true, room, .Branch)
+        v.row("sign", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+            v.text_box("l", "Signs in with", .Fixed { pt: label_w(room) - 10.0 }, .Hug, name)
+            v.text_box("v", if e.sign_in == .Key { "Your SSH key" } else { if room < 420.0 { "A password" } else { "A password, kept by your system" } }, .Hug, .Hug, text)
+            v.space()
+            button(l, mut v, "test", if room < 420.0 { "Test" } else { "Test sign-in" }, false, l.sheet, .Nothing)
+        }
+    }
+    v.col("safe", ui.Box { gap: 2.0 }) { mut v =>
+        flip(l, mut v, "live", "This is a live site", "Agents have to ask you every time before they change it.", e.live, room, .Flip(.Live))
+    }
+    v.col("deploy", ui.Box { gap: 2.0 }) { mut v =>
+        title(l, mut v, "Deploy", "")
+        flip(l, mut v, "pull", "Get the latest code on the server", "", e.pull, room, .Flip(.Pull))
+        flip(l, mut v, "build", "Build the theme and swap it in", "", e.build, room, .Flip(.Build))
+        flip(l, mut v, "cache", "Clear the cache", "", e.clear_cache, room, .Flip(.ClearCache))
+    }
+    v.col("import", ui.Box { gap: 2.0 }) { mut v =>
+        title(l, mut v, "Import", "")
+        flip(l, mut v, "db", "Database", "", e.database, room, .Flip(.Database))
+        flip(l, mut v, "files", "Uploaded files", "When this is off, images load from the server instead.", e.uploads, room, .Flip(.Uploads))
+    }
+}
+
+priv fn on_computer(s: State, mut v: ui.View<Msg>, site: gush.core.Site, room: f32) {
+    let l = s.look
+    let name = v.style(ink(13.0, TEXT, l.quiet))
+    let text = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
+    v.col("local", ui.Box { gap: 6.0 }) { mut v =>
+        title(l, mut v, "On your computer", "Where the site runs while you work on it.")
+        for (label, value) in [("Address", site.local.clone()), ("Right now", if site.local_up { "Running" } else { "Nothing answers there" })] {
+            v.row(label, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+                v.text_box("l", label, .Fixed { pt: label_w(room) }, .Hug, name)
+                v.text_box("v", value, .Hug, .Hug, text)
+            }
+        }
+    }
+}
+
+priv fn own_steps(s: State, mut v: ui.View<Msg>, site: gush.core.Site, room: f32) {
+    let l = s.look
+    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 7.0 })
+    let code = v.style(ink(12.5, CODE, l.quiet))
+    v.col("own", ui.Box { gap: 6.0 }) { mut v =>
+        title(l, mut v, "Your own steps", "Commands that run with every import or deploy. You see them each time before they run.")
+        for i in 0..site.own_steps.len() {
+            let o = site.own_steps[i]
+            let says = "${if o.way == .Deploy { "When deploying" } else { "When importing" }}, on ${if o.side == .Here { "your computer" } else { "the server" }}"
+            v.col_ix(i, ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+                flip(l, mut v, "on", o.name, says, o.on, room, .FlipStep(i))
+                v.row("c", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: box }) { mut v => v.text_box("t", o.command, .Hug, .Hug, code) }
+            }
+        }
+        button(l, mut v, "add", "Add a step", false, l.sheet, .Nothing)
+    }
+}
+
+priv fn copies(s: State, mut v: ui.View<Msg>, site: gush.core.Site, room: f32) {
+    let l = s.look
+    let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    v.col("saved", ui.Box { gap: 2.0 }) { mut v =>
+        title(l, mut v, "Saved databases", "Copies of the database on your computer. The newest ${s.settings.keep_copies} are kept.")
+        for i in 0..site.copies.len() {
+            let c = site.copies[i]
+            v.row_ix(i, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 50.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+                icon(s, mut v, "i", "database", .Faint)
+                v.col("w", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text("n", c.when, name)
+                    v.text("s", "${c.why}, ${c.size}", small)
+                }
+                quiet_button(l, mut v, "back", "Restore…", .Nothing)
+            }
+        }
+    }
+}

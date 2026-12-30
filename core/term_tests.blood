@@ -1,0 +1,14 @@
+namespace gush.core
+
+priv fn row(at: u64, text: str) -> TermRow { TermRow { at, runs: [TermRun { at: 0, to: text.len(), text: text.clone() }] } }
+
+test "a terminal's window keeps every row, and changes only what's new" {
+    let v = TermView {}
+    v.take(.Drew { rows: 3, cols: 9, whole: true, lines: [row(0, "one"), row(1, "two")], cursor: .Hidden, title: "", back: 0, above: 0 })
+    assert v.lines.len() == 3 && v.lines[2].runs.is_empty()
+    v.take(.Drew { rows: 3, cols: 9, whole: false, lines: [row(1, "TWO"), row(7, "no")], cursor: .Bar { row: 1, col: 3 }, title: "t", back: 0, above: 4 })
+    assert v.lines[0] == row(0, "one") && v.lines[1] == row(1, "TWO") && v.lines.len() == 3 && v.title == "t"
+    // Something for the size it had before.
+    v.take(.Drew { rows: 2, cols: 9, whole: false, lines: [row(0, "old")], cursor: .Hidden, title: "old", back: 0, above: 0 })
+    assert v.lines[0] == row(0, "one") && v.title == "t"
+}

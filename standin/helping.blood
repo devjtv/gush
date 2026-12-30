@@ -1,0 +1,201 @@
+/// The pretend agent as one that uses Gush's tools, and the checks for agents that start agents.
+namespace gush.standin
+
+/// Starts `gush tools` the way a real agent does and calls one tool `times` times. Gives back what it was told each time.
+priv fn use_tools(tool: str, args: str, times: u64) -> str needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command(std.sys.Process.self_path() ?? "")
+    cmd.args = ["tools"]
+    match move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())) {
+        .Err(_) => "no tools",
+        .Ok(started) => {
+            let c = move started
+            let send = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            for i in 1..=times { send.push("{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}\n") }
+            (try c.write_all(std.bytes.of_str(send))).ok() ?? ()
+            let lines = gush.link.LineReader.new(gush.link.MAX_LINE)
+            let out: Vec<str> = []
+            let until = std.sys.Clock.now() + 90 * SECOND
+            let chunk = std.bytes.Bytes.new()
+            while out.len() < times && std.sys.Clock.now() < until {
+                chunk.clear()
+                match try c.read_stdout_within(mut chunk, SECOND / 10) { .Ok(0) => break, .Ok(_) => lines.add(chunk.view_of()), .Err(e) => if !(e.kind is .TimedOut) { break } }
+                while lines.next() is .Some(line) {
+                    let .Whole(text) = line else { continue }
+                    let v = std.json.decode_value_bytes(text, 64) ?? std.json.Value.Null
+                    if v.get_view("result") is .Some(r) && r.get_view("content") is .Some(content) && content.at_view(0) is .Some(first) && first.get_view("text") is .Some(said) { out.push(said.as_str() ?? "") }
+                    if v.get_view("error") is .Some(e) { out.push(e.encode()) }
+                }
+            }
+            c.close_stdin()
+            let _ = (try c.wait_within(2 * SECOND)).is_ok()
+            std.sys.IoChild.abort(move c)
+            std.text.join(out, "\n")
+        },
+    }
+}
+
+/// Text inside a tool call inside a message.
+priv fn task(agent: str, what: str) -> str { "{\"task\":\"$what\",\"agent\":\"$agent\"}" }
+
+priv fn helped(p: Place, permission: gush.core.Permission) -> Window needs { std.sys.Poll } fails { Wrong } {
+    let w = window(p, "t1", 0)?
+    let s = setup(p, "t1")
+    s.permission = permission
+    w.client.order(.Open(s))
+    w.client.ask(.List { ask: .Watch })
+    w
+}
+
+fn Window.until(mut w: Window, seconds: u64, what: str, fits: |Window| -> bool) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    while !fits(w) {
+        if std.sys.Clock.now() > until { fail Wrong { what: "never happened: $what. It said ${w.said()}. Problems: ${w.problems}" } }
+        w.look(SECOND / 50)
+    }
+}
+
+/// The threads as the list has them now.
+fn Window.threads(w: Window) -> Vec<gush.core.ListedThread> {
+    let out: Vec<gush.core.ListedThread> = []
+    for m in w.news {
+        let .List { news } = m else { continue }
+        for t in news.threads { out = [x.clone() for x in out if x.id != t.id]; out.push(t.clone()) }
+    }
+    out
+}
+
+fn Window.began(w: Window) -> Vec<gush.core.Helper> {
+    let out: Vec<gush.core.Helper> = []
+    for e in w.entries { if e.what is .HelperBegan { helper, .. } { out.push(helper.clone()) } }
+    out
+}
+
+/// Each helper's answer, "stopped", or what went wrong.
+fn Window.came_back(w: Window) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in w.entries { if e.what is .HelperEnded { answer, problem, stopped, .. } { out.push(if stopped { "stopped" } else if problem.is_empty() { answer.trim().clone() } else { problem.clone() }) } }
+    out
+}
+
+priv fn at_work(w: Window) -> u64 { [t.last for t in w.threads() if !t.parent.is_empty() && t.doing == .Working].len() }
+
+/// One agent starts another, waits for it, reads what it said, and hears by itself about one it didn't wait for.
+fn helpers(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = helped(p, .EditFreely)?
+    defer w.close()
+    w.say("t1", "m1", "tool list_agents {}")
+    w.ended(1, 40)?
+    make_sure(w.said().contains("codex (Codex)") && w.said().contains("Pretend One") == false && w.said().contains("pretend-one") && w.said().contains("pi (Pi): can't be used"), "it doesn't see the agents: ${w.said()}")?
+    w.say("t1", "m2", "tool start_thread ${task("codex", "count 40 20")}")
+    w.until(15, "a helper's card", { w => w.began().len() == 1 })?
+    let h = w.began()[0].clone()
+    make_sure(h.agent == .Codex && h.task == "count 40 20" && !h.thread.is_empty() && h.effort == "high", "the card is wrong: $h")?
+    w.until(15, "the helper's answer", { w => w.came_back().len() == 1 })?
+    make_sure(w.came_back()[0] == words(40).trim(), "it came back with ${w.came_back()}")?
+    make_sure(w.said().contains("Started. t2 "), "it wasn't told: ${w.said()}")?
+    // It had ended its turn, so Gush told it, and that isn't a person's message.
+    w.until(15, "Gush saying they're done", { w => w.entries.any({ e => e.what is .Sent { id, text } && gush.core.sent_by(id) == .Some("gush") && text.contains("t2") }) })?
+    w.ended(3, 10)?
+    make_sure(w.threads().any({ t => t.id == h.thread && t.parent == "t1" && t.permission == gush.core.permission_name(.EditFreely) }), "the list doesn't say whose it is")?
+    w.say("t1", "m3", "tool read_thread {\"thread\":\"t2\"}")
+    w.ended(4, 10)?
+    make_sure(w.said().contains("finished (codex") && w.said().contains("w1 w2 w3"), "it couldn't read it: ${w.said()}")?
+    // A follow-up is one more card, and waiting ends with it.
+    w.say("t1", "m4", "tool send_message {\"thread\":\"t2\",\"message\":\"who\"}")
+    w.until(15, "a second answer", { w => w.came_back().len() == 2 })?
+    make_sure(w.came_back()[1].starts_with("[From another agent, not from a person: Pi in"), "it wasn't said who asked: ${w.came_back()[1]}")?
+    w.until(15, "being told again", { w => w.count_ended() >= 6 })?
+    w.say("t1", "m5", "tool start_thread ${task("codex", "count 30 40")}")
+    w.until(15, "a third card", { w => w.began().len() == 3 })?
+    w.say("t1", "m6", "tool wait_for_threads {\"threads\":[\"t3\"]}")
+    w.until(20, "the wait's end", { w => w.said().contains("t3 \"count 30 40\" finished") })?
+    // Nobody hears twice.
+    let ended = w.count_ended()
+    w.look(SECOND)
+    make_sure(w.count_ended() <= ended + 1, "it was told what it already knew")?
+    // Someone without its key gets nowhere, and it can't pass for a person or for Gush.
+    make_sure(run_own(p, "tools", ["GUSH_THREAD=t1.${"0".repeat(64)}"])?.is_empty(), "a made-up key was let in")?
+    w.say("t1", gush.core.message_id("gush", "1"), "count 1 1")
+    w.until(5, "a no", { w => !w.problems.is_empty() })?
+    ""
+}
+
+/// The person's limits hold, and stopping the first one stops all that came from it.
+fn helper_limits(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = helped(p, .FullAccess)?
+    defer w.close()
+    w.say("t1", "m1", "swarm 7 ${task("codex", "count 900 100")}")
+    w.until(60, "a refusal", { w => w.said().contains("6 agents are already working") })?
+    make_sure(w.said().split("Started. ").len() == 7, "not six were started: ${w.said()}")?
+    w.until(20, "six at work", { w => at_work(w) == 6 })?
+    w.client.order(.Stop { thread: "t1" })
+    w.until(20, "all six stopping", { w => w.came_back().len() == 6 && w.came_back().all({ a => a == "stopped" }) })?
+    w.look(SECOND / 2)
+    make_sure(at_work(w) == 0, "some went on")?
+    // The number for each message, from the settings, read when it's needed.
+    std.sys.write_text(gush.link.join(p.data, "settings.json"), gush.core.Settings { subagents: gush.core.Subagents { at_once: 12, started: 8 } }.text()) catch { std.sys.IoError { .. } => fail Wrong { what: "no settings" } }
+    w.until(10, "its own turn's end", { w => w.count_ended() >= 1 })?
+    let ended = w.count_ended()
+    w.say("t1", "m2", "swarm 9 ${task("codex", "count 1 1")}")
+    w.until(30, "the ninth refused", { w => w.said().contains("have started 8 others since a person last wrote") })?
+    w.until(20, "that turn's end", { w => w.count_ended() > ended })?
+    w.say("t1", "m3", "tool start_thread ${task("codex", "count 2 1")}")
+    w.until(20, "a new count after a person wrote", { w => w.began().len() == 15 })?
+    // Helpers may start helpers, but not for ever.
+    let deep = "tool start_thread {\\\"agent\\\":\\\"codex\\\",\\\"task\\\":\\\"tool start_thread {}\\\"}"
+    w.say("t1", "m4", "tool start_thread ${task("codex", deep)}")
+    w.until(30, "a helper's helper", { w => w.threads().any({ t => w.threads().any({ up => up.id == t.parent && up.parent == "t1" }) }) })?
+    ""
+}
+
+/// An agent that asks first asks before it starts one, and none gets more than the one that asked.
+fn helper_questions(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = helped(p, .AskFirst)?
+    defer w.close()
+    w.say("t1", "m1", "tool start_thread {\"task\":\"count 1 1\",\"agent\":\"codex\",\"permission\":\"full-access\"}")
+    w.ended(1, 40)?
+    make_sure(w.said().contains("so you can't give another agent \"full-access\"") && w.began().is_empty(), "it gave away more than it has: ${w.said()}")?
+    w.say("t1", "m2", "tool start_thread ${task("codex", "count 2 1")}")
+    let ask = own_ask(mut w, 0)?
+    w.client.order(.Answer { thread: "t1", ask, reply: .No })
+    w.until(10, "hearing the no", { w => w.said().contains("The person said no") })?
+    make_sure(w.began().is_empty(), "it started anyway")?
+    w.ended(2, 10)?
+    w.say("t1", "m3", "tool start_thread ${task("codex", "count 3 1")}")
+    let again = own_ask(mut w, 1)?
+    w.client.order(.Answer { thread: "t1", ask: again, reply: .Always })
+    w.until(15, "a start after a yes", { w => w.came_back() == ["w1 w2 w3"] })?
+    make_sure(w.threads().any({ t => t.parent == "t1" && t.permission == gush.core.permission_name(.AskFirst) }), "it has another permission")?
+    w.until(15, "quiet", { w => w.count_ended() >= 4 })?
+    w.say("t1", "m4", "tool start_thread ${task("codex", "count 4 1")}")
+    w.until(15, "the next one without asking", { w => w.came_back().len() == 2 })?
+    // Three asked for at once are one yes, when it's a lasting one.
+    let three = opened(p, "t8")?
+    defer three.close()
+    three.say("t8", "m1", "swarm 3 ${task("codex", "count 2 1")}")
+    three.until(20, "three questions", { w => asks_of(w).len() == 3 })?
+    three.client.order(.Answer { thread: "t8", ask: asks_of(three)[1].clone(), reply: .Always })
+    three.until(20, "all three started by one yes", { w => w.came_back().len() == 3 })?
+    make_sure(three.came_back().all({ a => a == "w1 w2" }), "they came back with ${three.came_back()}")?
+    // Nobody answers for a while: it's told to go on, the question stays, and a yes still counts.
+    let late = opened(p, "t9")?
+    defer late.close()
+    late.say("t9", "m1", "tool start_thread ${task("codex", "count 5 1")}")
+    late.ended(1, 40)?
+    make_sure(late.said().contains("A person has been asked in Gush"), "it wasn't told that it takes a while: ${late.said()}")?
+    let waits = own_ask(mut late, 0)?
+    late.client.order(.Answer { thread: "t9", ask: waits, reply: .Once })
+    late.until(15, "the start after a late yes", { w => w.came_back() == ["w1 w2 w3 w4 w5"] })?
+    ""
+}
+
+priv fn own_ask(mut w: Window, nth: u64) -> str needs { Everything } fails { Wrong } {
+    w.until(20, "a question", { w => asks_of(w).len() > nth })?
+    asks_of(w)[nth].clone()
+}
+
+priv fn asks_of(w: Window) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in w.entries { if e.what is .Asked { id, .. } { out.push(id.clone()) } }
+    out
+}

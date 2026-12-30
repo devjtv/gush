@@ -1,0 +1,245 @@
+/// Icons and logos: drawn from SVG at the exact size they're shown, in each shade they're needed in.
+namespace gush
+
+@derive(Copy, Eq)
+pub enum Shade { Ink, Quiet, Faint, OnInk }
+
+pub const ICONS: [str; 70] = [
+    "search", "plus", "terminal", "git-branch", "file-diff", "chevron-right", "chevron-down", "chevrons-up-down", "arrow-up",
+    "check", "x", "monitor", "laptop", "server", "shield", "gauge", "file-text", "pencil", "globe",
+    "external-link", "download", "upload", "database", "folder", "paperclip", "clock", "undo-2", "sun", "moon", "panel-right", "arrow-left",
+    "settings", "bot", "network", "bell", "keyboard", "minus", "type", "copy", "arrow-down",
+    "agent-claude", "agent-codex", "agent-opencode", "agent-omp", "agent-pi", "agent-antigravity",
+    "os-windows", "os-apple", "os-ubuntu", "os-debian", "os-fedora", "os-arch", "os-mint", "os-suse", "os-redhat", "os-nixos", "os-raspberrypi", "os-linux",
+    "pc-desk", "pc-tower", "pc-all-in-one", "pc-mini", "pc-rack", "pc-storage", "cloud", "gamepad", "house", "briefcase", "cpu", "rocket",
+]
+
+pub const ICON_PT: f32 = 16.0
+
+/// Empty pixels after each icon on the sheet.
+priv const ICON_GAP: u64 = 2
+/// How many stand next to each other on the sheet, so it doesn't get wider than a graphics card takes.
+priv const IN_ROW: u64 = 36
+
+/// The pictures the window holds. It can hold 256 at most, and one too many simply isn't there. So every icon in every
+/// shade is on one sheet, and there are two of those: one for the look that's on, and one for the look that's coming.
+pub struct Art {
+    folder: str = ""
+    shapes: Vec<Vec<u8>> = []
+    px: u64 = 0
+    names: Map<str, u64> = Map.new()
+    /// A row of every icon in ink, then quiet, then faint, then as they are on buttons that are filled with ink.
+    icons: ui.ImageId = ui.ImageId.none()
+    /// The same for the look that's coming, while a change of theme is under way: what's painted so far and how many
+    /// icons that is, and how far they've faded in. Painting them all at once would stop the window for a moment.
+    next: ui.ImageId = ui.ImageId.none()
+    painted: Vec<u8> = []
+    ready: u64 = 0
+    fade: f32 = 0.0
+    stage: Option<Stage> = .None
+    /// The scene as it was last painted, and as it was when a change of theme began.
+    frame: Vec<u8> = []
+    before: Vec<u8> = []
+    /// The scene, and the strip of it that rows disappear under.
+    pub scene: ui.ImageId = ui.ImageId.none()
+    pub hood: ui.ImageId = ui.ImageId.none()
+    /// A small picture of every scene for the theme menu: dark, light, dark, light.
+    pub small: Vec<ui.ImageId> = []
+    pub apps: Vec<ui.ImageId> = []
+    pub logos: Logos = Logos {}
+}
+
+/// One icon, `size` points large. While the theme changes, the new colour fades in over the old one.
+pub fn Art.icon(a: Art, mut v: ui.View<Msg>, key: str, name: str, shade: Shade, size: f32) {
+    let at = a.names.lookup(name) ?? 0
+    let lines = (a.shapes.len() + IN_ROW - 1) / IN_ROW
+    let column = at % IN_ROW
+    let row: u64 = at / IN_ROW + lines * (match shade { .Ink => 0, .Quiet => 1, .Faint => 2, .OnInk => 3 })
+    let (inside, cell, across) = (a.px.to_f32(), (a.px + ICON_GAP).to_f32(), IN_ROW)
+    if a.fade <= 0.0 { from_sheet(mut v, key, a.icons, size, inside, cell, 0.0, column, row, across, lines * 4, 1.0); return }
+    v.stack(key, ui.Box.fixed(size, size)) { mut v =>
+        from_sheet(mut v, "was", a.icons, size, inside, cell, 0.0, column, row, across, lines * 4, 1.0)
+        from_sheet(mut v, "now", a.next, size, inside, cell, 0.0, column, row, across, lines * 4, a.fade)
+    }
+}
+
+/// Reads every icon's shape. Returns the names of any that couldn't be drawn.
+pub fn Art.load(mut a: Art, folder: str, scale: f32) -> Vec<str> needs { std.sys.Fs } {
+    a.folder = folder.clone()
+    a.px = (ICON_PT * scale).to_u64()
+    let missing: Vec<str> = []
+    for name in ICONS {
+        let shape: Vec<u8> = std.Vec.filled(a.px * a.px, 0)
+        let doc = std.sys.Fs.read_text("$folder/icons/$name.svg") catch { std.sys.IoError { .. } | std.Malformed { .. } => { missing.push(name.clone()); "" } }
+        if !doc.is_empty() {
+            let black = doc.replace("currentColor", "#000000")
+            let picture = svg.render(std.bytes.of_str(black).view_of(), a.px, a.px) catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => { missing.push(name.clone()); continue } }
+            for i in 0..shape.len() { shape[i] = picture.pixels[i * 4 + 3] }
+        }
+        a.names.insert(name.clone(), a.shapes.len())
+        a.shapes.push(move shape)
+    }
+    missing
+}
+
+/// Colours every icon for a look at once.
+pub fn Art.color(mut a: Art, host: u64, l: Look) needs { ui.WindowHost } {
+    a.ready = 0
+    while !a.color_some(host, l) {}
+    a.swap_icons()
+}
+
+/// Colours the next few icons for the look that's coming. True once they're all ready.
+pub fn Art.color_some(mut a: Art, host: u64, l: Look) -> bool needs { ui.WindowHost } {
+    let n = a.shapes.len()
+    let cell = a.px + ICON_GAP
+    let w = IN_ROW * cell
+    let lines = (n + IN_ROW - 1) / IN_ROW
+    let all = n * 4
+    if a.ready == all { return true }
+    if a.ready == 0 { a.painted = std.Vec.filled(w * cell * lines * 4 * 4, 0) }
+    let shades = [l.ink, l.quiet, l.faint, l.sheet]
+    for at in a.ready..std.num.min(a.ready + 24, all) {
+        let one = colored(a.shapes[at % n].view_of(), shades[at / n])
+        for y in 0..a.px {
+            let to = (((at / n * lines + at % n / IN_ROW) * cell + y) * w + at % n % IN_ROW * cell) * 4
+            for i in 0..a.px * 4 { a.painted[to + i] = one[y * a.px * 4 + i] }
+        }
+        a.ready = at + 1
+    }
+    if a.ready < all { return false }
+    a.next = put(host, a.next, a.painted.view_of(), w, cell * lines * 4)
+    a.painted = []
+    true
+}
+
+/// The icons that were coming are now the ones in use.
+pub fn Art.swap_icons(mut a: Art) {
+    let was = a.icons
+    a.icons = a.next
+    a.next = was
+    a.ready = 0
+    a.fade = 0.0
+}
+
+/// Gets the scene for a theme ready, keeping what's on the window now to blend from.
+pub fn Art.stage_for(mut a: Art, scene: Option<Scene>, dark: bool, host: u64) needs { ui.WindowHost, std.sys.Fs } {
+    a.before = std.mem.take(mut a.frame)
+    a.stage = if scene is .Some(which) { Stage.load(a.folder, which, dark, dots(host)) } else { .None }
+}
+
+/// The window's pixels for every point. Pictures are drawn at twice the size, and so are off-screen windows.
+priv fn dots(host: u64) -> f32 needs { ui.WindowHost } { screen_dots(host) * std.f32.max(ui.WindowHost.ui_scale(host), 0.1) }
+
+priv fn screen_dots(host: u64) -> f32 needs { ui.WindowHost } {
+    let screens: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    if ui.WindowHost.window_display(host, mut screens[0..1]) == 0 || screens[0].scale <= 0.0 { return 2.0 }
+    screens[0].scale
+}
+
+pub fn Art.has_scene(a: Art) -> bool { a.stage is .Some(_) }
+
+pub fn Art.room(a: Art) -> f32 { if a.has_scene() { SCENE_ROOM } else { 0.0 } }
+
+/// Paints the scene `t` seconds in, `blend` of the way from what was there when the theme changed.
+pub fn Art.paint(mut a: Art, host: u64, t: f32, blend: f32) needs { ui.WindowHost } {
+    let w = (SIDE_W * dots(host) + 0.5).to_u64()
+    let h = (SCENE_H * dots(host) + 0.5).to_u64()
+    if a.stage is .Some(stage) { stage.at(t, mut a.frame) } else { a.frame = [] }
+    if blend >= 1.0 { a.before = [] }
+    if a.frame.is_empty() && a.before.is_empty() { a.scene = ui.ImageId.none(); a.hood = ui.ImageId.none(); return }
+    let shown = if blend < 1.0 { mixed(a.before, a.frame, w * h * 4, (blend * 256.0).to_i32()) } else { a.frame.clone() }
+    round_off(mut shown, w, SIDE_ROUND * dots(host))
+    a.scene = put(host, a.scene, shown.view_of(), w, h)
+    // The hood is the same picture, most solid at its top edge, so rows fade into the scene itself.
+    let from = ((TOP_H + SCENE_ROOM) * dots(host) + 0.5).to_u64()
+    let tall = (HOOD_H * dots(host) + 0.5).to_u64()
+    let hood: Vec<u8> = std.Vec.filled(w * tall * 4, 0)
+    for y in 0..tall {
+        let k = 256 * (tall - y) / tall
+        for i in y * w * 4..(y + 1) * w * 4 {
+            let c = shown[from * w * 4 + i].to_u64()
+            hood[i] = (if i % 4 == 3 { c * k / 256 } else { c }).to_u8()
+        }
+    }
+    a.hood = put(host, a.hood, hood.view_of(), w, tall)
+}
+
+/// Takes away what's outside the round corner at the top right, `r` pixels round.
+priv fn round_off(mut px: Vec<u8>, w: u64, r: f32) {
+    let n = std.num.min(std.f32.ceil(r).to_u64(), w)
+    for y in 0..n {
+        for i in 0..n {
+            let x = w - n + i
+            let dx = std.num.max(x.to_f32() + 0.5 - (w.to_f32() - r), 0.0)
+            let dy = std.num.max(r - (y.to_f32() + 0.5), 0.0)
+            let keep = std.f32.clamp(r - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0)
+            let at = (y * w + x) * 4 + 3
+            if at < px.len() { px[at] = (px[at].to_f32() * keep).to_u8() }
+        }
+    }
+}
+
+/// Gets the theme menu's small pictures ready, the first time it's opened.
+pub fn Art.small_scenes(mut a: Art, host: u64) needs { ui.WindowHost, std.sys.Fs } {
+    if !a.small.is_empty() { return }
+    for i in PLAIN..THEMES {
+        for dark in [true, false] {
+            let id = ui.ImageId.none()
+            if theme(i).scene is .Some(scene) && small_scene(a.folder, scene, dark, SMALL_W, dots(host)) is .Some(p) { id = put(host, id, p.pixels.view_of(), p.w.to_u64(), p.h.to_u64()) }
+            a.small.push(id)
+        }
+    }
+}
+
+/// Part of the way from one picture to another. An empty one is clear.
+priv fn mixed(a: Vec<u8>, b: Vec<u8>, n: u64, k: i32) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.filled(n, 0)
+    let has_a = a.len() == n
+    let has_b = b.len() == n
+    for i in 0..n {
+        let clear = i % 4 == 3
+        let x = if has_a { a[i].to_i32() } else if clear { 0 } else { b[i].to_i32() }
+        let y = if has_b { b[i].to_i32() } else if clear { 0 } else { a[i].to_i32() }
+        out[i] = (x + (y - x) * k / 256).to_u8()
+    }
+    out
+}
+
+fn put(host: u64, id: ui.ImageId, rgba: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+    ui.ImageId { raw: ui.WindowHost.image(host, id.raw.to_u64(), rgba, w, h).to_u32() }
+}
+
+priv fn colored(shape: [u8], c: ui.Color) -> Vec<u8> {
+    let r = ui.linear_to_srgb_u8(c.r)
+    let g = ui.linear_to_srgb_u8(c.g)
+    let b = ui.linear_to_srgb_u8(c.b)
+    let out: Vec<u8> = std.Vec.filled(shape.len() * 4, 0)
+    for i in 0..shape.len() { out[i * 4] = r; out[i * 4 + 1] = g; out[i * 4 + 2] = b; out[i * 4 + 3] = shape[i] }
+    out
+}
+
+pub fn agent_icon(a: gush.core.Agent) -> str {
+    match a {
+        .Claude => "agent-claude"
+        .Codex => "agent-codex"
+        .OpenCode => "agent-opencode"
+        .OhMyPi => "agent-omp"
+        .Pi => "agent-pi"
+        .Antigravity => "agent-antigravity"
+    }
+}
+
+/// The icon that was chosen for a computer, and otherwise its system's logo.
+pub fn computer_icon(c: gush.core.Computer) -> str {
+    if c.look.icon == gush.core.OWN_PICTURE { return "$PICTURE_OF${computer_key(c)}" }
+    if gush.core.is_computer_icon(c.look.icon) { return c.look.icon.clone() }
+    if !c.look.system.is_empty() { return gush.core.system_icon(c.look.system) }
+    match c.system { .Mac => "os-apple", .Linux => "os-linux", .Windows => "os-windows" }
+}
+
+/// Before the name of something on the sheet of logos, where a name of an icon is wanted.
+pub const PICTURE_OF: str = "picture:"
+
+/// What a computer's own picture is called on the sheet of logos.
+pub fn computer_key(c: gush.core.Computer) -> str { if c.here { "computer:" } else { "computer:${c.name}" } }

@@ -1,0 +1,389 @@
+/// The left side: who needs you, then projects with their threads, then your computers.
+namespace gush
+
+pub fn sidebar(s: State, mut v: ui.View<Msg>) {
+    let l = s.look
+    let box = v.style(ui.Style { bg: .Some(l.ground), radii: .Some(ui.CornerRadii.new(0.0, SIDE_ROUND, SIDE_ROUND, 0.0)) })
+    let name = v.style(ink(15.0, TEXT_BOLD, l.ink))
+    let head = v.style(ink(12.5, TEXT_MEDIUM, l.quiet))
+    let count = v.style(ink(12.5, TEXT_MEDIUM, l.needs))
+    let lines = s.folded()
+    let asleep: Vec<u64> = []
+    for f in lines { for p in f.rows { asleep.push(p) } }
+    v.stack("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, style: box }) { mut v =>
+      if !s.art.scene.is_none() { v.image("scene", ui.Size { w: SIDE_W, h: SCENE_H }, s.art.scene); v.decorative() }
+      if !s.bare {
+      v.col("over", ui.Box { h: .Fill }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, gap: TOOL_GAP, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            // A Mac puts the window's own buttons here.
+            if !(std.os.target() is .MacOs) { v.text_box("name", "Gush", .Hug, .Hug, name) }
+            v.space()
+            tool(s, mut v, "find", "search", "Search", s.over == .Search, l.ground, .ToggleSearch)
+            tool(s, mut v, "new", "plus", "New thread", s.page == .New, l.ground, .ShowPage(.New))
+        }
+        if s.room > 0.0 { v.spacer("room", .Fill, .Fixed { pt: s.room }) }
+        v.stack("lists", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("list", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 16.0 } }) { mut v =>
+                let waiting: Vec<u64> = [i for i in 0..s.threads.len() if s.threads[i].status == .NeedsYou]
+                unfold(mut v, "waiting", !waiting.is_empty(), 42.0 + waiting.len().to_f32() * 46.0) { mut v =>
+                    v.row("needs", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                        v.text_box("t", "Needs you", .Hug, .Hug, head)
+                        if !waiting.is_empty() { v.text_box("n", "${waiting.len()}", .Hug, .Hug, count) }
+                    }
+                    for i in waiting { waiting_row(s, mut v, i) }
+                }
+                for p in 0..s.projects.len() { if !asleep.contains(p) { project(s, mut v, p) } }
+                if !asleep.is_empty() && asleep.len() == s.projects.len() && waiting.is_empty() {
+                    v.col("quiet", ui.Box { pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 8.0 } }) { mut v => paragraph(l, mut v, "t", "No project is open. Pick one from below, or search for it.", SIDE_W - 36.0, 13.0, 19.0, TEXT, l.faint) }
+                }
+                let add = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.glass(l.ground, 0.05)), bg: if s.page == .AddProject { .Some(l.glass(l.ground, 0.10)) } else { .None } })
+                let quiet = v.style(ink(13.0, TEXT, l.faint))
+                v.row("add", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: AFTER_LEAD, pad: ui.Insets.xy(EDGE_W, 0.0), style: add }) { mut v =>
+                    v.on_click(.ShowPage(.AddProject))
+                    v.row("lead", ui.Box { w: .Fixed { pt: lead(s) }, justify: .Center }) { mut v => icon(s, mut v, "i", "plus", .Faint) }
+                    v.text_box("t", "Add a project", .Hug, .Hug, quiet)
+                }
+            }
+            if s.room == SCENE_ROOM { v.image("hood", ui.Size { w: SIDE_W, h: HOOD_H }, s.art.hood); v.decorative() }
+            fade(mut v, l.ground)
+        }
+        if !s.trouble.is_empty() {
+            v.col("trouble", ui.Box { pad: ui.Insets { left: 18.0, top: 8.0, right: 14.0, bottom: 4.0 } }) { mut v => paragraph(l, mut v, "t", s.trouble, SIDE_W - 32.0, 12.5, 18.0, TEXT, l.failed) }
+        }
+        if !lines.is_empty() { folded_lines(s, mut v, lines) }
+        usage_block(s, mut v)
+        computers_row(s, mut v)
+      }
+      }
+    }
+}
+
+/// The first column: logos, and below them the threads' marks. What comes after it lines up as well.
+priv fn lead(s: State) -> f32 { if s.settings.rows.small { 18.0 } else { 30.0 } }
+
+priv const EDGE_W: f32 = 8.0
+/// The same at the right, for things with some air of their own: buttons, agents' logos and numbers. What you see
+/// of them then ends where the threads' times end.
+priv const END_W: f32 = 5.0
+priv const SMALL_TOOL: f32 = 22.0
+/// The column for a project's button. Its middle is right under the buttons at the top, and above the one at the bottom.
+priv const TOOL_W: f32 = 28.0
+priv const TOOL_END: f32 = 2.0
+priv const FOLD_W: f32 = 16.0
+priv const AFTER_LEAD: f32 = 10.0
+/// The list's width without its own edges.
+priv const ROW_W: f32 = SIDE_W - 16.0
+/// The most agents that are shown one by one.
+priv const MOST_MARKS: u64 = 3
+
+/// The computers a project's open threads are on, in the order of the list. Without any it's the one you're at.
+pub fn State.computers_of(s: State, project: u64) -> Vec<u64> {
+    let out: Vec<u64> = [c for c in 0..s.computers.len() if s.threads.any({ t => t.project == project && t.computer == c && (!t.closed || t.status == .Working || t.status == .NeedsYou) })]
+    if !out.is_empty() { return out }
+    // Nothing's open, so where it is.
+    if s.projects[project].folder.is_empty() { for c in s.known_computers() { if c > 0 && !s.folder_on(project, c).is_empty() { return [c] } } }
+    [0]
+}
+
+/// Those that need you first, then those with news, then what's working.
+priv fn State.by_need(s: State, rows: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for want in [gush.core.Status.NeedsYou, .Failed, .Finished, .Working, .Idle] { for i in rows { if s.threads[i].status == want { out.push(i) } } }
+    out
+}
+
+priv fn marks_w(n: u64) -> f32 { std.num.min(n, MOST_MARKS).to_f32() * 21.0 + (if n > MOST_MARKS { 20.0 } else { 0.0 }) }
+
+/// One logo for every open thread. Pressing one opens it.
+priv fn agent_marks(s: State, mut v: ui.View<Msg>, rows: Vec<u64>) {
+    let small = v.style(ink(12.0, TEXT, s.look.faint))
+    v.row("agents", ui.Box { w: .Fixed { pt: marks_w(rows.len()) }, align: .Center, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        for i in rows[0..std.num.min(rows.len(), MOST_MARKS)] { agent_mark(s, mut v, "a$i", i) }
+        if rows.len() > MOST_MARKS { v.row("more", ui.Box { w: .Fixed { pt: 20.0 }, justify: .Center }) { mut v => v.text_box("n", "+${rows.len() - MOST_MARKS}", .Hug, .Hug, small) } }
+    }
+}
+
+priv fn pull_colour(l: Look, p: gush.core.Pull) -> ui.Color {
+    if p.draft { return l.faint }
+    if p.changes_asked { return l.needs }
+    match p.checks { .Failed => l.failed, .Running => l.needs, .Passed => l.finished, .None => l.quiet }
+}
+
+/// What a screen reader says about a pull request, and what its colour stands for.
+pub fn pull_said(p: gush.core.Pull) -> str {
+    if p.draft { return "Draft" }
+    if p.changes_asked { return "Changes asked for" }
+    match p.checks { .Failed => "Checks failed", .Running => "Checks are running", .Passed => "Checks passed", .None => "Open" }
+}
+
+priv fn project(s: State, mut v: ui.View<Msg>, at: u64) {
+    let l = s.look
+    let p = s.projects[at]
+    let r = s.settings.rows
+    let open: Vec<u64> = [i for i in 0..s.threads.len() if s.threads[i].project == at && s.is_open(i) && s.in_list(i)]
+    let rows: Vec<u64> = [i for i in open if s.threads[i].status != .NeedsYou]
+    let row = v.style(ui.Style { radius: 9.0, hover_bg: .Some(l.glass(l.ground, 0.05)), pressed_bg: .Some(l.glass(l.ground, 0.09)) })
+    let font = ui.Font.sized(13.5, TEXT_BOLD)
+    let id = v.scope_id().child("p$at").child("head")
+    let over = v.hover_within(id)
+    let bare = open.is_empty()
+    let lone = p.awake && bare && s.settings.hide_sleeping
+    let marks: Vec<u64> = if p.folded && r.agents { s.by_need(open) } else { [] }
+    let first = lead(s)
+    // What's at the end keeps its place, seen or not, and all of it is on one line with the button.
+    let aside = (if marks.is_empty() { 0.0 } else { marks_w(marks.len()) + TOOL_GAP }) + (if lone { TOOL_W + TOOL_GAP } else { 0.0 })
+    let room = ROW_W - EDGE_W - first - AFTER_LEAD - TOOL_GAP - TOOL_W - TOOL_END - aside
+    let said = fit(mut v, p.name, font, room - FOLD_W - TOOL_GAP)
+    let under = !r.small && (r.branch && !p.look.branch.is_empty() || r.pulls && p.look.pull() is .Some(_))
+    v.col("p$at", ui.Box { gap: 1.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: if r.small { 34.0 } else { 48.0 } }, align: .Center, pad: ui.Insets { left: EDGE_W, top: 0.0, right: TOOL_END, bottom: 0.0 }, style: row }) { mut v =>
+            v.on_click(.Fold(at))
+            v.on_right_click(.ShowProject(at))
+            v.describe_label("${p.name}: ${gush.core.counted(open.len(), "thread")}")
+            v.row("lead", ui.Box { w: .Fixed { pt: first }, h: .Fixed { pt: first }, align: .Center, justify: .Center }) { mut v => if r.logo { logo(s, mut v, "logo", at, first) } else { arrow(s, mut v, "fold", !p.folded) } }
+            v.spacer("g1", .Fixed { pt: AFTER_LEAD }, .Fixed { pt: 1.0 })
+            v.col("words", ui.Box { w: .Fixed { pt: room }, gap: 0.0 }) { mut v =>
+                v.row("one", ui.Box { h: .Fixed { pt: SMALL_TOOL }, align: .Center, gap: TOOL_GAP }) { mut v =>
+                    v.text_box("name", said, .Hug, .Hug, v.style(ui.Style { font, color: .Some(l.ink) }))
+                    // The logo stays where it is. Beside the name there's nothing the arrow could push away.
+                    if r.logo { v.row("turn", ui.Box { w: .Fixed { pt: FOLD_W }, h: .Fixed { pt: FOLD_W }, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: if over || p.folded { 1.0 } else { 0.0 }, animate: true, transition: .Curve(TOUCH.enter) }) }) { mut v => arrow(s, mut v, "fold", !p.folded) } }
+                }
+                if under { place_line(s, mut v, at, room) }
+            }
+            if !marks.is_empty() { v.spacer("g2", .Fixed { pt: TOOL_GAP }, .Fixed { pt: 1.0 }); agent_marks(s, mut v, marks) }
+            if lone {
+                v.spacer("g3", .Fixed { pt: TOOL_GAP }, .Fixed { pt: 1.0 })
+                if over { row_tool(s, mut v, "sleep", "x", "Put ${p.name} to sleep", true, .Sleep(at)) } else { v.spacer("sleep", .Fixed { pt: TOOL_W }, .Fixed { pt: TOOL_W }) }
+            }
+            v.spacer("g4", .Fixed { pt: TOOL_GAP }, .Fixed { pt: 1.0 })
+            // Always there, so nothing appears or moves when you point at a project.
+            row_tool(s, mut v, "add", "plus", "New thread in ${p.name}", over, .NewIn(at))
+        }
+        unfold(mut v, "rows", !p.folded, if bare { 31.0 } else { rows.len().to_f32() * 33.0 }) { mut v =>
+            v.col("all", ui.Box { gap: 1.0 }) { mut v =>
+                for (i, deep) in s.nested(rows) { thread_row(s, mut v, "t$i", i, deep.to_f32() * 16.0) }
+                if bare {
+                    let here = s.page == .New && s.fresh.project == at
+                    let start = v.style(ui.Style { radius: 8.0, bg: .Some(l.picked(l.ground, here)), hover_bg: .Some(l.glass(l.ground, if here { 0.12 } else { 0.05 })) })
+                    v.row("start", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { left: EDGE_W + first + AFTER_LEAD, top: 0.0, right: 10.0, bottom: 0.0 }, style: start }) { mut v =>
+                        v.on_click(.NewIn(at))
+                        v.text_box("t", "New thread", .Hug, .Hug, v.style(ink(13.0, TEXT, if here { l.ink } else { l.faint })))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The branch and its pull request. Which computer something is on only shows with each thread.
+priv fn place_line(s: State, mut v: ui.View<Msg>, at: u64, room: f32) {
+    let l = s.look
+    let p = s.projects[at]
+    let r = s.settings.rows
+    let font = ui.Font.sized(12.0, TEXT)
+    let small = v.style(ui.Style { font, color: .Some(l.faint) })
+    let branch = if r.branch { p.look.branch.clone() } else { "" }
+    let pull: Option<gush.core.Pull> = if r.pulls { p.look.pull() } else { .None }
+    let number = if pull is .Some(x) { "#${x.number}" } else { "" }
+    let number_w = if number.is_empty() { 0.0 } else { v.measure_text(number, ui.Font.sized(12.0, TEXT_MEDIUM)) + 14.0 }
+    let left = room - number_w - (if branch.is_empty() { 0.0 } else { 17.0 })
+    let shown = fit(mut v, branch, font, left)
+    v.row("two", ui.Box { h: .Fixed { pt: 18.0 }, align: .Center }) { mut v =>
+        if !branch.is_empty() { v.row("mark", ui.Box { w: .Fixed { pt: 17.0 } }) { mut v => s.art.icon(mut v, "i", "git-branch", .Faint, 13.0) } }
+        v.text_box("t", shown, .Hug, .Hug, small)
+        v.space()
+        if pull is .Some(x) {
+            let press = v.style(ui.Style { radius: 5.0, hover_bg: .Some(l.glass(l.ground, 0.10)) })
+            v.row("pull", ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: press }) { mut v =>
+                v.on_click(.OpenLink(x.url.clone()))
+                v.describe_label("Pull request ${x.number}, ${x.title}. ${pull_said(x)}")
+                v.text_box("n", number, .Hug, .Hug, v.style(ink(12.0, TEXT_MEDIUM, pull_colour(l, x))))
+            }
+        }
+    }
+}
+
+/// `inward` is how far a helper stands in from the thread it works for.
+priv fn thread_row(s: State, mut v: ui.View<Msg>, key: str, at: u64, inward: f32) {
+    let l = s.look
+    let t = s.threads[at]
+    let here = s.page == .Threads && s.panes.contains(at)
+    let row = v.style(listed(ui.Style {
+        radius: 8.0
+        bg: .Some(l.picked(l.ground, here))
+        hover_bg: .Some(l.glass(l.ground, if here { 0.12 } else { 0.05 }))
+    }))
+    // A thread that has something for you is in full ink. The rest stay back.
+    let loud = here || t.status == .NeedsYou || t.status == .Finished || t.status == .Failed
+    let font = ui.Font.sized(13.0, if loud { TEXT_MEDIUM } else { TEXT })
+    let title = v.style(ui.Style { font, color: .Some(if loud { l.ink } else { l.quiet }) })
+    // The time is a little stronger on glass, which lets some of the scene through.
+    let small = v.style(ink(12.0, TEXT, if here { l.quiet } else { l.faint }))
+    // Once a project is on more than one, those here say so too.
+    let far = !s.computers[t.computer].here || s.computers_of(t.project).len() > 1
+    let id = v.scope_id().child(key)
+    // Only a thread that's done can be put away.
+    let over = v.hover_within(id) && t.status != .Working && t.status != .NeedsYou
+    // The time and the button share one place, so nothing moves when you point at a row. One is gone before the other
+    // comes, so they're never on top of each other.
+    let turned = std.f32.clamp(v.spring("$key-turned", if over { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
+    let (when_seen, put_seen) = swap(turned)
+    let aside_w = std.num.max(22.0, v.measure_text(t.when, ui.Font.sized(12.0, TEXT)) + 1.0 + EDGE_W - END_W)
+    let room = ROW_W - EDGE_W - END_W - lead(s) - AFTER_LEAD - 16.0 - 8.0 - aside_w - 10.0 - inward - (if far { 24.0 } else { 0.0 })
+    let said = fit(mut v, t.title, font, room)
+    v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: EDGE_W + inward, top: 0.0, right: END_W, bottom: 0.0 }, style: row }) { mut v =>
+        v.on_click(.Open(at))
+        v.on_right_click(.OpenBeside(at))
+        v.row("lead", ui.Box { w: .Fixed { pt: lead(s) + AFTER_LEAD - 8.0 }, align: .Center, pad: ui.Insets { left: lead(s) / 2.0 - MARK_W / 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => mark(s, mut v, "m", t.status, 16.0) }
+        icon(s, mut v, "a", agent_icon(t.agent), if loud { .Ink } else { .Quiet })
+        v.text_box("t", said, .Fill, .Hug, title)
+        if far { icon(s, mut v, "c", computer_icon(s.computers[t.computer]), .Faint) }
+        v.stack("aside", ui.Box { w: .Fixed { pt: aside_w }, h: .Fixed { pt: 22.0 } }) { mut v =>
+            v.row("when", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: EDGE_W - END_W, bottom: 0.0 }, style: v.style(ui.Style { opacity: when_seen, transition: .Snap }) }) { mut v => v.text_box("w", t.when, .Hug, .Hug, small) }
+            if over || put_seen > 0.0 { v.row("put", ui.Box { w: .Fill, h: .Fill, justify: .End, style: v.style(ui.Style { opacity: put_seen, transition: .Snap }) }) { mut v => small_tool(s, mut v, "x", "x", "Close ${t.title}", .CloseThread(at)) } }
+        }
+    }
+}
+
+/// A button at the end of a project's row. It stays back until you point at the project.
+priv fn row_tool(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, near: bool, move msg: Msg) {
+    let l = s.look
+    let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.glass(l.ground, 0.08)), pressed_bg: .Some(l.glass(l.ground, 0.14)) })
+    v.row(key, ui.Box { w: .Fixed { pt: TOOL_W }, h: .Fixed { pt: TOOL_W }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(says)
+        icon(s, mut v, "i", name, if near { .Quiet } else { .Faint })
+    }
+}
+
+/// A button that fits in a row without making it taller or moving what's beside it.
+priv fn small_tool(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, move msg: Msg) {
+    let l = s.look
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.glass(l.ground, 0.10)), pressed_bg: .Some(l.glass(l.ground, 0.16)) })
+    v.row(key, ui.Box { w: .Fixed { pt: SMALL_TOOL }, h: .Fixed { pt: SMALL_TOOL }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(says)
+        icon(s, mut v, "i", name, .Quiet)
+    }
+}
+
+/// What's folded away at the bottom: a line for every folder of projects, and one for the others that sleep. The open one
+/// scrolls by itself, so it never pushes the open projects away.
+priv fn folded_lines(s: State, mut v: ui.View<Msg>, lines: Vec<Folded>) {
+    let l = s.look
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.glass(l.ground, 0.05)), pressed_bg: .Some(l.glass(l.ground, 0.09)) })
+    let quiet = v.style(ink(13.0, TEXT_MEDIUM, l.quiet))
+    let small = v.style(ink(12.0, TEXT, l.faint))
+    v.col("asleep", ui.Box { pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 3.0 } }) { mut v =>
+        v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.tint(l.ground, 0.08)) }) })
+        v.spacer("air", .Fill, .Fixed { pt: 4.0 })
+        for f in lines {
+            let open = s.peek == .Some(f.folder.clone())
+            let title = if f.folder.is_empty() { "Sleeping" } else { gush.core.folder_name(f.folder) }
+            v.col("f-${f.folder}", ui.Box {}) { mut v =>
+                v.row("press", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: AFTER_LEAD, pad: ui.Insets.xy(EDGE_W, 0.0), style: row }) { mut v =>
+                    v.on_click(.Peek(f.folder.clone()))
+                    v.describe_label("$title: ${gush.core.counted(f.rows.len(), "project")}")
+                    v.row("lead", ui.Box { w: .Fixed { pt: lead(s) }, align: .Center, justify: .Center }) { mut v => arrow(s, mut v, "o", open) }
+                    v.text_box("t", fit(mut v, title, ui.Font.sized(13.0, TEXT_MEDIUM), ROW_W - EDGE_W * 2.0 - lead(s) - AFTER_LEAD - 40.0), .Hug, .Hug, quiet)
+                    v.space()
+                    v.text_box("n", "${f.rows.len()}", .Hug, .Hug, small)
+                }
+                let find = f.has_search()
+                let found = if open { s.folded_found(f) } else { f.rows.clone() }
+                let most = std.f32.floor(std.num.max(3.0, (v.height() - 300.0) * 0.5 / 31.0)) + 0.5
+                let tall = std.num.min(std.num.max(found.len(), 1).to_f32(), most) * 31.0
+                unfold(mut v, "rows", open, tall + 4.0 + (if find { FIND_H } else { 0.0 })) { mut v =>
+                    if find { find_line(s, mut v) }
+                    v.scroll("all", ui.Box { h: .Fixed { pt: tall }, gap: 1.0 }) { mut v =>
+                        for i in 0..found.len() { folded_row(s, mut v, found[i], find, i == s.peek_at && !s.peek_find.is_empty()) }
+                        if found.is_empty() { v.row("none", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { left: EDGE_W + lead(s) + AFTER_LEAD, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text_box("t", "Nothing fits", .Hug, .Hug, small) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the open line's list is.
+pub fn peek_id(folder: str) -> ui.Id { ui.Id.root().child("window").child("parts").child("side").child("over").child("asleep").child("f-$folder").child("rows").child("all") }
+
+/// The search box with the same air above it as below, so it never touches the line it belongs to.
+priv const FIND_H: f32 = 40.0
+
+priv fn find_line(s: State, mut v: ui.View<Msg>) {
+    let l = s.look
+    let back = l.tint(l.ground, 0.07)
+    let box = v.style(ui.Style { bg: .Some(back), radius: 8.0 })
+    let field = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if s.peek_find.is_empty() { l.faint } else { l.ink }), bg: .Some(back), pad: ui.Insets.xy(1.0, 0.0) })
+    v.col("find", ui.Box { h: .Fixed { pt: FIND_H }, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+        v.row("box", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: AFTER_LEAD, pad: ui.Insets.xy(EDGE_W, 0.0), style: box }) { mut v =>
+            v.row("lead", ui.Box { w: .Fixed { pt: lead(s) }, justify: .Center }) { mut v => icon(s, mut v, "i", "search", .Faint) }
+            v.field("q", "Find a project", s.peek_find, ui.FieldSpec { h: .Fixed { pt: 20.0 }, style: field }) { move text => .PeekFind(move text) }
+            v.on_key(.Enter, ui.Mods {}, .PeekGo)
+            v.on_key(.Down, ui.Mods {}, .PeekMove { down: true })
+            v.on_key(.Up, ui.Mods {}, .PeekMove { down: false })
+            v.on_key(.Escape, ui.Mods {}, .PeekFind(""))
+        }
+    }
+}
+
+/// `marks`: with a search box above it, the arrows and the pointer move one mark.
+priv fn folded_row(s: State, mut v: ui.View<Msg>, p: u64, marks: bool, on: bool) {
+    let l = s.look
+    let one = v.style(ui.Style { radius: 8.0, bg: if on { .Some(l.glass(l.ground, 0.07)) } else { .None }, hover_bg: if marks && !s.peek_find.is_empty() { .None } else { .Some(l.glass(l.ground, 0.05)) }, pressed_bg: .Some(l.glass(l.ground, 0.09)) })
+    let said = fit(mut v, s.projects[p].name, ui.Font.sized(13.0, TEXT), ROW_W - EDGE_W * 2.0 - lead(s) - AFTER_LEAD)
+    v.row("p$p", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: AFTER_LEAD, pad: ui.Insets.xy(EDGE_W, 0.0), style: one }) { mut v =>
+        v.on_click(.NewIn(p))
+        v.on_right_click(.ShowProject(p))
+        v.describe_label("Open ${s.projects[p].name}")
+        v.row("lead", ui.Box { w: .Fixed { pt: lead(s) }, justify: .Center }) { mut v => if s.settings.rows.logo { logo(s, mut v, "logo", p, 18.0) } }
+        v.text_box("t", said, .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+    }
+}
+
+/// Two lines, so what's being asked for can be read without opening it.
+priv fn waiting_row(s: State, mut v: ui.View<Msg>, at: u64) {
+    let l = s.look
+    let t = s.threads[at]
+    let here = s.page == .Threads && s.panes.contains(at)
+    let row = v.style(listed(ui.Style {
+        radius: 8.0
+        bg: .Some(l.picked(l.ground, here))
+        hover_bg: .Some(l.glass(l.ground, if here { 0.12 } else { 0.05 }))
+    }))
+    let font = ui.Font.sized(13.0, TEXT_MEDIUM)
+    let title = v.style(ui.Style { font, color: .Some(l.ink) })
+    let small = v.style(ink(12.0, TEXT, l.faint))
+    let said = fit(mut v, t.title, font, ROW_W - EDGE_W * 2.0 - lead(s) - AFTER_LEAD - 26.0)
+    let place = fit(mut v, (if s.known_computers().len() > 1 { "${s.projects[t.project].name} on ${s.computers[t.computer].name}" } else { s.projects[t.project].name.clone() }), ui.Font.sized(12.0, TEXT), ROW_W - EDGE_W * 2.0 - lead(s) - AFTER_LEAD - 26.0)
+    v.row("w$at", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(EDGE_W, 0.0), style: row }) { mut v =>
+        v.on_click(.Open(at))
+        v.on_right_click(.OpenBeside(at))
+        v.row("lead", ui.Box { w: .Fixed { pt: lead(s) + AFTER_LEAD - 8.0 }, align: .Center, pad: ui.Insets { left: lead(s) / 2.0 - MARK_W / 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => mark(s, mut v, "m", t.status, 30.0) }
+        icon(s, mut v, "a", agent_icon(t.agent), .Ink)
+        v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.text("t", said, title)
+            v.text("p", place, small)
+        }
+    }
+}
+
+priv fn computers_row(s: State, mut v: ui.View<Msg>) {
+    let l = s.look
+    let away: u64 = 0
+    for c in s.known_computers() { if !s.computers[c].away.is_empty() { away += 1 } }
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.glass(l.ground, 0.05)), bg: if s.page == .Computers { .Some(l.glass(l.ground, 0.10)) } else { .None } })
+    let name = v.style(ink(13.0, TEXT_MEDIUM, l.quiet))
+    let small = v.style(ink(12.0, TEXT, l.faint))
+    v.row("foot", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, gap: 4.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.row("computers", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+            v.on_click(.ShowPage(.Computers))
+            icon(s, mut v, "i", "monitor", .Quiet)
+            v.text_box("n", gush.core.counted(s.known_computers().len(), "computer"), .Hug, .Hug, name)
+            if away > 0 { v.text_box("a", "$away away", .Hug, .Hug, small) }
+            v.space()
+        }
+        tool(s, mut v, "settings", "settings", "Settings", s.page == .Settings, l.ground, .ShowSettings(.General))
+    }
+}

@@ -1,0 +1,32 @@
+namespace gush
+
+test "a computer shows its system, until something else is chosen for it" {
+    let s = begin(Look.graphite(), gush.core.Desk {}, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    assert computer_icon(s.computers[0]) == "os-windows"
+    s.set_computers([gush.link.FarComputer { name: "hub", host: "me@hub" }])
+    assert computer_icon(s.computers[1]) == "os-linux"
+    s.take_far("hub", .Heard(.Computer { look: gush.core.ComputerLook { system: "ubuntu" } }))
+    assert computer_icon(s.computers[1]) == "os-ubuntu" && s.looks_changed
+    s.take_far("hub", .Heard(.Computer { look: gush.core.ComputerLook { system: "ubuntu", icon: "pc-rack" } }))
+    assert computer_icon(s.computers[1]) == "pc-rack"
+    // From a newer Gush.
+    s.take_far("hub", .Heard(.Computer { look: gush.core.ComputerLook { system: "ubuntu", icon: "pc-teapot" } }))
+    assert computer_icon(s.computers[1]) == "os-ubuntu"
+    s.take_far("hub", .Heard(.Computer { look: gush.core.ComputerLook { system: "ubuntu", icon: "picture", picture: "AAAA" } }))
+    assert computer_icon(s.computers[1]) == "picture:computer:hub" && s.new_logos.any({ n => n.folder == "computer:hub" })
+}
+
+test "every icon a computer can have is on the sheet" {
+    let have = [n.clone() for n in ICONS]
+    for i in gush.core.SYSTEM_ICONS { assert have.contains(i.0) }
+    for i in gush.core.COMPUTER_ICONS { assert have.contains(i.0) }
+}
+
+test "a picture of one's own goes to that computer as a small PNG" {
+    let s = begin(Look.graphite(), gush.core.Desk {}, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.set_computers([gush.link.FarComputer { name: "hub", host: "me@hub" }])
+    s.send_look("computer:hub", std.bytes.of_str("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'><rect width='9' height='9' fill='#c33'/></svg>"))
+    assert s.look_note.is_empty() && s.asks.is_empty() && s.far[0].asks.any({ a => a is .Computer { ask } && ask is .Picture { data } && data.starts_with("iVBOR") })
+    s.send_look("computer:", std.bytes.of_str("not a picture"))
+    assert !s.look_note.is_empty() && s.asks.is_empty()
+}
