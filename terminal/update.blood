@@ -10,6 +10,8 @@ struct KeptGush { version: str, file: str, sum: str }
 
 @derive(Eq, std.Show, std.Json)
 struct Updates {
+    /// The version that's in place. An open window looks at this to know that it's not the newest any more.
+    now: str = ""
     /// The version that was here before this one, or empty.
     before: str = ""
     /// The one someone went back from. It isn't put in place again by itself.
@@ -19,7 +21,7 @@ struct Updates {
 
 /// What `gush update --json` says.
 @derive(Eq, std.Show, std.Json)
-struct UpdateSays { version: str, newest: str, newer: bool, before: str, news: Vec<gush.core.WhatsNew> }
+struct UpdateSays { version: str, newest: str, newer: bool, before: str, left: str, can: bool, news: Vec<gush.core.WhatsNew>, mine: Vec<str> }
 
 /// How this Gush was put here.
 @derive(Eq, std.Show)
@@ -37,11 +39,11 @@ fn update(x: UpdateAsk) -> u8 needs { Everything } fails { Wrong } {
     let folder = gush.link.join(data_folder()?, "updates")
     std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Wrong { why: "$folder can't be used." } }
     let u = read_updates(folder)
-    if word == "back" { return go_back(folder, u)? }
+    if word == "back" { return go_back(folder, u, x)? }
     let r = newest(folder)?
     let newer = gush.core.is_newer(r.version, gush.core.VERSION)
     if word.is_empty() {
-        if x.json { say(std.json.encode(UpdateSays { version: gush.core.VERSION, newest: r.version.clone(), newer, before: u.before.clone(), news: r.since(gush.core.VERSION) })); return DONE }
+        if x.json { say(std.json.encode(UpdateSays { version: gush.core.VERSION, newest: r.version.clone(), newer, before: u.before.clone(), left: u.left.clone(), can: (try installed()).is_ok(), news: r.since(gush.core.VERSION), mine: gush.core.all_lines([n.clone() for n in r.news if n.version == gush.core.VERSION]) })); return DONE }
         if !newer { say("Gush ${gush.core.VERSION} is the newest there is."); return DONE }
         say("Gush ${r.version} is out. You have ${gush.core.VERSION}.")
         say_part(news_lines(r.since(gush.core.VERSION)))
@@ -54,17 +56,17 @@ fn update(x: UpdateAsk) -> u8 needs { Everything } fails { Wrong } {
     let got = fetch_gush(folder, r)?
     put_in_place(folder, at, got)?
     // What was here can only be gone back to when its download was kept, or is still on the page.
-    let now = Updates { before: gush.core.VERSION, left: "", kept: [k.clone() for k in u.kept if k.version == gush.core.VERSION] }
+    let now = Updates { now: r.version.clone(), before: gush.core.VERSION, left: "", kept: [k.clone() for k in u.kept if k.version == gush.core.VERSION] }
     now.kept.push(got.clone())
     keep_updates(folder, now)?
     say("Gush is now ${r.version}.")
     say_part(news_lines(r.since(gush.core.VERSION)))
     hint("Go back to ${gush.core.VERSION}: gush update back")
-    take_over(at)
+    if !x.leave_engine { take_over(at) }
     DONE
 }
 
-priv fn go_back(folder: str, u: Updates) -> u8 needs { Everything } fails { Wrong } {
+priv fn go_back(folder: str, u: Updates, x: UpdateAsk) -> u8 needs { Everything } fails { Wrong } {
     if u.before.is_empty() || u.before == gush.core.VERSION { fail Wrong { why: "There's no Gush from before to go back to." } }
     let at = installed()?
     let have = [k.clone() for k in u.kept if k.version == u.before && is_whole(gush.link.join(folder, k.file), k.sum)]
@@ -75,19 +77,19 @@ priv fn go_back(folder: str, u: Updates) -> u8 needs { Everything } fails { Wron
         fetch_gush(folder, r)?
     } else { have[0].clone() }
     put_in_place(folder, at, got)?
-    let now = Updates { before: "", left: gush.core.VERSION, kept: [k.clone() for k in u.kept if k.version == gush.core.VERSION] }
+    let now = Updates { now: got.version.clone(), before: "", left: gush.core.VERSION, kept: [k.clone() for k in u.kept if k.version == gush.core.VERSION] }
     now.kept.push(got.clone())
     keep_updates(folder, now)?
     say("Gush is ${got.version} again.")
     hint("The newer one is still there when you want it: gush update now")
-    take_over(at)
+    if !x.leave_engine { take_over(at) }
     DONE
 }
 
 /// "- Tidier lists", a line for each thing that's new.
 fn news_lines(news: Vec<gush.core.WhatsNew>) -> str {
     let out = ""
-    for n in news { for l in n.lines { out.push("- ${plain(l)}\n") } }
+    for l in gush.core.all_lines(news) { out.push("- ${plain(l)}\n") }
     out
 }
 

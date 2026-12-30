@@ -154,3 +154,12 @@ uint32_t gush_linux_pasted(const uint8_t *path, size_t len) {
     if (at == RUNS) { kill(-job.pid, SIGTERM); return 0; }
     return at == OVER && job.code == 0 ? 1u : 0u;
 }
+
+// Linux gives a program no say in where its window goes, so there a new window just opens and the old one closes.
+uint64_t gush_window_id(uint64_t host) { (void)host; return 0; }
+uint32_t gush_place(uint64_t host, int32_t *at) { (void)host; (void)at; return 0; }
+void gush_put(uint64_t host, const int32_t *at) { (void)host; (void)at; }
+void gush_show_unseen(uint64_t host, uint64_t old, const int32_t *at) { (void)host; (void)old; (void)at; }
+void gush_uncover(uint64_t host, uint64_t old, const int32_t *at) { (void)host; (void)old; (void)at; }
+void gush_let_go(uint64_t host, uint32_t to) { (void)host; (void)to; }
+void gush_start_unseen(void) {}

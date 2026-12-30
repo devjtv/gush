@@ -58,6 +58,9 @@ priv fn general(s: State, mut v: ui.View<Msg>, room: f32) {
     pair(s, mut v, "icon", "App icon", "", ["Your pick", "Same as the theme"], if s.settings.icon.is_empty() { 1 } else { 0 }, room, |i: u64| -> Msg { .SetIcon(if i == 0 { theme(s.theme).name.clone() } else { "" }) })
     if !s.settings.icon.is_empty() { app_icons(s, mut v, ROW_PAD - 5.0) }
     v.spacer("gap1", .Fill, .Fixed { pt: 10.0 })
+    pair(s, mut v, "updates", "Updates", "", ["By itself", "Ask me"], if s.settings.updates == .ByItself { 0 } else { 1 }, room, |i: u64| -> Msg { .SetUpdates(if i == 0 { .ByItself } else { .AskMe }) })
+    update_rows(s, mut v, room)
+    v.spacer("gap2", .Fill, .Fixed { pt: 10.0 })
     pair(s, mut v, "opens", "When Gush opens, show", "", ["Your last thread", "A new thread"], if s.settings.opens == .LastThread { 0 } else { 1 }, room, |i: u64| -> Msg { .SetOpens(if i == 0 { .LastThread } else { .NewThread }) })
     pair(s, mut v, "send", "Send a message with", "", ["Enter", if gush.core.on_mac() { "Cmd+Enter" } else { "Ctrl+Enter" }], if s.settings.send == .Enter { 0 } else { 1 }, room, |i: u64| -> Msg { .SetSend(if i == 0 { .Enter } else { .CtrlEnter }) })
     pair(s, mut v, "busy", "When you write to a working agent", "", ["Wait until it's done", "Interrupt it"], if s.settings.busy == .Wait { 0 } else { 1 }, room, |i: u64| -> Msg { .SetBusy(if i == 0 { .Wait } else { .Interrupt }) })

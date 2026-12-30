@@ -40,6 +40,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         name_menu(s, mut v, w, h)
         size_said(s, mut v, w)
+        update_said(s, mut v, w)
         // Kept on screen while it fades away, so `last_over` says what it was.
         let seen = std.f32.clamp(v.spring("over-seen", if s.over == .None { 0.0 } else { 1.0 }, TOUCH), 0.0, 1.0)
         let what = if s.over == .None { s.last_over } else { s.over }

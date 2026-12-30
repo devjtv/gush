@@ -238,6 +238,7 @@ pub struct ComputerNamed { @cli.Command(positional: true, value_name: "COMPUTER"
 pub struct UpdateAsk {
     @cli.Command(positional: true, value_name: "WHAT", help: "now puts the newest in place, back returns to the one before; without it, it only looks") what: Option<str>
     @cli.Command(help: "print it as JSON") json: bool
+    @cli.Command(help: "leave the engine that runs as it is", hidden: true) leave_engine: bool
 }
 
 @derive(Copy, cli.Command)

@@ -55,7 +55,7 @@ pub enum ToEngine {
 @derive(Eq, std.Show, std.Json)
 @std.Json(tag: "type")
 pub enum FromEngine {
-    Welcome { gush: u64, level: u64 = 0 }
+    Welcome { gush: u64, level: u64 = 0, version: str = "" }
     Refused { why: str }
     Entry { entry: gush.core.Entry }
     /// Something that was asked for couldn't be done, in plain words. `about` is the message's id when it

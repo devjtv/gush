@@ -1,0 +1,119 @@
+namespace gush
+
+priv fn shared_window() -> State {
+    let desk = gush.core.Desk {
+        projects: [gush.core.KeptProject { name: "ferry", folder: "/code/ferry" }, gush.core.KeptProject { name: "tide", folder: "/code/tide" }]
+        threads: [gush.core.KeptThread { id: "a", title: "One", folder: "/code/ferry", agent: .Claude }, gush.core.KeptThread { id: "b", title: "Two", folder: "/code/tide", agent: .Codex }, gush.core.KeptThread { id: "c", title: "Three", folder: "/code/tide", agent: .Codex }]
+        shown: ["b"]
+    }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "Here", system: .Linux, here: true })
+    s.now_ms = 1_000_000
+    s
+}
+
+test "a new window is as the old one was" {
+    let old = shared_window()
+    old.panes = [2, 0]
+    old.focus = 1
+    old.threads[0].draft = "half a thought"
+    old.writings.push(Writing { owner: 0, text: "half a thought", caret: 4, anchor: 6 })
+    old.threads[1].draft = "zoë"
+    old.threads[1].files = ["/x/shot.png"]
+    old.side_open = true
+    old.wide = 412.5
+    old.opened = [(2, 7)]
+    old.fresh.project = 1
+    old.fresh.agent = .Codex
+    old.fresh.draft = "new one"
+    old.swap.up = [("c", 120.25)]
+    old.terms.push(OpenTerm { thread: 0, kind: .Shell })
+    let o = std.json.decode<OnScreen>(std.json.encode(old.on_screen()))?
+    assert o == old.on_screen()
+    let new = shared_window()
+    // What the list said when it was read may be older than what's on screen.
+    new.threads[2].draft = "sent since"
+    new.carry_on(o)
+    assert new.panes == [2, 0] && new.focus == 1 && new.page == .Threads && new.side_open && new.wide == 412.5 && new.opened == [(2, 7)]
+    assert new.threads[0].draft == "half a thought" && new.threads[1].draft == "zoë" && new.threads[1].files == ["/x/shot.png"] && new.threads[2].draft.is_empty()
+    assert new.writings.any({ w => w.owner == 0 && w.caret == 4 && w.anchor == 6 }) && new.fresh.project == 1 && new.fresh.draft == "new one"
+    assert new.terms.len() == 1 && new.terms[0].thread == 0 && new.swap.land == [("c", 120.25)] && !new.to_end
+}
+
+test "what isn't there any more is left out" {
+    let new = shared_window()
+    new.carry_on(OnScreen { page: "threads", shown: ["gone"], focus: 5, tab: 99, unsent: [Unsent { thread: "gone", text: "x" }, Unsent { thread: "a", text: "zoë", caret: 3, anchor: 99 }], opened: [InChat { thread: "gone", n: 1 }, InChat { thread: "a", n: -1 }] })
+    // A place in the middle of a letter isn't used.
+    assert new.panes == [1] && new.focus == 0 && new.opened.is_empty() && new.threads[0].draft == "zoë" && new.writings.is_empty()
+}
+
+test "the window is only given up when nobody's busy with it" {
+    let s = shared_window()
+    s.swap.used_ms = s.now_ms - 5000
+    assert s.is_alone(4000) && !s.is_alone(6000)
+    s.over = .Search
+    assert !s.is_alone(4000)
+    s.over = .None
+    s.naming_thread = .Some(("a", "On"))
+    assert !s.is_alone(4000)
+    s.naming_thread = .None
+    s.threads[0].sending = ["m1"]
+    assert !s.is_alone(4000)
+    s.threads[0].sending = []
+    s.page = .SiteSettings
+    assert !s.is_alone(4000)
+}
+
+priv fn heard(mut s: State, newest: str, can: bool) { s.updates.doing = .Looking; s.update_ran(["update", "--json"], true, "{\"version\":\"x\",\"newest\":\"$newest\",\"newer\":true,\"before\":\"\",\"left\":\"\",\"can\":$can,\"news\":[],\"mine\":[]}") }
+
+test "it looks after a while, gets what's newer once, and lets a failed one be" {
+    let s = shared_window()
+    let next = gush.core.next_version(gush.core.VERSION)
+    s.look_after_updates()
+    assert s.commands.is_empty()
+    s.now_ms += 10_000
+    s.look_after_updates()
+    s.look_after_updates()
+    assert s.commands == [["update", "--json"]]
+    s.commands = []
+    heard(mut s, next, true)
+    s.look_after_updates()
+    s.look_after_updates()
+    assert s.commands == [["update", "now", "--leave-engine"]] && s.update_line().starts_with("Downloading $next")
+    s.update_ran(["update", "now", "--leave-engine"], false, "The disk is full.\nmore")
+    s.commands = []
+    s.look_after_updates()
+    assert s.commands.is_empty() && s.update_line() == "The disk is full."
+    // A person can still try.
+    update(mut s, .GetUpdate)
+    assert s.commands.len() == 1 && s.swap.now
+}
+
+test "someone who wants to be asked is told once" {
+    let s = shared_window()
+    s.settings.updates = .AskMe
+    s.updates.next_ms = s.now_ms + 1000
+    let next = gush.core.next_version(gush.core.VERSION)
+    heard(mut s, next, true)
+    s.look_after_updates()
+    assert s.commands.is_empty() && s.updates.said is .Some(t) && t.version == next && !t.done
+    s.updates.said = .None
+    s.look_after_updates()
+    assert s.updates.said is .None
+}
+
+test "one that was built here only says that there's a newer one" {
+    let s = shared_window()
+    s.updates.next_ms = s.now_ms + 1000
+    heard(mut s, gush.core.next_version(gush.core.VERSION), false)
+    s.look_after_updates()
+    assert s.commands.is_empty() && s.update_line().contains("doesn't change itself")
+}
+
+test "a version someone went back from stays away" {
+    let s = shared_window()
+    s.updates.next_ms = s.now_ms + 1000
+    heard(mut s, gush.core.next_version(gush.core.VERSION), true)
+    s.updates.left = s.updates.newest.clone()
+    s.look_after_updates()
+    assert s.commands.is_empty()
+}

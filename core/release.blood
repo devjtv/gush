@@ -97,3 +97,10 @@ pub fn add_news(old: Vec<WhatsNew>, now: WhatsNew) -> Vec<WhatsNew> {
     for n in old { if n.version != now.version && out.len() < MOST_NEWS { out.push(n.clone()) } }
     out
 }
+
+/// Every line of these versions, in their order.
+pub fn all_lines(news: Vec<WhatsNew>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in news { for l in n.lines { out.push(l.clone()) } }
+    out
+}

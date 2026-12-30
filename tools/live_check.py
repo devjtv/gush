@@ -16,6 +16,7 @@
         --chat --accounts                                                   how full the plan is, changing the account, and a used up limit
         --chat --terminal                                                   the agent's own screen and a shell, typed in for real
         --chat --changes                                                    looking at changes, committing and pushing
+        --chat --swap                                                       a new window takes the old one's place, as after an update
         --real NAME --on HOST --say TEXT                                    with --chat: a real agent on a real computer
         --old ENGINE                                                        with --changes: an older engine is running already
         --busy                                                              the same, with an agent working
@@ -57,6 +58,8 @@ def work():
     os.environ["GUSH_PASTE_FROM"] = os.path.join(os.environ["GUSH_DATA"], "paste.txt")
     os.environ["GUSH_COPY_TO"] = os.path.join(os.environ["GUSH_DATA"], "copied.txt")
     c.cdll.msvcrt._wputenv("GUSH_DATA=" + data)
+    # Nothing here asks the real page for updates.
+    os.environ["GUSH_UPDATES"] = "off"; c.cdll.msvcrt._wputenv("GUSH_UPDATES=off")
     # The clicks through the first start are in `steps`. Everything else begins with it done, in dark colours.
     first = not more and "--motion" not in sys.argv and "--chat" not in sys.argv; saves = os.path.join(data, "settings.json")
     if first: os.path.exists(saves) and os.remove(saves)
@@ -135,6 +138,9 @@ def work():
             u.PostMessageW(hwnd, 0x200, 0, at(x, y)); time.sleep(0.1); u.PostMessageW(hwnd, 0x201, 1, at(x, y)); time.sleep(0.05)
             for i in range(1, 9): u.PostMessageW(hwnd, 0x200, 1, at(x + (x2 - x) * i / 8, y + (y2 - y) * i / 8)); time.sleep(0.03)
             u.PostMessageW(hwnd, 0x202, 0, at(x2, y2)); time.sleep(0.5)
+        def use(h):
+            nonlocal hwnd
+            hwnd = h; pid = w.DWORD(); u.GetWindowThreadProcessId(c.c_void_p(h), c.byref(pid)); pi.p = k.OpenProcess(0x101401, False, pid.value)
         def hover(x, y): u.PostMessageW(hwnd, 0x200, 0, at(x, y)); time.sleep(0.4)
         def text(s):
             for ch in s: u.PostMessageW(hwnd, 0x102, ord(ch), 1); time.sleep(0.012)
@@ -155,6 +161,7 @@ def work():
         try:
             DESK[:] = [name]
             if more: cost(shot)
+            elif "--swap" in sys.argv: swapping(desk, hwnd, use, shot, click, text, key)
             elif "--drop" in sys.argv: dropping(hwnd, shot, click, text, key)
             elif "--paste" in sys.argv: pasting(hwnd, shot, click, text, key)
             elif "--small" in sys.argv: small_things(hwnd, shot, click, hover, text, key)
@@ -644,6 +651,64 @@ def dropping(hwnd, shot, click, text, key):
     Image.new("RGB", (900, 500), (40, 160, 60)).save(a); Image.new("RGB", (64, 64), (250, 180, 40)).save(os.path.join(place, "logo.png")); text("look a.png a.png"); key(0x0D, 3.5); shot("p5-again")
     seen = shot("p5b-logo"); seen.count(bytes((40, 180, 250))) > 200 or fails.append("the project's new logo doesn't show by itself")
     click(420, 300, 0.8); shot("p6-pressed"); key(0x1B, 0.5)
+
+def swapping(desk, hwnd, use, shot, click, text, key):
+    """A newer Gush is in place. The new window comes exactly over the old one, with everything that was on screen."""
+    if chats: return
+    chats.append(1); dwm = c.WinDLL("dwmapi"); data = os.environ["GUSH_DATA"]; log = []
+    def expects(what, got, want): got == want or fails.append("%s: %r, not %r" % (what, got, want))
+    def pid_of(h): p = w.DWORD(); u.GetWindowThreadProcessId(c.c_void_p(h), c.byref(p)); return p.value
+    def rect(h): r = w.RECT(); u.GetWindowRect(c.c_void_p(h), c.byref(r)); return r.left, r.top, r.right, r.bottom
+    def ours():
+        got = []
+        def look(h, _):
+            name = c.create_unicode_buffer(64); u.GetWindowTextW(c.c_void_p(h), name, 64); hid = w.DWORD()
+            if name.value == "Gush" and u.IsWindowVisible(h): dwm.DwmGetWindowAttribute(c.c_void_p(h), 14, c.byref(hid), 4); got.append((h, bool(hid.value & 1)))
+            return True
+        u.EnumDesktopWindows(desk, c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)(look), 0); return got
+    def swap(n, secs=30, busy=None):
+        """Says that version `n` is in place, and watches what's on the desktop until the old window is gone."""
+        nonlocal hwnd
+        old, seen, t0 = hwnd, [], time.time(); os.makedirs(os.path.join(data, "updates"), exist_ok=True)
+        open(os.path.join(data, "updates", "updates.json"), "w").write('{"now":"%s"}' % n)
+        while time.time() - t0 < secs:
+            now = ours(); state = tuple(sorted(("old" if h == old else "new", hid) for h, hid in now))
+            if not seen or seen[-1][1] != state: seen.append((round(time.time() - t0, 3), state))
+            if now and all(h != old for h, _ in now): break
+            if busy: busy()
+            time.sleep(0.002)
+        in_sight = [[a for a, hid in st if not hid] for _, st in seen]
+        print("   ", n, seen)
+        if not all(in_sight): fails.append(n + ": for a moment there was no window")
+        new = [h for h, _ in ours() if h != old]
+        if not new: fails.append(n + ": no new window came"); return False
+        hwnd = new[0]; use(hwnd); return True
+    click(200, 60, 0.4) if False else None
+    text("hello"); key(0x0D, 2.5); text("not sent yet, and more"); [key(0x25, 0.05) for _ in range(4)]
+    u.SetWindowPos(c.c_void_p(hwnd), None, 90, 70, 1500, 1000, 0x14); time.sleep(0.8)
+    was, before, first = rect(hwnd), shot("w1-before"), pid_of(hwnd)
+    if not swap("9.9.1"): return
+    expects("the place", rect(hwnd), was); after = shot("w2-after")
+    off = sum(1 for i in range(0, len(before), 4 * 7) if abs(before[i] - after[i]) > 24) / (len(before) / 28); print("    different: %.3f %%" % (off * 100))
+    if off > 0.004: fails.append("the window looks different after the swap: %.2f %%" % (off * 100))
+    if pid_of(hwnd) == first: fails.append("it's still the old program")
+    # The cursor was four letters from the end.
+    text("X"); time.sleep(0.8); draft = [t.get("draft") for t in json.load(open(os.path.join(data, "desk.json"), encoding="utf-8"))["threads"]]; expects("typing goes on where it was", draft, ["not sent yet, and Xmore"])
+    key(0x0D, 2.5); shot("w3-sent")
+    # While someone types, it waits.
+    n = [0]
+    def typing(): n[0] += 1; n[0] % 60 or u.PostMessageW(hwnd, 0x102, ord("a"), 1)
+    old = hwnd; os.path.exists(os.path.join(data, "updates")) and open(os.path.join(data, "updates", "updates.json"), "w").write('{"now":"9.9.2"}')
+    t = time.time()
+    while time.time() - t < 8: typing(); time.sleep(0.004)
+    if any(h != old for h, _ in ours()): fails.append("it swapped while someone was typing")
+    u.ShowWindow(c.c_void_p(hwnd), 3); time.sleep(0.8); full = rect(hwnd)
+    if swap("9.9.3"): expects("still filling the screen", (rect(hwnd), bool(u.IsZoomed(c.c_void_p(hwnd)))), (full, True)); time.sleep(0.4)
+    u.ShowWindow(c.c_void_p(hwnd), 9); time.sleep(0.5); expects("and its own size after that", rect(hwnd), was)
+    u.ShowWindow(c.c_void_p(hwnd), 6); time.sleep(0.8)
+    if swap("9.9.4"): expects("still put away", bool(u.IsIconic(c.c_void_p(hwnd))), True)
+    u.ShowWindow(c.c_void_p(hwnd), 9); time.sleep(0.6); expects("and back where it was", rect(hwnd), was); shot("w4-last")
+    left = os.listdir(os.path.join(data, "takeover")) if os.path.isdir(os.path.join(data, "takeover")) else []; expects("nothing left behind", left, [])
 
 def held(hwnd, vk, by=(0x11, 0xA2)):
     """A key pressed with Ctrl held, for this window only: the state set here is its own thread's, not the keyboard's."""

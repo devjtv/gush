@@ -209,6 +209,11 @@ pub struct State {
     pub zone_ms: i64 = 0
     /// The engine is from before an update and still has agents working, so it can't do everything yet.
     pub engine_old: bool = false
+    /// Taking another window's place, or giving this one up. See `takeover.blood`.
+    pub swap: Swap = Swap {}
+    pub updates: Updating = Updating {}
+    /// The settings scroll to what's new, once they're there.
+    pub show_news: bool = false
     /// See `list.blood`. `list_sent` has what was changed here and the engine hasn't said back, with the change's number.
     pub agreed: Agreed = Agreed { projects: [], threads: [] }
     pub list_ready: bool = false
@@ -319,6 +324,13 @@ pub enum Msg {
     ShowSettings(gush.core.SettingsPage)
     SetColours(gush.core.Colours)
     SetOpens(gush.core.Opens)
+    SetUpdates(gush.core.Updates)
+    /// Gush itself: look for a newer one, get it, let it take over now, go back, and what's new.
+    LookForUpdate
+    GetUpdate
+    SwitchNow
+    GoBack
+    ShowNews
     SetIcon(str)
     SetSend(gush.core.SendKey)
     SetBusy(gush.core.WhenBusy)
@@ -720,6 +732,12 @@ pub fn update(mut s: State, move msg: Msg) {
         .ShowSettings(p) => { s.page = .Settings; s.settings_page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.open_row = ""; s.open_agent = .None; if p == .Agents { s.find_agents() } }
         .SetColours(c) => s.settings.colours = c
         .SetOpens(o) => s.settings.opens = o
+        .SetUpdates(u) => s.settings.updates = u
+        .LookForUpdate => s.look_for_update()
+        .GetUpdate => { s.updates.said = .None; s.updates.failed = ""; s.swap.now = true; s.get_update() }
+        .SwitchNow => { s.swap.now = true; s.swap.again_ms = 0 }
+        .GoBack => s.go_back()
+        .ShowNews => { s.updates.said = .None; s.page = .Settings; s.settings_page = .General; s.open_row = "news"; s.show_news = true; s.over = .None }
         .SetIcon(name) => s.settings.icon = name
         .SetSend(k) => s.settings.send = k
         .SetBusy(b) => s.settings.busy = b

@@ -75,6 +75,8 @@ pub fn Client.why_away(c: Client) -> str { c.trouble.clone() }
 
 pub fn Client.engine_level(c: Client) -> u64 { c.session.engine_level() }
 
+pub fn Client.engine_version(c: Client) -> str { c.session.engine_version() }
+
 /// Asks the engine for something. While it can't be reached this is kept and sent later.
 pub fn Client.order(mut c: Client, order: gush.core.Order) { c.session.order(order) }
 

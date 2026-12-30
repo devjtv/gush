@@ -110,7 +110,8 @@ priv fn computer(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
             if at > 0 && over && !leaving && !busy { tool(s, mut v, "out", "x", "Take it out of the list", false, l.sheet, .LeaveComputer(c.name.clone())) }
         }
         if s.look_of == .Some(c.name.clone()) && !away && !c.old { look_picker(s, mut v, at, width) }
-        let said = if away { c.away.clone() } else { doing(s, at) }
+        let version = s.version_on(at)
+        let said = if away { c.away.clone() } else if version.is_empty() { doing(s, at) } else { "${doing(s, at)}, Gush $version" }
         v.row("state", ui.Box { pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 2.0 } }) { mut v => paragraph(l, mut v, "s", said, width - 16.0, 12.5, 18.0, TEXT, l.faint) }
         let who = s.agents_on(at)
         if !away && !who.is_empty() { v.row("who", ui.Box { pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 2.0 } }) { mut v => v.text("w", fit(mut v, who, ui.Font.sized(12.5, TEXT), width - 16.0), small) } }

@@ -55,7 +55,7 @@ pub fn hold_links(data: str, ssh: str, asks: std.sync.Channel<FarAsk>, news: std
                 let _ = news.send(.Far { on: l.of.name.clone(), news: .Heard(m.clone()) })
             }
             match l.client.reach() {
-                .Ready => if !l.ready { l.ready = true; l.said = ""; let _ = news.send(.Far { on: l.of.name.clone(), news: .Ready { old: l.client.engine_level() < gush.link.LEVEL } }) }
+                .Ready => if !l.ready { l.ready = true; l.said = ""; let _ = news.send(.Far { on: l.of.name.clone(), news: .Ready { old: l.client.engine_level() < gush.link.LEVEL, version: l.client.engine_version() } }) }
                 .Refused { why } => if l.said != why { l.said = why.clone(); let _ = news.send(.Far { on: l.of.name.clone(), news: .Away(why.clone()) }) }
                 .Looking => {
                     l.ready = false

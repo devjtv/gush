@@ -8,6 +8,7 @@ pub struct Session {
     priv ready: bool
     priv refused: str
     priv level: u64
+    priv version: str
     /// Threads being followed, and the number of the newest entry the window has.
     priv has: Map<str, u64>
     /// Threads that were opened but haven't been heard from. Opening twice does nothing, so they're repeated.
@@ -27,7 +28,7 @@ pub struct Session {
 
 pub fn Session.new() -> Session {
     Session {
-        lines: LineReader.new(MAX_LINE), out: Outbox.new(), ready: false, refused: "", level: 0,
+        lines: LineReader.new(MAX_LINE), out: Outbox.new(), ready: false, refused: "", level: 0, version: "",
         has: Map.new<str, u64>(), opened: [], unsure: [], held: [], terms: [], projects: .None, lists: false, key: "",
     }
 }
@@ -48,6 +49,9 @@ pub fn Session.is_ready(s: Session) -> bool { s.ready }
 
 /// See `LEVEL`.
 pub fn Session.engine_level(s: Session) -> u64 { s.level }
+
+/// Which Gush the engine is, or empty when it's from before they said so.
+pub fn Session.engine_version(s: Session) -> str { s.version.clone() }
 
 /// Why the engine won't talk to this window, or empty.
 pub fn Session.why_refused(s: Session) -> view str { s.refused }
@@ -118,7 +122,7 @@ pub fn Session.take(mut s: Session, bytes: [u8]) -> Vec<FromEngine> {
         let .Whole(text) = line else { continue }
         let .Some(message) = read_line<FromEngine>(text) else { continue }
         match message {
-            .Welcome { level, .. } => { s.level = level; s.welcome() },
+            .Welcome { level, version, .. } => { s.level = level; s.version = version.clone(); s.welcome() },
             .Refused { why } => s.refused = why.clone(),
             .Entry { entry } => if s.is_new(entry) { news.push(message.clone()) },
             .Problem { about, .. } => {

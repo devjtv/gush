@@ -58,7 +58,7 @@ pub fn hold_line(data: str, env: Vec<str>, orders: std.sync.Channel<gush.link.To
         for m in client.wait(if now - last_news > QUIET_AFTER_NS { QUIET_NS } else { BUSY_NS }) {
             last_news = now
             let _ = news.send(.Heard(m.clone()))
-            if m is .Status { status } && !replaced && client.engine_level() < gush.link.LEVEL && !status.threads.any({ t => t.working }) { replaced = true; client.ask(.Shutdown) }
+            if m is .Status { status } && !replaced && is_older(client, data) && status.terminals == 0 && !status.threads.any({ t => t.working }) { replaced = true; client.ask(.Shutdown) }
         }
         match client.reach() {
             .Ready => {
@@ -66,7 +66,7 @@ pub fn hold_line(data: str, env: Vec<str>, orders: std.sync.Channel<gush.link.To
                 if !ready { ready = true; said = false; let _ = news.send(.Ready { old: client.engine_level() < gush.link.LEVEL }) }
                 if !asked { asked = true; client.ask(.Status) }
                 // Gush was updated while its engine went on. The new one takes over as soon as no agent is busy.
-                if !replaced && client.engine_level() < gush.link.LEVEL && now - checked > REPLACE_NS { checked = now; client.ask(.Status) }
+                if !replaced && is_older(client, data) && now - checked > REPLACE_NS { checked = now; client.ask(.Status) }
             }
             .Refused { why } => if !said { said = true; let _ = news.send(.Trouble(why.clone())) }
             .Looking => {
@@ -85,6 +85,13 @@ pub fn hold_line(data: str, env: Vec<str>, orders: std.sync.Channel<gush.link.To
         }
     }
     client.close()
+}
+
+/// The engine is from before an update, or from after one that someone went back from.
+priv fn is_older(c: gush.link.Client, data: str) -> bool needs { std.sys.Fs } {
+    if c.engine_level() < gush.link.LEVEL { return true }
+    let has = c.engine_version()
+    has != gush.core.VERSION && (gush.core.is_newer(gush.core.VERSION, has) || version_there(data) == gush.core.VERSION)
 }
 
 /// What the engine is started with: everything this program has, and where Gush keeps things.

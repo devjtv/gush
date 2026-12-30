@@ -5,7 +5,7 @@
 ///   gush --shot SCREEN [--light] [--small] [--theme NAME] [--at SECONDS] [--point X Y [--after MS] [--left]] --to FILE.png  draws one screen off-screen, for checking the look
 namespace gush
 
-priv struct Ask { shot: str = "", to: str = "", light: bool = false, idle: bool = false, sample: bool = false, theme: str = "", moment: f32 = 3.0, w: f32 = 1440.0, h: f32 = 900.0, x: f32 = -1.0, y: f32 = -1.0, after: f32 = 400.0, left: bool = false }
+priv struct Ask { shot: str = "", to: str = "", takes: str = "", light: bool = false, idle: bool = false, sample: bool = false, theme: str = "", moment: f32 = 3.0, w: f32 = 1440.0, h: f32 = 900.0, x: f32 = -1.0, y: f32 = -1.0, after: f32 = 400.0, left: bool = false }
 
 priv fn read_args(args: [str]) -> Ask {
     let a = Ask {}
@@ -13,6 +13,7 @@ priv fn read_args(args: [str]) -> Ask {
     while i < args.len() {
         if args[i] == "--shot" && i + 1 < args.len() { i += 1; a.shot = args[i].clone() }
         else if args[i] == "--to" && i + 1 < args.len() { i += 1; a.to = args[i].clone() }
+        else if args[i] == "--takes-over" && i + 1 < args.len() { i += 1; a.takes = args[i].clone() }
         else if args[i] == "--small" { a.w = 860.0; a.h = 560.0 }
         else if args[i] == "--theme" && i + 1 < args.len() { i += 1; a.theme = args[i].clone() }
         else if args[i] == "--point" && i + 2 < args.len() { i += 2; a.x = seconds(args[i - 1]); a.y = seconds(args[i]) }
@@ -85,6 +86,8 @@ priv fn pose(mut s: State, screen: str) {
         "peek" => { s.sample_sources(); s.many_projects(); s.peek = .Some("C:\\Sites") }
         "peek-find" => { s.sample_sources(); s.many_projects(); s.peek = .Some("C:\\Sites"); s.peek_find = "ma" }
         "holds" => { s.page = .AddProject; s.holds = .Some(("C:\\Sites", 12)) }
+        "updated" => { s.updates.mine = ["Gush keeps itself up to date", "Threads show a small sign for what they're doing"]; s.updates.said = .Some(Told { version: gush.core.VERSION, done: true, until_ms: s.now_ms + 60_000 }) }
+        "update" => { s.page = .Settings; s.open_row = "news"; s.updates.newest = gush.core.next_version(gush.core.VERSION); s.updates.before = "0.1.9"; s.updates.news = [gush.core.WhatsNew { version: s.updates.newest.clone(), lines: ["Gush keeps itself up to date", "Threads show a small sign for what they're doing, and nothing when they're quiet"] }] }
         "size-said" => { s.settings.size = 130; s.size_said_ms = s.now_ms + 60_000 }
         "many" => { s.many_projects(); s.page = .New; s.over = .Pick; s.picking = .Project }
         "hover-empty" => { s.projects[0].awake = true; for i in 0..s.threads.len() { if s.threads[i].project == 0 { s.threads[i].closed = true; s.threads[i].status = .Idle } } }
@@ -276,13 +279,15 @@ pub fn main() -> u8 {
             let links = fork { if live { hold_links(data, ssh, far, news) } }
             let draws = fork { if live { draw_shots(shots, news) } }
             let runs = fork { if live { run_commands(env, commands, news) } }
-            provide { ui.WindowHost, TitleBar, Watch } {
+            provide { ui.WindowHost, TitleBar, Watch, Stand } {
                 let settings = if hidden { gush.core.Settings { colours: .Dark } } else { load_settings(data) }
                 if ask.light { settings.colours = .Light }
                 let dark = system_dark()
                 let light = settings.colours == .Light || (settings.colours == .System && !dark)
                 let look = if light { Look.paper() } else { Look.graphite() }
-                let mode: ui.SurfaceMode = if hidden { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 860.0, min_h_pt: 560.0, unified_toolbar: true } }
+                let arriving: Option<Arriving> = if live { arrive(ask.takes) } else { .None }
+                if arriving is .Some(_) { Stand.start_unseen() }
+                let mode: ui.SurfaceMode = if hidden { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 860.0, min_h_pt: 560.0, unified_toolbar: true, start_hidden: arriving is .Some(_) && !(std.os.target() is .Linux) } }
                 if !hidden { before_window() }
                 let sh = ui.Window.open(ask.w, ask.h, "Gush", if light { .Light } else { .Dark }, mode)
                 if !sh.is_open() { std.sys.Stdio.eprintln("Gush couldn't open a window."); code = 2 } else {
@@ -297,6 +302,10 @@ pub fn main() -> u8 {
                     s.zone_ms = zone_ms(s.now_ms)
                     if !ask.theme.is_empty() { settings.theme = ask.theme.clone() }
                     s.settings = move settings
+                    if arriving is .Some(a) { put_there(a, sh.host_handle()) }
+                    s.swap.arriving = move arriving
+                    s.swap.used_ms = s.now_ms
+                    s.updates.off = std.sys.Env.var("GUSH_UPDATES") == .Some("off")
                     s.system_dark = dark
                     s.chooses = can_choose()
                     s.settings_at = changed_at(data)
@@ -365,6 +374,7 @@ pub fn main() -> u8 {
                             let worn = s.theme
                             if s.live { reread(mut s, data) }
                             let had = s.settings.clone()
+                            if !(msg is .Beat(_)) { s.swap.used_ms = s.now_ms }
                             let busy = s.any_working()
                             let due: Option<u64> = .None
                             if msg is .Beat(n) && n == s.beats { due = s.beat(host); s.resting = due is .None }
@@ -392,11 +402,13 @@ pub fn main() -> u8 {
                                 let wanted = s.wanted()
                                 if wanted != s.watched { let _ = folders.send(wanted.clone()); s.watched = move wanted }
                                 shots_wait = s.look_after_shots(host, shots)
+                                s.look_after_updates()
                                 send_all(mut s, orders, far, commands)
-                                keep(mut s, data)
-                                keep_looks(mut s, data)
+                                // Until it's this window's turn, the other one keeps the list.
+                                if s.swap.arriving is .None { keep(mut s, data); keep_looks(mut s, data) }
                             }
-                            let git = sooner(sooner(sooner(s.git_wait(), s.names_wait()), s.term_wait()), if shots_wait { .Some(40) } else { .None })
+                            let swaps: Option<u64> = if s.live { sooner(s.step_in(host, data), s.step_out(host, data, env)) } else { .None }
+                            let git = sooner(swaps, sooner(sooner(sooner(s.git_wait(), s.names_wait()), s.term_wait()), if shots_wait { .Some(40) } else { .None }))
                             follow(mut s, mut cmds)
                             s.draw_logos(host, 2)
                             s.art.tint_agents(host, s.look)

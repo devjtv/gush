@@ -1,0 +1,327 @@
+/// One window taking another's place, so Gush is up to date without closing. The old one starts the new one out of sight, says
+/// what's on screen, and leaves once the new one is there. Whatever goes wrong, the old one stays.
+///
+/// They talk through a folder: `old.json` (where the window is), `ready` (the new one has loaded everything), `go.json` (what's
+/// on screen, once nobody types or clicks) and `shown`. The old one takes the folder away to call it off.
+namespace gush
+
+pub extern service Stand {
+    fn id(host: u64) -> u64 = "gush_window_id"
+    fn at(host: u64, @ptr mut at: [i32]) -> u32 = "gush_place"
+    fn put(host: u64, @ptr at: [i32]) = "gush_put"
+    fn show_unseen(host: u64, old: u64, @ptr at: [i32]) = "gush_show_unseen"
+    fn uncover(host: u64, old: u64, @ptr at: [i32]) = "gush_uncover"
+    fn let_go(host: u64, to: u32) = "gush_let_go"
+    fn start_unseen() = "gush_start_unseen"
+}
+
+const PLACE_FULL: i32 = 8
+
+/// How long the window has to be left alone first, how long the new one may take, and how long until it's tried again.
+priv const ALONE_MS: u64 = 4000
+priv const STILL_MS: u64 = 700
+priv const LOAD_MS: u64 = 25_000
+priv const WAIT_MS: u64 = 600_000
+priv const SHOW_MS: u64 = 6000
+priv const LATER_MS: u64 = 60_000
+/// The new one waits this long for the chats on screen, and this long with them drawn before it's seen.
+priv const FILL_MS: u64 = 4000
+priv const DRAWN_MS: u64 = 150
+
+@derive(Eq, std.Show, std.Json)
+pub struct WindowPlace { pub version: str, pub process: u64, pub window: u64, pub at: Vec<i32> }
+
+@derive(Eq, std.Show, std.Json)
+pub struct Unsent { pub thread: str, pub text: str = "", pub files: Vec<str> = [], pub caret: u64 = 0, pub anchor: u64 = 0, pub first: u64 = 0 }
+
+@derive(Eq, std.Show, std.Json)
+pub struct NewThread { pub agent: gush.core.Agent, pub model: str, pub effort: str, pub permission: str, pub folder: str, pub on: str, pub unsent: Unsent }
+
+@derive(Eq, std.Show, std.Json)
+pub struct ShownTerm { pub thread: str, pub agent: bool, pub shown: bool, pub typing: bool }
+
+/// Something in a chat, by its thread.
+@derive(Eq, std.Show, std.Json)
+pub struct InChat { pub thread: str, pub n: i64 }
+
+/// Everything on screen that isn't kept anywhere else.
+@derive(Eq, std.Show, std.Json)
+pub struct OnScreen {
+    pub place: Vec<i32> = []
+    pub page: str = ""
+    pub settings_page: str = ""
+    pub shown: Vec<str> = []
+    pub focus: u64 = 0
+    pub side_open: bool = false
+    pub tab: u64 = 0
+    /// In hundredths of a point.
+    pub wide: i64 = 0
+    pub reading: str = ""
+    pub open_folders: Vec<str> = []
+    pub unsent: Vec<Unsent> = []
+    pub fresh: Option<NewThread> = .None
+    pub terms: Vec<ShownTerm> = []
+    pub opened: Vec<InChat> = []
+    /// How far each chat is above its end, and the list below its start, in hundredths of a point.
+    pub up: Vec<InChat> = []
+    pub list_down: i64 = 0
+    pub settings_down: i64 = 0
+    pub open_row: str = ""
+    pub write_in: Option<u64> = .None
+}
+
+/// The old window, on its way out.
+pub struct Leaving { pub folder: str, pub began_ms: u64, pub ready: u64 = 0, pub gone_ms: u64 = 0 }
+
+@derive(Copy, Eq)
+pub enum Arrival { Loading, Ready, Unseen }
+
+/// The new window, before anyone sees it.
+pub struct Arriving { pub folder: str, pub from: WindowPlace, pub step: Arrival = .Loading, pub since_ms: u64 = 0, pub screen: OnScreen = OnScreen {} }
+
+pub struct Swap {
+    /// The version that's in place on this computer now, and one that couldn't take over.
+    pub placed: str = ""
+    pub tried: str = ""
+    pub again_ms: u64 = 0
+    pub used_ms: u64 = 0
+    pub looked_ms: u64 = 0
+    pub leaving: Option<Leaving> = .None
+    pub arriving: Option<Arriving> = .None
+    /// Someone asked for it, so it doesn't wait for a quiet moment.
+    pub now: bool = false
+    /// The new window is there. This one closes.
+    pub over: bool = false
+    /// Where the chats and the list are now, and where they have to go in a window that just took over.
+    pub up: Vec<(str, f32)> = []
+    pub list_down: f32 = 0.0
+    pub land: Vec<(str, f32)> = []
+    pub land_list: Option<f32> = .None
+    /// The same for the settings.
+    pub settings_down: f32 = 0.0
+    pub land_settings: Option<f32> = .None
+}
+
+pub fn settings_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("preferences").child("body").child("part") }
+
+pub fn list_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("side").child("lists").child("list") }
+
+/// Nothing is open or half done that a new window couldn't carry on with.
+pub fn State.is_settled(s: State) -> bool {
+    s.over == .None && s.page != .Welcome && s.page != .SiteSettings && s.page != .AddProject && s.page != .Computers && s.blend is .None
+        && !(s.pick is .Some(_)) && s.naming_thread is .None && s.find is .None && s.renaming is .None && s.signing is .None && s.offer is .None && s.how_open is .None
+        && s.look_of is .None && s.peek is .None && s.drop_on is .None && !s.choosing && s.joining.step == .Closed && s.orders.is_empty() && s.installing.is_empty()
+        && !s.terms.any({ t => t.leaving || t.from is .Some(_) }) && !s.threads.any({ t => !t.sending.is_empty() })
+}
+
+/// Whether nobody has touched the window for this long.
+pub fn State.is_alone(s: State, ms: u64) -> bool { s.is_settled() && s.now_ms >= s.swap.used_ms + ms }
+
+priv fn cents(x: f32) -> i64 { (x * 100.0).to_i64() }
+
+pub fn State.on_screen(s: State) -> OnScreen {
+    let o = OnScreen {
+        page: match s.page { .New => "new", .Settings => "settings", _ => "threads" }
+        settings_page: s.settings_page.title(), shown: [s.threads[i].id.clone() for i in s.panes], focus: s.focus, side_open: s.side_open, wide: cents(s.wide), reading: s.reading.clone()
+        open_folders: s.open_folders.clone(), list_down: cents(s.swap.list_down), settings_down: cents(s.swap.settings_down), open_row: s.open_row.clone(), write_in: s.write_in, up: [InChat { thread: x.0.clone(), n: cents(x.1) } for x in s.swap.up]
+        opened: [InChat { thread: s.threads[x.0].id.clone(), n: x.1.to_i64() } for x in s.opened if x.0 < s.threads.len()]
+        terms: [ShownTerm { thread: s.threads[t.thread].id.clone(), agent: t.kind == .Agent, shown: t.shown, typing: s.typing == .Some(t.kind) && s.threads[t.thread].id == s.threads[s.shown()].id } for t in s.terms if t.over is .None]
+    }
+    for i in 0..TABS.len { if TABS[i] == s.tab { o.tab = i } }
+    for i in 0..s.threads.len() {
+        let t = s.threads[i]
+        if !t.draft.is_empty() || !t.files.is_empty() { o.unsent.push(s.unsent_of(i, t)) }
+    }
+    if s.fresh.project < s.projects.len() {
+        let f = s.fresh
+        o.fresh = .Some(NewThread { agent: f.agent, model: f.model.clone(), effort: f.effort.clone(), permission: f.permission.clone(), folder: s.folder_on(f.project, f.computer), on: if f.computer == 0 { "" } else { s.computers[f.computer].name.clone() }, unsent: s.unsent_of(NEW_ONE, f) })
+    }
+    o
+}
+
+priv fn State.unsent_of(s: State, owner: u64, t: gush.core.Thread) -> Unsent {
+    let u = Unsent { thread: t.id.clone(), text: t.draft.clone(), files: t.files.clone(), caret: t.draft.len(), anchor: t.draft.len() }
+    for w in s.writings { if w.owner == owner && w.text == t.draft { u.caret = w.caret; u.anchor = w.anchor; u.first = w.first } }
+    u
+}
+
+priv fn State.put_unsent(mut s: State, owner: u64, u: Unsent) {
+    let most = u.text.len()
+    if u.caret > most || u.anchor > most || !u.text.is_char_boundary(u.caret) || !u.text.is_char_boundary(u.anchor) { return }
+    s.writings = [w.clone() for w in s.writings if w.owner != owner]
+    s.writings.push(Writing { owner, text: u.text.clone(), caret: u.caret, anchor: u.anchor, first: u.first })
+}
+
+/// Puts the window as the old one was. What isn't there any more is left out.
+pub fn State.carry_on(mut s: State, o: OnScreen) {
+    let panes: Vec<u64> = []
+    for id in o.shown { if s.thread_called(id) is .Some(at) { panes.push(at) } }
+    if !panes.is_empty() { s.panes = move panes }
+    s.focus = std.num.min(o.focus, s.panes.len().saturating_sub(1))
+    s.page = match o.page { "new" => .New, "settings" => .Settings, _ => .Threads }
+    for p in gush.core.PAGES { if p.title() == o.settings_page { s.settings_page = p } }
+    s.side_open = o.side_open
+    if o.tab < TABS.len && s.tabs().contains(TABS[o.tab]) { s.tab = TABS[o.tab] }
+    if o.wide > 0 { s.wide = o.wide.to_f32() / 100.0 }
+    s.reading = o.reading.clone()
+    s.open_folders = o.open_folders.clone()
+    for i in 0..s.threads.len() { s.threads[i].draft = ""; s.threads[i].files = [] }
+    for u in o.unsent {
+        let at = s.thread_called(u.thread) ?? continue
+        s.threads[at].draft = u.text.clone()
+        s.threads[at].files = u.files.clone()
+        s.put_unsent(at, u)
+    }
+    if o.fresh is .Some(f) {
+        let c = if f.on.is_empty() { 0 } else { s.computers.find_index({ c => c.name == f.on }) ?? 0 }
+        let p: Option<u64> = if c == 0 { s.project_in(f.folder) } else { s.projects.find_index({ p => p.places.any({ x => x.on == f.on && x.folder == f.folder }) }) }
+        if p is .Some(project) { s.fresh.project = project; s.fresh.computer = c }
+        s.fresh.agent = f.agent
+        s.fresh.model = f.model.clone()
+        s.fresh.effort = f.effort.clone()
+        s.fresh.permission = f.permission.clone()
+        s.fresh.draft = f.unsent.text.clone()
+        s.fresh.files = f.unsent.files.clone()
+        s.put_unsent(NEW_ONE, f.unsent)
+    }
+    s.opened = []
+    for x in o.opened { if s.thread_called(x.thread) is .Some(at) && x.n >= 0 { s.opened.push((at, x.n.to_u64())) } }
+    s.typing = .None
+    for t in o.terms {
+        let at = s.thread_called(t.thread) ?? continue
+        let kind: gush.core.TermKind = if t.agent { .Agent } else { .Shell }
+        match s.term_at(at, kind) { .Some(i) => s.terms[i].shown = t.shown, .None => s.terms.push(OpenTerm { thread: at, kind, shown: t.shown }) }
+        if t.typing { s.typing = .Some(kind) }
+    }
+    s.write_in = o.write_in
+    s.swap.land = [(x.thread.clone(), x.n.to_f32() / 100.0) for x in o.up]
+    s.swap.land_list = .Some(o.list_down.to_f32() / 100.0)
+    if s.page == .Settings { s.open_row = o.open_row.clone(); s.swap.land_settings = .Some(o.settings_down.to_f32() / 100.0) }
+    s.to_end = false
+    s.to_field = true
+    s.changed = true
+}
+
+/// The chats that will show have their history, so nothing pops in later.
+priv fn State.is_filled(s: State) -> bool {
+    if !s.list_ready || !s.trouble.is_empty() { return false }
+    for i in s.panes { let t = s.threads[i]; if t.computer == 0 && t.last == 0 && t.seen > 0 { return false } }
+    true
+}
+
+priv fn note_in(folder: str, name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(gush.link.join(folder, name)) ?? "" }
+
+/// Where a window that's to take another's place begins, or nothing when the other one is gone already.
+pub fn arrive(folder: str) -> Option<Arriving> needs { std.sys.Fs } {
+    if folder.is_empty() { return .None }
+    let from = (try std.json.decode<WindowPlace>(note_in(folder, "old.json"))).ok() ?? return .None
+    if from.at.len() != 5 { return .None }
+    .Some(Arriving { folder: folder.clone(), from })
+}
+
+pub fn put_there(a: Arriving, host: u64) needs { Stand } { Stand.put(host, a.from.at.view_of()) }
+
+/// One step of the new window. How soon it wants the next, in milliseconds.
+pub fn State.step_in(mut s: State, host: u64, data: str) -> Option<u64> needs { Stand, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let .Some(a) = std.mem.take(mut s.swap.arriving) else { return .None }
+    if a.since_ms == 0 { a.since_ms = s.now_ms }
+    // It was called off.
+    if a.step != .Unseen && !(std.sys.Fs.exists(gush.link.join(a.folder, "old.json")) ?? false) { s.swap.over = true; return .Some(1) }
+    match a.step {
+        .Loading => if s.is_filled() || s.now_ms > a.since_ms + FILL_MS {
+            if !write(gush.link.join(a.folder, "ready"), "${std.sys.Process.pid()}") { s.swap.over = true; return .Some(1) }
+            a.step = .Ready
+        }
+        .Ready => if (try std.json.decode<OnScreen>(note_in(a.folder, "go.json"))) is .Ok(o) {
+            s.carry_on(o)
+            if o.place.len() == 5 { a.from.at = o.place.clone() }
+            Stand.put(host, a.from.at.view_of())
+            Stand.show_unseen(host, a.from.window, a.from.at.view_of())
+            if !(std.os.target() is .Windows) { let _ = ui.WindowHost.set_visible(host, 1) }
+            a.step = .Unseen
+            a.since_ms = s.now_ms
+        }
+        .Unseen => if s.now_ms > a.since_ms + DRAWN_MS {
+            Stand.uncover(host, a.from.window, a.from.at.view_of())
+            let _ = write(gush.link.join(a.folder, "shown"), "1")
+            s.swap.tried = version_there(data)
+            s.say_updated(a.from.version)
+            s.changed = true
+            return .Some(1)
+        }
+    }
+    s.swap.arriving = .Some(a)
+    .Some(15)
+}
+
+/// One step of the old window. How soon it wants the next, in milliseconds.
+pub fn State.step_out(mut s: State, host: u64, data: str, env: Vec<str>) -> Option<u64> needs { Stand, std.sys.Fs, std.sys.Process } {
+    if s.swap.arriving is .Some(_) { return .None }
+    let .Some(l) = std.mem.take(mut s.swap.leaving) else {
+        if s.now_ms > s.swap.looked_ms + 2000 { s.swap.looked_ms = s.now_ms; s.swap.placed = version_there(data) }
+        let there = s.swap.placed
+        if there.is_empty() || there == gush.core.VERSION || there == s.swap.tried || s.now_ms < s.swap.again_ms { return .None }
+        if !s.swap.now && s.settings.updates == .AskMe { return .None }
+        if !s.is_alone(if s.swap.now { STILL_MS } else { ALONE_MS }) { return .Some(if s.swap.now { 100 } else { 1000 }) }
+        let at: [i32; 5] = [0; 5]
+        if Stand.at(host, mut at[0..5]) == 0 && !(std.os.target() is .Linux) { return .None }
+        // A Mac would leave full screen for it.
+        if at[4] & PLACE_FULL != 0 { return .Some(1000) }
+        let folder = gush.link.join(gush.link.join(data, "takeover"), "${std.sys.Process.pid()}")
+        std.sys.Fs.remove_tree(folder) ?? ()
+        let place = WindowPlace { version: gush.core.VERSION, process: std.sys.Process.pid().to_u64(), window: Stand.id(host), at: at[0..5].to_vec() }
+        if !make_folder(folder) || !write(gush.link.join(folder, "old.json"), std.json.encode(place)) || !start_window(folder, env) { s.not_now(folder); return .None }
+        s.swap.leaving = .Some(Leaving { folder, began_ms: s.now_ms })
+        return .Some(50)
+    }
+    if l.gone_ms > 0 {
+        if !note_in(l.folder, "shown").is_empty() { std.sys.Fs.remove_tree(l.folder) ?? (); s.swap.over = true; return .Some(1) }
+        if s.now_ms > l.gone_ms + SHOW_MS { s.not_now(l.folder); return .None }
+        s.swap.leaving = .Some(l)
+        return .Some(10)
+    }
+    if l.ready == 0 { l.ready = std.num.parse_u64(note_in(l.folder, "ready")) ?? 0 }
+    if s.now_ms > l.began_ms + (if l.ready == 0 { LOAD_MS } else { WAIT_MS }) { s.not_now(l.folder); return .None }
+    if l.ready > 0 && s.is_alone(STILL_MS) {
+        let at: [i32; 5] = [0; 5]
+        let _ = Stand.at(host, mut at[0..5])
+        if at[4] & PLACE_FULL == 0 {
+            let o = s.on_screen()
+            o.place = at[0..5].to_vec()
+            Stand.let_go(host, l.ready.to_u32())
+            if !write(gush.link.join(l.folder, "go.json"), std.json.encode(o)) { s.not_now(l.folder); return .None }
+            l.gone_ms = s.now_ms
+        }
+    }
+    s.swap.leaving = .Some(l)
+    .Some(if s.swap.leaving is .Some(x) && x.gone_ms > 0 { 10 } else { 50 })
+}
+
+/// Calls it off. The new window sees that its folder is gone, and leaves.
+priv fn State.not_now(mut s: State, folder: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(folder) ?? ()
+    s.swap.now = false
+    s.swap.again_ms = s.now_ms + LATER_MS
+}
+
+/// The version `gush update` put in place last, or empty.
+fn version_there(data: str) -> str needs { std.sys.Fs } {
+    let v = (try std.json.decode<InPlace>(note_in(gush.link.join(data, "updates"), "updates.json"))).ok() ?? return ""
+    v.now.clone()
+}
+
+/// The part of what `gush update` remembers that a window looks at.
+@derive(std.Json)
+priv struct InPlace { now: str = "" }
+
+priv fn start_window(folder: str, env: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("${program_folder()}${if std.os.target() is .Windows { "gush-window.exe" } else { "gush-window" }}")
+    cmd.args = ["--takes-over", folder.clone()]
+    cmd.env = .Some(env.clone())
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return false }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => true
+        .Err(e) => { let std.sys.IoDetachError { child: stuck, .. } = move e; std.sys.IoChild.abort(move stuck); false }
+    }
+}

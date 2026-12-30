@@ -8,6 +8,10 @@ pub enum Colours { System, Light, Dark }
 @derive(Copy, Eq, std.Show, std.Json)
 pub enum Opens { LastThread, NewThread }
 
+/// Whether a newer Gush is put in place by itself.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Updates { ByItself, AskMe }
+
 @derive(Copy, Eq, std.Show, std.Json)
 pub enum SendKey { Enter, CtrlEnter }
 
@@ -137,6 +141,7 @@ pub struct Settings {
     /// How large everything is, in percent.
     pub size: u64 = 100
     pub opens: Opens = .LastThread
+    pub updates: Updates = .ByItself
     pub send: SendKey = .Enter
     pub busy: WhenBusy = .Wait
     /// The agent new threads start with.
@@ -306,7 +311,7 @@ pub fn Keys.said(k: Keys) -> str {
 pub fn Settings.reset(mut s: Settings, page: SettingsPage) {
     let was = Settings {}
     match page {
-        .General => { s.colours = was.colours; s.theme = was.theme.clone(); s.icon = was.icon.clone(); s.size = was.size; s.opens = was.opens; s.send = was.send }
+        .General => { s.colours = was.colours; s.theme = was.theme.clone(); s.icon = was.icon.clone(); s.size = was.size; s.opens = was.opens; s.updates = was.updates; s.send = was.send }
         // The folders aren't a taste to go back on, so they stay.
         .Projects => { s.hide_sleeping = was.hide_sleeping; s.rows = was.rows }
         // Accounts aren't a taste either: they'd have to be signed in again.

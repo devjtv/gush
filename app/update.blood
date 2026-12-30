@@ -1,0 +1,199 @@
+/// Gush keeping itself up to date: looking for a newer one, getting it, and saying so. `gush update` does the work, and
+/// `takeover.blood` puts the new window in this one's place.
+namespace gush
+
+priv const FIRST_LOOK_MS: u64 = 8000
+priv const LOOK_EVERY_MS: u64 = 15 * 60_000
+/// How far down the settings the rows about it are.
+pub const UPDATES_AT: f32 = 700.0
+/// How long it says that something happened.
+priv const TOLD_MS: u64 = 9000
+
+@derive(Copy, Eq)
+pub enum Doing { Nothing, Looking, Getting, GoingBack }
+
+pub struct Updating {
+    /// Set where nothing should be looked for, such as in checks.
+    pub off: bool = false
+    pub doing: Doing = .Nothing
+    pub next_ms: u64 = 0
+    /// What was heard last. Until then `newest` is empty.
+    pub newest: str = ""
+    pub before: str = ""
+    pub left: str = ""
+    pub can: bool = true
+    /// What's new in versions this one isn't yet, and in this one.
+    pub news: Vec<gush.core.WhatsNew> = []
+    pub mine: Vec<str> = []
+    pub trouble: str = ""
+    /// A version that couldn't be put in place, so it isn't tried over and over.
+    pub failed: str = ""
+    /// Versions and computers this window has done something about.
+    pub told: Vec<str> = []
+    pub said: Option<Told> = .None
+}
+
+/// Said at the top for a moment.
+@derive(Eq)
+pub struct Told { pub version: str, pub done: bool, pub until_ms: u64 }
+
+/// What `gush update --json` says.
+@derive(std.Json)
+priv struct UpdateHeard { newest: str = "", before: str = "", left: str = "", can: bool = true, news: Vec<gush.core.WhatsNew> = [], mine: Vec<str> = [] }
+
+pub fn State.has_newer(s: State) -> bool { gush.core.is_newer(s.updates.newest, gush.core.VERSION) }
+
+/// It's on this computer already, and only waits for its turn.
+priv fn State.is_placed(s: State) -> bool { !s.swap.placed.is_empty() && s.swap.placed != gush.core.VERSION && s.swap.placed != s.swap.tried }
+
+/// Called whenever the window has a moment.
+pub fn State.look_after_updates(mut s: State) {
+    if s.updates.off || !s.live || s.swap.arriving is .Some(_) { return }
+    if s.updates.next_ms == 0 { s.updates.next_ms = s.now_ms + FIRST_LOOK_MS }
+    if s.updates.doing != .Nothing { return }
+    if s.now_ms >= s.updates.next_ms { s.look_for_update(); return }
+    let newest = s.updates.newest.clone()
+    if newest.is_empty() { return }
+    let alone = s.settings.updates == .ByItself
+    if s.has_newer() && s.updates.can && !s.is_placed() && newest != s.updates.failed && newest != s.updates.left {
+        if alone { s.get_update() }
+        else if !s.updates.told.contains(newest) {
+            s.updates.told.push(newest.clone())
+            s.updates.said = .Some(Told { version: newest, done: false, until_ms: s.now_ms + TOLD_MS * 2 })
+            s.changed = true
+        }
+        return
+    }
+    // Your other computers don't have to find out by themselves.
+    if !alone || newest != gush.core.VERSION { return }
+    for c in 1..s.computers.len() {
+        let has = s.far[c - 1].version.clone()
+        if !s.far[c - 1].ready || s.computers[c].gone || !gush.core.is_newer(gush.core.VERSION, has) { continue }
+        let name = s.computers[c].name.clone()
+        let mark = "$name ${gush.core.VERSION}"
+        if s.updates.told.contains(mark) { continue }
+        s.updates.told.push(mark)
+        s.commands.push(["update", "now", "--on", name])
+        return
+    }
+}
+
+pub fn State.look_for_update(mut s: State) {
+    s.updates.doing = .Looking
+    s.updates.trouble = ""
+    s.updates.next_ms = s.now_ms + LOOK_EVERY_MS
+    s.commands.push(["update", "--json"])
+}
+
+/// The engine goes on for now: the new window sees to that when it's there.
+pub fn State.get_update(mut s: State) {
+    if s.updates.doing != .Nothing { return }
+    s.updates.doing = .Getting
+    s.updates.trouble = ""
+    s.commands.push(["update", "now", "--leave-engine"])
+}
+
+pub fn State.go_back(mut s: State) {
+    if s.updates.doing != .Nothing || s.updates.before.is_empty() { return }
+    s.updates.doing = .GoingBack
+    s.updates.trouble = ""
+    s.swap.now = true
+    s.commands.push(["update", "back", "--leave-engine"])
+}
+
+/// `gush update` is done with something.
+pub fn State.update_ran(mut s: State, words: Vec<str>, good: bool, said: str) {
+    s.changed = true
+    // About another computer: it says so itself when its engine comes back.
+    if words.contains("--on") { return }
+    let was = s.updates.doing
+    s.updates.doing = .Nothing
+    if !good {
+        s.updates.trouble = what_happened(said)
+        if was == .Getting { s.updates.failed = s.updates.newest.clone() }
+        if was != .Looking { s.swap.now = false }
+        return
+    }
+    if was != .Looking { s.swap.looked_ms = 0; s.swap.tried = ""; s.swap.again_ms = 0; return }
+    let h = (try std.json.decode<UpdateHeard>(said)).ok() ?? return
+    s.updates.newest = h.newest.clone()
+    s.updates.before = h.before.clone()
+    s.updates.left = h.left.clone()
+    s.updates.can = h.can
+    s.updates.news = h.news.clone()
+    s.updates.mine = h.mine.clone()
+}
+
+/// A new window that just took over says so, once.
+pub fn State.say_updated(mut s: State, from: str) {
+    if from == gush.core.VERSION { return }
+    s.updates.said = .Some(Told { version: gush.core.VERSION, done: true, until_ms: s.now_ms + TOLD_MS })
+    // So what's new is there when someone asks for it.
+    s.updates.next_ms = s.now_ms
+}
+
+pub fn State.update_line(s: State) -> str {
+    let u = s.updates
+    match u.doing {
+        .Looking => return "Looking for a newer one…"
+        .Getting => return "Downloading ${u.newest}…"
+        .GoingBack => return "Going back to ${u.before}…"
+        .Nothing => {}
+    }
+    if s.is_placed() { return "${s.swap.placed} is here. It takes over when you pause for a moment." }
+    if !u.trouble.is_empty() { return u.trouble.clone() }
+    if s.has_newer() { return if u.can { "${u.newest} is out" } else { "${u.newest} is out. This one was built here, so it doesn't change itself." } }
+    if u.newest.is_empty() { "" } else { "This is the newest" }
+}
+
+/// The rows about it in the settings.
+pub fn update_rows(s: State, mut v: ui.View<Msg>, room: f32) {
+    let l = s.look
+    let u = s.updates
+    let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
+    let small = v.style(ink(12.5, TEXT, l.faint))
+    let line = s.update_line()
+    let busy = u.doing != .Nothing || s.is_placed()
+    let news: Vec<str> = if s.has_newer() { gush.core.all_lines(u.news) } else { u.mine.clone() }
+    let open = s.open_row == "news" && !news.is_empty()
+    v.row("version", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 56.0 }, align: .Center, gap: BUTTON_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        v.col("w", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("n", "Gush ${gush.core.VERSION}", name)
+            if !line.is_empty() { v.text("s", fit(mut v, line, ui.Font.sized(12.5, TEXT), room - 270.0), small) }
+        }
+        if !news.is_empty() { button(l, mut v, "news", if open { "Hide what's new" } else { "What's new" }, false, l.sheet, .OpenRow("news")) }
+        if !u.before.is_empty() && !busy { button(l, mut v, "back", "Back to ${u.before}", false, l.sheet, .GoBack) }
+        if s.is_placed() { button(l, mut v, "now", "Switch now", true, l.sheet, .SwitchNow) }
+        else if s.has_newer() && u.can && !busy { button(l, mut v, "get", "Update now", true, l.sheet, .GetUpdate) }
+        else if !busy { button(l, mut v, "look", "Look now", false, l.sheet, .LookForUpdate) }
+    }
+    if open {
+        v.col("lines", ui.Box { w: .Fixed { pt: room }, gap: 5.0, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: ROW_PAD, bottom: 10.0 } }) { mut v =>
+            for i in 0..news.len() {
+                v.row("l$i", ui.Box { gap: 9.0 }) { mut v =>
+                    v.col("dot", ui.Box { pad: ui.Insets { left: 2.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("d", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.faint), radius: 2.0 }) }) }
+                    paragraph(l, mut v, "t", news[i], room - 2.0 * ROW_PAD - 16.0, 13.0, 20.0, TEXT, l.quiet)
+                }
+            }
+        }
+    }
+}
+
+/// "Updated to 0.2.4", for a moment, at the top.
+pub fn update_said(s: State, mut v: ui.View<Msg>, w: f32) {
+    let l = s.look
+    let on = s.updates.said is .Some(t) && s.now_ms < t.until_ms
+    let seen = std.f32.clamp(v.spring("update-seen", if on { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
+    let .Some(t) = s.updates.said else { return }
+    if seen < 0.01 { return }
+    let back = l.tint(l.raised, if l.dark { 0.08 } else { 0.0 })
+    let whole = v.style(ui.Style { overlay: true, opacity: seen, blocks_input: false })
+    let box = v.style(ui.Style { bg: .Some(back), radius: 12.0, border_w: 1.0, border: .Some(l.tint(back, 0.12)), overlay: true, blocks_input: on, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if l.dark { 0.4 } else { 0.16 } })
+    let text = v.style(ui.Style { font: ui.Font.sized(13.5, TEXT_BOLD), color: .Some(l.ink), overlay: true })
+    v.col("update-said", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOP_H + 60.0 }, align: .Center, pad: ui.Insets { left: SIDE_W, top: TOP_H + 8.0 - 6.0 * (1.0 - seen), right: 0.0, bottom: 0.0 }, style: whole }) { mut v =>
+        v.row("box", ui.Box { w: .Hug, h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 5.0, bottom: 0.0 }, style: box }) { mut v =>
+            v.text_box("t", if t.done { "Updated to ${t.version}" } else { "Gush ${t.version} is out" }, .Hug, .Hug, text)
+            if t.done { button(l, mut v, "news", "What's new", false, back, .ShowNews) } else { button(l, mut v, "get", "Update now", true, back, .GetUpdate) }
+        }
+    }
+}
