@@ -1,34 +1,54 @@
-# Gush
+![Gush: all your coding agents in one window. Built in Blood.](docs/pictures/head.png)
 
-One window for all your coding agents, across your projects and computers.
+<p align="center">
+  <img src="docs/pictures/logo.png" width="88" alt="Gush's logo, a red moon">
+</p>
 
-![Gush in dark](docs/pictures/dark.png)
+<p align="center">
+  <b>Run Claude Code, Codex, OpenCode, Oh My Pi, Pi and Antigravity side by side,<br>across your projects and computers. On Windows, Mac and Linux.</b>
+</p>
 
-Gush runs Claude Code, Codex, OpenCode, Oh My Pi, Pi and Antigravity on Windows, Mac and Linux. It uses the agents you've
-already installed, with your own sign-ins, which it never reads or stores.
+<p align="center">
+  <a href="#what-it-does">What it does</a> &nbsp;&nbsp; <a href="#built-in-blood">Built in Blood</a> &nbsp;&nbsp; <a href="#build-it">Build it</a> &nbsp;&nbsp; <a href="docs/WORKING.md">How it works</a>
+</p>
+
+![A conversation in Gush, in the Blood theme](docs/pictures/blood.png)
+
+## What it does
 
 - **Agents go on when you close the window.** Open it again and everything is where you left it.
+- **See at once who needs you.** Working, done, waiting for an answer or failed: each has its own sign.
 - **More than one computer.** Add any that you reach with `ssh`, and its threads appear beside your own.
 - **Chat or terminal.** Read a conversation as a chat, or switch to the agent's own screen where it has one.
 - **Agents can start agents**, with any model, within limits that you set.
+- **Your sign-ins stay yours.** Gush uses the agents you've already installed, and never reads or stores their logins.
 - **Everything works from the command line too.** `gush guide` explains it, to people and to agents.
 
-![Gush in light, with the Mountains theme](docs/pictures/light.png)
+![The same in light, with the Mountains theme](docs/pictures/light.png)
 
-Gush is young. The window on Linux has had the least testing.
+## Built in Blood
 
-## Building it
+Gush is written in [Blood](https://blood-lang.org): the window, the engine that keeps agents running, the terminals and the
+command line. It's a native program with no browser inside, and draws its window on the graphics card.
 
-Gush is written in [Blood](https://github.com/anomalyco/blood), version 0.0.26.
+Only the few places where Blood can't reach the system yet are in C or Objective-C, such as the folder window and the Dock icon.
+The moon above is drawn with code too, in the style of Blood's own site.
 
-    .\build.ps1            Windows: check, lint, test and build
-    ./build.sh             the same on Mac and Linux
-    .\build.ps1 pack       a folder that can be installed; also ./build.sh pack
+## Build it
 
-How it's put together, and what to know before changing it: [docs/WORKING.md](docs/WORKING.md).
+There are no downloads yet. You need [Blood](https://github.com/anomalyco/blood) 0.0.26.
+
+```
+.\build.ps1            Windows: check, lint, test and build
+./build.sh             the same on Mac and Linux
+```
+
+`pack` after either one makes a folder that you can install. Gush is young, and its window on Linux has had the least testing.
+
+Want to change something? Start with [docs/WORKING.md](docs/WORKING.md).
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Fonts and icons have their own licences, which lie beside them: Onest and JetBrains Mono (OFL),
-Nerd Fonts symbols (MIT), Lucide, LobeHub, Simple Icons and oh-my-pi. The agents' names and logos belong to their makers.
-Gush isn't made or endorsed by any of them.
+[MIT](LICENSE). Fonts and icons have their own licences, which lie beside them: Onest, JetBrains Mono and Space Grotesk (OFL), Nerd Fonts symbols
+(MIT), Lucide, LobeHub, Simple Icons and oh-my-pi. The agents' names and logos belong to their makers. Gush isn't made or
+endorsed by any of them, or by the makers of Blood.

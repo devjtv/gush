@@ -267,8 +267,8 @@ def printed(v, seed, rough=.34):
     for _ in range(3): m = np.block([[4 * m, 4 * m + 2], [4 * m + 3, 4 * m + 1]])
     g = np.random.default_rng(seed); at = np.tile((m + .5) / 64, (v.shape[0] // 8 + 1, v.shape[1] // 8 + 1))[:v.shape[0], :v.shape[1]]; return v > at * (1 - rough) + g.random(v.shape) * rough
 
-def moon_light():
-    """How light every point of the moon is, from 0 to 1, and where it is. Craters are worn into a ball, and then one light shines on it."""
+def moon_light(fine=False):
+    """How light every point of the moon is, from 0 to 1, and where it is; `fine` is four times as large. Craters are worn into a ball, and then one light shines on it."""
     x0, y0, r = MOON; k = 4; y, x = (np.mgrid[0:260 * k, 0:292 * k] + .5) / k; px, py = (x - x0) / r, (y - y0) / r; d2 = px * px + py * py; on = d2 < 1; pz = np.sqrt(np.clip(1 - d2, 0, 1)); g = np.random.default_rng(23); high = np.zeros(px.shape); pale = np.zeros(px.shape)
     large = [(-.36, -.22, .20), (.30, .26, .17), (-.10, .52, .15), (.44, -.34, .13), (.02, -.62, .13), (-.66, .24, .12), (.08, .02, .10), (-.62, -.50, .09)]
     for i in range(150):
@@ -279,7 +279,7 @@ def moon_light():
         if i == 0: spread = np.arctan2(py - cy, px - cx); pale += np.exp(-np.maximum(d - 1, 0) / 1.1) * (d > .96) * (.45 + .4 * np.sin(spread * 9 + 2 * np.sin(spread * 4)))
     n = noise(61, 26, 22, 5)[::1, ::1]; n = np.asarray(Image.fromarray(n).resize((292 * k, 260 * k), Image.BICUBIC)); high = gaussian_filter(high + (n - .5) * .05, 1.2); gy, gx = np.gradient(high * k * r / k); nx, ny, nz = px - gx * 1.5, py - gy * 1.5, pz + .02; q = np.sqrt(nx * nx + ny * ny + nz * nz)
     lit = np.clip((nx * -.74 + ny * -.40 + nz * .54) / q, 0, 1) ** 1.15; seas = ease(.42, .62, n); v = lit * (.92 - .36 * seas) + pale * .4 * lit + .02
-    small_ = lambda z: z.reshape(260, k, 292, k).mean((1, 3)); return np.clip(small_(np.where(on, v, 0)), 0, 1), small_(on.astype(np.float32))
+    small_ = lambda z: z if fine else z.reshape(260, k, 292, k).mean((1, 3)); return np.clip(small_(np.where(on, v, 0)), 0, 1), small_(on.astype(np.float32))
 
 def blood(dark):
     """A moon as Blood's own site prints them, in its red, over its black. In the light look it's the same ink on paper."""
