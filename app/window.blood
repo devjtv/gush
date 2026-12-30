@@ -18,6 +18,8 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
     let on_link = false
     let was_at: (f32, f32) = (-1.0, -1.0)
     while sh.is_open() && !s.swap.over {
+        // On a Mac no time passes for a window that isn't shown, so its beats come from here. Older ones don't count any more.
+        if std.os.target() is .MacOs && s.swap.arriving is .Some(a) && a.step != .Unseen { s.beats += 1; ui.dispatch_with(mut w, mut s, .Beat(s.beats), draw, on) }
         if s.sized != was_sized {
             // Blood keeps how wide words were at the old size. Naming a font again makes it forget that.
             was_sized = s.sized

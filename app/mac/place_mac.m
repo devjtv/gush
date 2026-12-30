@@ -1,5 +1,6 @@
 // One window taking another's place on a Mac. The new program stays out of the Dock and takes no keyboard until it's shown.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <stdint.h>
 
