@@ -1,0 +1,121 @@
+/// `gush-keys` itself, and the way to it.
+namespace gush.keys
+
+const FIRST: std.sys.Token = std.sys.Token { raw: 1 }
+/// How long one caller may take. They're heard one after the other.
+const HEAR_NS: u64 = 3_000_000_000
+/// A Mac may show its own box, and someone has to find their password first.
+const ANSWER_NS: u64 = 120_000_000_000
+const MOST_LINE: u64 = 1_048_576
+
+fn contact_path(data: str) -> str { gush.link.join(gush.link.private_folder(data), "keys.json") }
+
+/// The one that says it's there, if it runs.
+pub fn contact_of(data: str) -> Option<gush.link.Contact> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(contact_path(data)) ?? false) { return .None }
+    // As long as it runs, nobody else can lock its file.
+    if move (try std.sys.Fs.try_lock_path(contact_path(data))) is .Ok(got) && move got is .Some(free) { std.sys.Fs.Lock.release(move free); return .None }
+    gush.link.contact_in(contact_path(data))
+}
+
+/// Runs until it's told to leave.
+pub fn serve(data: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.sys.Process, System } fails { Trouble } {
+    let path = contact_path(data)
+    let lock = std.sys.Fs.try_lock_path(path) catch { _ => fail Trouble { why: "couldn't lock $data" } }
+    let .Some(held) = move lock else { fail Trouble { why: "it's already running" } }
+    defer std.sys.Fs.Lock.release(move held)
+    let (listener, contact) = gush.link.open_door(data, path, "keys.sock", ("", "")) catch { _ => fail Trouble { why: "couldn't open a way in" } }
+    defer {
+        std.sys.Net.close_quiet(move listener)
+        std.sys.Fs.remove(path) ?? ()
+        if !contact.socket.is_empty() { std.sys.Fs.remove(contact.socket) ?? () }
+    }
+    let poller = std.sys.Poll.open() catch { _ => fail Trouble { why: "it had to stop" } }
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), FIRST, std.sys.Interest.of(.Readable)) catch { _ => fail Trouble { why: "it had to stop" } }
+    let events: Vec<std.sys.PollEvent> = []
+    let leaving = false
+    while !leaving {
+        let _ = std.sys.Poll.wait(mut poller, mut events, .None) catch { _ => fail Trouble { why: "it had to stop" } }
+        while move (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) {
+            if hear(fd, contact) is .Some(ask) {
+                let said = match move (try answer(data, ask)) { .Ok(a) => a, .Err(e) => Answer { why: e.why.clone() } }
+                std.sys.Net.send(fd, std.bytes.of_str("${gush.link.write_line(said)}\n")) ?? ()
+                if ask is .Leave { leaving = true }
+            }
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+}
+
+/// Reads from `fd` until there's a whole line behind what's in `got`, and gives that line.
+priv fn line(fd: std.os.Fd, mut got: std.bytes.Bytes, until: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let poller = std.sys.Poll.open() ?? return .None
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), FIRST, std.sys.Interest.of(.Readable)) ?? return .None
+    let events: Vec<std.sys.PollEvent> = []
+    while std.sys.Clock.now() < until && got.len() < MOST_LINE {
+        let end = std.bytes.find_byte(got.view_of(), 0, got.len(), 10)
+        if end < got.len() {
+            let out = std.text.from_utf8_lossy(got.view_of()[0..end])
+            got.consume(end + 1)
+            return .Some(out)
+        }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(100_000_000)) ?? return .None
+        if events.is_empty() { continue }
+        match try std.sys.Net.recv_upto(fd, mut got, 65_536) {
+            .Ok(0) => return .None
+            .Ok(_) => {}
+            .Err(e) => if !(e.kind is .WouldBlock) && !e.is_interrupted() { return .None }
+        }
+    }
+    .None
+}
+
+/// What someone who knows the key wants. Nothing they say counts before that.
+priv fn hear(fd: std.os.Fd, c: gush.link.Contact) -> Option<Ask> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    std.sys.Net.set_nonblocking(fd, true) ?? return .None
+    let until = std.sys.Clock.now() + HEAR_NS
+    let got = std.bytes.Bytes.new()
+    let .Some(key) = line(fd, mut got, until) else { return .None }
+    if !std.crypto.ct_eq(std.bytes.of_str(key), std.bytes.of_str(c.key)) { return .None }
+    std.sys.Net.send(fd, std.bytes.of_str("${c.proof}\n")) ?? return .None
+    let .Some(said) = line(fd, mut got, until) else { return .None }
+    gush.link.read_line<Ask>(said)
+}
+
+/// Asks the one that runs.
+pub fn ask(data: str, what: Ask) -> Answer needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let gone = Trouble { why: "Gush's passwords can't be reached. Open Gush on this computer once" }
+    let .Some(c) = contact_of(data) else { fail gone }
+    let (fd, there) = gush.link.dial(c) catch { _ => fail gone }
+    defer std.sys.Net.close_quiet(move fd)
+    if !there {
+        let poller = std.sys.Poll.open() catch { _ => fail gone }
+        defer { std.sys.Poll.close(mut poller) ?? () }
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), FIRST, std.sys.Interest.of(.Writable)) catch { _ => fail gone }
+        let events: Vec<std.sys.PollEvent> = []
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(HEAR_NS)) catch { _ => fail gone }
+        std.sys.Net.connect_finish(fd) catch { _ => fail gone }
+    }
+    std.sys.Net.send(fd, std.bytes.of_str("${c.key}\n")) catch { _ => fail gone }
+    let got = std.bytes.Bytes.new()
+    // A password is only said to the one that proves who it is.
+    if line(fd, mut got, std.sys.Clock.now() + ANSWER_NS) is .Some(proof) && proof == c.proof {} else { fail gone }
+    std.sys.Net.send(fd, std.bytes.of_str("${gush.link.write_line(what)}\n")) catch { _ => fail gone }
+    let .Some(said) = line(fd, mut got, std.sys.Clock.now() + ANSWER_NS) else { fail gone }
+    let a = gush.link.read_line<Answer>(said) ?? fail gone
+    if !a.why.is_empty() { fail Trouble { why: a.why.clone() } }
+    a
+}
+
+/// When `ssh` started this program to ask for a password: says it, and gives back how that went.
+pub fn asked_by_ssh(args: Vec<str>) -> Option<u8> needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    let .Some(name) = std.sys.Env.var(ASKED_NAME) else { return .None }
+    let .Some(data) = std.sys.Env.var(ASKED_DATA) else { return .None }
+    if args.len() != 1 || !is_for_password(args[0]) || std.sys.Env.var("SSH_ASKPASS_PROMPT") is .Some(_) { return .Some(1) }
+    match move (try ask(data, .Give { name })) {
+        .Ok(a) => { std.sys.Stdio.write_out("${a.secret}\n") ?? return .Some(1); .Some(0) }
+        .Err(e) => { std.sys.Stdio.eprintln("gush: ${e.why}"); .Some(1) }
+    }
+}

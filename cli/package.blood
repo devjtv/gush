@@ -10,5 +10,6 @@ Package {
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
         Dep { name: "gush.terminal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true },
         Dep { name: "gush.harness" },
+        Dep { name: "gush.keys", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], allow_ffi: true },
     ]
 }

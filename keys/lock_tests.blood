@@ -1,0 +1,28 @@
+namespace gush.keys
+
+priv fn some() -> Held { Held { all: [Entry { name: "site one", secret: "pässword \"1\"" }, Entry { name: "two", secret: "b" }] } }
+
+test "what's locked opens with its key and with no other" {
+    let key: [u8; 32] = [7; 32]
+    let nonce: [u8; 12] = [3; 12]
+    let text = lock(some(), key, nonce) ?? ""
+    assert !text.contains("site one") && !text.contains("word")
+    assert (try unlock(text, key)) is .Ok(h) && h.all.len() == 2 && h.all[0].secret == "pässword \"1\"" && h.at("two") == .Some(1) && h.at("three") is .None
+    let other = key
+    other[31] = 8
+    assert (try unlock(text, other)).is_err()
+}
+
+test "a changed or cut file is refused" {
+    let key: [u8; 32] = [7; 32]
+    let text = lock(some(), key, [3; 12]) ?? ""
+    let at = (text.find("box") ?? 0) + 8
+    let was = text[at..at + 1].clone()
+    let changed = "${text[0..at]}${if was == "0" { "1" } else { "0" }}${text[at + 1..text.len()]}"
+    for bad in [changed, text[0..text.len() - 6].clone(), "", "{}", text.replace("\"version\":1", "\"version\":2")] { assert (try unlock(bad, key)).is_err() }
+}
+
+test "only a question for a password is answered" {
+    for yes in ["me@host's password: ", "Password for me@host:", "(me@host) Password: "] { assert is_for_password(yes) }
+    for no in ["Enter passphrase for key '/home/me/.ssh/id': ", "Are you sure you want to continue connecting (yes/no/[fingerprint])? ", "Verification code: ", "New password: ", ""] { assert !is_for_password(no) }
+}

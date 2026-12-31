@@ -1,0 +1,47 @@
+/// Starting `gush-keys`, and being it where it isn't a program of its own.
+namespace gush.keys
+
+/// The word that makes `gush` hold the passwords, on Windows and Linux.
+const HOLD: str = "hold-keys"
+const START_NS: u64 = 10_000_000_000
+
+/// What `gush` does when it's here for passwords, and otherwise nothing.
+pub fn as_gush(args: Vec<str>) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Stdio, System } {
+    if asked_by_ssh(args) is .Some(code) { return .Some(code) }
+    if args.len() != 2 || args[0] != HOLD { return .None }
+    if std.os.target() is .MacOs { std.sys.Stdio.eprintln("On a Mac only Gush.app holds passwords."); return .Some(1) }
+    serve(args[1]) catch { Trouble { why } => { std.sys.Stdio.eprintln("gush-keys: $why"); return .Some(1) } }
+    .Some(0)
+}
+
+/// Makes sure it runs. `program` is `gush`, and on a Mac the `gush-keys` in Gush.app. There only the app may call this: macOS
+/// gives nothing to what was started over ssh.
+pub fn start(program: str, data: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Trouble } {
+    if contact_of(data) is .Some(_) { return }
+    let gone = Trouble { why: "couldn't start gush-keys" }
+    let cmd = std.sys.command(program)
+    cmd.args = ["serve", data.clone()]
+    cmd.cwd = data.clone()
+    if !(std.os.target() is .MacOs) {
+        // A copy, so an update can put a new Gush in place while this one goes on.
+        let own = gush.link.join(gush.link.private_folder(data), if std.os.target() is .Windows { "gush-keys.exe" } else { "gush-keys" })
+        let bytes = std.sys.Fs.read(program) catch { _ => fail gone }
+        std.sys.Fs.write_atomic(own, bytes.view_of()) catch { _ => fail gone }
+        if std.os.target() is .Linux {
+            let fd = std.sys.Fs.open(own, .Read) catch { _ => fail gone }
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 448) catch { _ => fail gone }
+        }
+        cmd.program = own
+        cmd.args = [HOLD.clone(), data.clone()]
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }) catch { _ => fail gone }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(e) => { let std.sys.IoDetachError { child: stuck, .. } = move e; std.sys.IoChild.abort(move stuck); fail gone }
+    }
+    let until = std.sys.Clock.now() + START_NS
+    while std.sys.Clock.now() < until { if contact_of(data) is .Some(_) { return }; std.sys.Clock.sleep(std.time.millis(10)) }
+    fail gone
+}

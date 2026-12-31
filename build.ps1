@@ -7,11 +7,12 @@ Checks, tests and builds Gush from any terminal.
   .\build.ps1 checks     run the real engine with a pretend agent
   .\build.ps1 build      build out\gush.exe, the engine and the commands, and out\gush-window.exe
   .\build.ps1 pack       a folder that can be installed anywhere, in out\pack, from what was built last
+  .\build.ps1 release "What's new"   test, build for every system and put it on the releases page; see tools\release.py
   .\build.ps1 lock       fetch packages and update the lock file
   .\build.ps1 shots      draw every screen off-screen into out\shots
 #>
 param(
-    [ValidateSet("all", "check", "lint", "test", "checks", "build", "lock", "shots", "pack")]
+    [ValidateSet("all", "check", "lint", "test", "checks", "build", "lock", "shots", "pack", "release")]
     [string]$Task = "all",
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$Rest
@@ -37,10 +38,15 @@ function Move-RunningExe([string]$Path) {
     catch { Rename-Item $Path ("$name.old-{0}.exe" -f (Get-Date -Format "HHmmss")) }
 }
 
+if ($Task -eq "release") { python tools\release.py @Rest; exit $LASTEXITCODE }
 if ($Task -eq "lock") { Invoke-Step "lock" { blood pkg lock @Rest } }
 if ($Task -in "all", "check") { Invoke-Step "check" { blood check @Rest } }
 if ($Task -in "all", "lint") { Invoke-Step "lint" { blood lint @Rest } }
-if ($Task -in "all", "test") { Invoke-Step "test" { blood test @Rest } }
+if ($Task -in "all", "test") {
+    Invoke-Step "test" { blood test @Rest }
+    # A Mac asks for a password again when this file isn't exactly the same.
+    if ((Get-FileHash mackeys\gush-keys -Algorithm SHA256).Hash -ne (Get-Content mackeys\gush-keys.sha256).Split(" ")[0]) { Write-Host "mackeys\gush-keys has changed. See docs\WORKING.md"; exit 1 }
+}
 if ($Task -eq "checks" -or ($Task -in "all", "test" -and -not $Rest)) {
     Invoke-Step "build the pretend agent" { blood build gush.standin.main -o out/gush-standin.exe }
     $folder = Join-Path ([IO.Path]::GetTempPath()) "gush-checks-$PID"

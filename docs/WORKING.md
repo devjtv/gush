@@ -10,7 +10,10 @@ computers, on Windows, Mac and Linux. All of it is Blood. No other apps are need
 | `core/` | `gush.core` | threads, projects, sites, and the shared words in `event.blood` | nothing outside itself |
 | `harness/` | `gush.harness` | each agent's messages turned into ours | nothing outside itself |
 | `toolbox/` | `gush.toolbox` | what agents may ask Gush to do, and the rules for it | nothing outside itself |
-| `engine/` | `gush.engine` | agent processes, history, connections | files, processes, network |
+| `engine/` | `gush.engine` | history, connections, and what agents may do | files, processes, network |
+| `holder/` | `gush.holder` | `gush-agents`: the agents and terminals that run, so they outlive an engine | files, processes, network |
+| `keys/` | `gush.keys` | `gush-keys`: passwords, in one locked file | files, network, the system's own keys |
+| `mackeys/` | `gush.mackeys` | `gush-keys` as a program for Macs, and the finished one | the same |
 | `link/` | `gush.link` | the messages between window and engine | network |
 | `terminal/` | `gush.terminal` | every command of `gush`, and its guide | what the engine may |
 | `cli/` | `gush.cli` | `gush`: the engine and the commands in one program | what the engine may |
@@ -324,6 +327,28 @@ project's own files (`core/project.blood` says which file wins). A new window in
   the work: `gush update`, `gush update now`, `gush update back`. Releases are on this repo's own page, with a checksum for each file.
 - The download is the same package as anyone's, and its own `install.ps1` or `install.sh` puts it in place. A Gush without its
   installer beside it, such as one you built, never changes itself.
-- The old version restarts the engine itself, and only when no agent works and no terminal is open. Not through a helper program:
-  Windows ends what a helper started together with the helper.
+- **The window** (`app/takeover.blood`): the new one starts out of sight, gets what's on screen, appears in the same place, and the old
+  one leaves. It waits until nobody types or clicks.
+- **The engine** (`engine/takeover.blood`): the new one asks the old one to hand over. That writes `private/handover.json`, hangs up and
+  leaves. Windows and `gush tools` connect again by themselves. It says no while someone signs in, for example, and then it goes on.
+- **`gush-agents`** isn't touched. It's a copy of `gush` in the private folder, started with `hold-agents`, and holds every agent and
+  terminal. It numbers each byte they say and keeps it until the engine has dealt with it, so nothing is lost or comes twice.
+- Change what `handover.json` means, and `gush.engine.NOTES` goes up: older engines then wait until nothing runs. Change the words in
+  `holder/words.blood`, and `HOLDER` goes up. A new field with a default needs neither.
+- `checks "engine replaced"` replaces the engine 50 times while agents talk. `tools/live_check.py ... --chat --swap` does the window.
+- `.\build.ps1 release "What's new"` makes a release, and `tools/release.py` explains it.
 - `python tools/update_check.py out/gush.exe` goes forwards and back with made-up releases, and tries every download that can go wrong.
+
+## Passwords
+
+Nothing uses this yet; sites will. `keys/` keeps passwords in `private/keys.locked`, and the system keeps only the key to it: in the
+keychain on a Mac, locked for the account on Windows, and in a file only the user can read on Linux. `ssh` gets a password by starting
+`gush-keys` as its `SSH_ASKPASS`, with `GUSH_KEYS_DATA` and `GUSH_KEYS_NAME`, so it never passes through a window, a chat or a log.
+
+- **`mackeys/gush-keys` is never built anew.** A Mac ties a keychain entry to one exact build, so a new one means a password box for
+  everyone. `tools/mac_app.sh` copies the kept file, and tests and releases stop when it isn't the same.
+- So the words in `keys/words.blood` may gain something but never change their meaning: a Mac's side may be years old.
+- On a Mac only the app may start it. macOS gives nothing to what was started over ssh.
+- It isn't a wall: an agent with full access runs as the user, and could ask as well.
+- `python tools/keys_check.py out/gush.exe` tries it all with made-up passwords.
+

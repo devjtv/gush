@@ -1,0 +1,11 @@
+/// `gush-keys` as a program of its own, for Macs. The finished one is kept in `mackeys/gush-keys` and goes into every Gush.app as it
+/// is: a new build would make macOS ask for a password. See docs/WORKING.md before changing anything here or in `keys`.
+Package {
+    name: "gush.mackeys"
+    version: "1.0.0"
+    entry: "gush.mackeys.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "gush.keys", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio], allow_ffi: true },
+    ]
+}

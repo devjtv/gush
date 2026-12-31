@@ -1,0 +1,12 @@
+namespace gush.mackeys
+
+/// `gush-keys serve DATA`, or with `ssh`'s question when it asks.
+pub fn main() -> u8 {
+    provide { std.sys.Host, gush.keys.System } {
+        let args = std.os.args()
+        if gush.keys.asked_by_ssh(args) is .Some(code) { return code }
+        if args.len() != 2 || args[0] != "serve" { std.sys.Stdio.eprintln("gush-keys holds Gush's passwords. Gush starts it by itself."); return 2 }
+        gush.keys.serve(args[1]) catch { gush.keys.Trouble { why } => { std.sys.Stdio.eprintln("gush-keys: $why"); return 1 } }
+        0
+    }
+}

@@ -1,0 +1,56 @@
+/// What's said between Gush and `gush-keys`: one line each way, after the key and the proof. On a Mac the other side may be years
+/// older, so nothing here may change its meaning.
+namespace gush.keys
+
+@derive(std.Json)
+pub enum Ask {
+    Save { name: str, secret: str }
+    Give { name: str }
+    /// The names alone.
+    List
+    Remove { name: str }
+    /// Everything, and the key with it.
+    Forget
+    /// It ends. Everything stays saved.
+    Leave
+}
+
+/// Never shown or logged: it may hold a password.
+@derive(std.Json)
+pub struct Answer {
+    /// Empty when it went well.
+    pub why: str = ""
+    pub secret: str = ""
+    pub names: Vec<str> = []
+}
+
+/// What's in the locked file.
+@derive(std.Json)
+struct Held { all: Vec<Entry> = [] }
+
+@derive(std.Json)
+struct Entry { name: str, secret: str }
+
+/// The locked file: which way it's locked, and the rest in hexadecimal.
+@derive(std.Json)
+struct Locked { version: u32, nonce: str, box: str }
+
+pub struct Trouble { pub why: str }
+
+const LOCK_VERSION: u32 = 1
+const KEY_LEN: u64 = 32
+const MOST_FILE: u64 = 16_777_216
+/// The names of the two settings that turn this program into the one `ssh` asks for a password.
+pub const ASKED_DATA: str = "GUSH_KEYS_DATA"
+pub const ASKED_NAME: str = "GUSH_KEYS_NAME"
+
+/// Whether `ssh` asks for a password here, and not for a yes, or for what opens a key file.
+fn is_for_password(prompt: str) -> bool {
+    let p = prompt.lower()
+    p.contains("password") && !p.contains("passphrase") && !p.contains("yes/no") && !p.contains("new password")
+}
+
+fn Held.at(h: Held, name: str) -> Option<u64> {
+    for i in 0..h.all.len() { if h.all[i].name == name { return .Some(i) } }
+    .None
+}

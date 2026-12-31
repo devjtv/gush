@@ -1,0 +1,10 @@
+/// `gush-keys`: holds passwords, in one locked file. Only the key to that file is with the system. On a Mac it's a program of its
+/// own that never changes, because a Mac ties what it keeps to one exact build of a program and asks for a password after each new one.
+Package {
+    name: "gush.keys"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    ffi: Ffi { symbols: ["gush_key_load", "gush_key_save", "gush_key_forget", "gush_key_wrap", "gush_key_unwrap"], windows: Link { c_sources: ["win/key_win.c"], c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"], libs: ["crypt32"] }, macos: Link { c_sources: ["mac/key_mac.c"], c_flags: ["-std=c23"], frameworks: ["Security", "CoreFoundation"] } }
+    deps: [
+        Dep { name: "gush.link", caps: [.Net] },
+    ]
+}

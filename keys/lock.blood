@@ -1,0 +1,137 @@
+/// The locked file and its key.
+namespace gush.keys
+
+pub extern service System {
+    @target(os: "macos")
+    fn load(@ptr whose: [u8], n: u64, @ptr mut out: [u8], room: u64) -> u32 = "gush_key_load"
+    @target(os: "macos")
+    fn save(@ptr whose: [u8], n: u64, @ptr key: [u8], size: u64) -> u32 = "gush_key_save"
+    @target(os: "macos")
+    fn forget(@ptr whose: [u8], n: u64) -> u32 = "gush_key_forget"
+    @target(os: "windows")
+    fn wrap(@ptr from: [u8], n: u64, @ptr mut out: [u8], room: u64) -> u32 = "gush_key_wrap"
+    @target(os: "windows")
+    fn unwrap(@ptr from: [u8], n: u64, @ptr mut out: [u8], room: u64) -> u32 = "gush_key_unwrap"
+}
+
+const WHAT: str = "gush keys 1"
+
+fn locked_path(data: str) -> str { gush.link.join(gush.link.private_folder(data), "keys.locked") }
+/// The key on Windows, where the system has locked it, and on Linux, where only this user can read it. A Mac has it in its keychain.
+priv fn key_path(data: str) -> str { gush.link.join(gush.link.private_folder(data), "keys.key") }
+
+/// Whether there's anything to open.
+pub fn has_any(data: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(locked_path(data)) ?? false }
+
+fn lock(h: Held, key: [u8; 32], nonce: [u8; 12]) -> str fails { Trouble } {
+    let out = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_seal(key, nonce, std.bytes.of_str(WHAT), std.bytes.of_str(std.json.encode(h)), mut out) catch { _ => fail Trouble { why: "the passwords couldn't be locked" } }
+    std.json.encode(Locked { version: LOCK_VERSION, nonce: std.enc.hex_str(nonce), box: std.enc.hex_str(out.view_of()) })
+}
+
+fn unlock(text: str, key: [u8; 32]) -> Held fails { Trouble } {
+    let l = std.json.decode<Locked>(text) ?? fail damaged()
+    if l.version != LOCK_VERSION { fail Trouble { why: "a newer Gush locked the passwords in another way" } }
+    let nonce: [u8; 12] = [0; 12]
+    if (std.enc.hex_decode(l.nonce, mut nonce) ?? 0) != 12 { fail damaged() }
+    let box = std.enc.hex_decode_vec(l.box) ?? fail damaged()
+    let out = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(key, nonce, std.bytes.of_str(WHAT), box, mut out) catch { _ => fail damaged() }
+    std.json.decode<Held>(std.text.from_utf8_lossy(out.view_of())) ?? fail damaged()
+}
+
+priv fn damaged() -> Trouble { Trouble { why: "the file with the passwords is damaged, or belongs to another computer or account" } }
+priv fn refused() -> Trouble { Trouble { why: "the system didn't give Gush the key to its passwords" } }
+
+/// The key, if there is one.
+priv fn load_key(data: str) -> Option<[u8; 32]> needs { std.sys.Fs, System } fails { Trouble } {
+    let key: [u8; 32] = [0; 32]
+    match std.os.target() {
+        .MacOs => {
+            let whose = std.bytes.of_str(data)
+            match System.load(whose, whose.len(), mut key, KEY_LEN) { 0 => .Some(key), 1 => .None, _ => fail refused() }
+        }
+        .Windows => {
+            if !(std.sys.Fs.exists(key_path(data)) ?? true) { return .None }
+            let kept = std.sys.Fs.read_regular_bounded(key_path(data), 65_536) catch { _ => fail refused() }
+            if System.unwrap(kept.view_of(), kept.len(), mut key, KEY_LEN) != 32 { fail refused() }
+            .Some(key)
+        }
+        _ => {
+            if !(std.sys.Fs.exists(key_path(data)) ?? true) { return .None }
+            let kept = std.sys.Fs.read_regular_bounded(key_path(data), 65_536) catch { _ => fail refused() }
+            if kept.len() != KEY_LEN { fail refused() }
+            for i in 0..KEY_LEN { key[i] = kept.view_of()[i] }
+            .Some(key)
+        }
+    }
+}
+
+/// A new key. It's only used once it can be read back.
+priv fn new_key(data: str) -> [u8; 32] needs { std.sys.Fs, std.sys.Random, System } fails { Trouble } {
+    let drawn = std.sys.Random.bytes(KEY_LEN) catch { _ => fail refused() }
+    match std.os.target() {
+        .MacOs => {
+            let whose = std.bytes.of_str(data)
+            if System.save(whose, whose.len(), drawn, KEY_LEN) != 0 { fail refused() }
+        }
+        .Windows => {
+            let out: [u8; 4096] = [0; 4096]
+            let n = System.wrap(drawn, KEY_LEN, mut out, 4096).to_u64()
+            if n == 0 { fail refused() }
+            std.sys.Fs.write_atomic(key_path(data), out[0..n]) catch { _ => fail unwritten() }
+        }
+        _ => std.sys.Fs.write_atomic(key_path(data), drawn) catch { _ => fail unwritten() }
+    }
+    load_key(data)? ?? fail refused()
+}
+
+priv fn unwritten() -> Trouble { Trouble { why: "couldn't save it. The disk may be full" } }
+
+priv fn read_all(data: str) -> Held needs { std.sys.Fs, System } fails { Trouble } {
+    if !has_any(data) { return Held {} }
+    let text = std.sys.Fs.read_regular_bounded(locked_path(data), MOST_FILE) catch { _ => fail damaged() }
+    // Without its key the file stays as it is. Nothing may be written over it.
+    let key = load_key(data)? ?? fail refused()
+    unlock(std.text.from_utf8_lossy(text.view_of()), key)?
+}
+
+priv fn write_all(data: str, h: Held) needs { std.sys.Fs, std.sys.Random, System } fails { Trouble } {
+    let key = load_key(data)? ?? new_key(data)?
+    let drawn = std.sys.Random.bytes(12) catch { _ => fail refused() }
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0..12 { nonce[i] = drawn[i] }
+    std.sys.Fs.write_atomic(locked_path(data), std.bytes.of_str(lock(h, key, nonce)?)) catch { _ => fail unwritten() }
+}
+
+/// Does what was asked. The file is opened anew each time, so nothing stays in memory for long.
+fn answer(data: str, ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Random, System } fails { Trouble } {
+    match ask {
+        .Give { name } => {
+            let h = read_all(data)?
+            let i = h.at(name) ?? fail Trouble { why: "there's no password called $name" }
+            Answer { secret: h.all[i].secret.clone() }
+        }
+        .List => Answer { names: [e.name.clone() for e in read_all(data)?.all] }
+        .Save { name, secret } => {
+            if name.is_empty() || secret.is_empty() || secret.contains("\n") { fail Trouble { why: "a password needs a name, and has to be one line" } }
+            let h = read_all(data)?
+            if h.at(name) is .Some(i) { h.all[i].secret = secret.clone() } else { h.all.push(Entry { name: name.clone(), secret: secret.clone() }) }
+            write_all(data, h)?
+            Answer {}
+        }
+        .Remove { name } => {
+            let h = read_all(data)?
+            if h.at(name) is .None { return Answer {} }
+            h.all = [Entry { name: e.name.clone(), secret: e.secret.clone() } for e in h.all if e.name != name]
+            write_all(data, h)?
+            Answer {}
+        }
+        .Forget => {
+            for path in [locked_path(data), key_path(data)] { if std.sys.Fs.exists(path) ?? true { std.sys.Fs.remove(path) catch { _ => fail Trouble { why: "couldn't remove $path" } } } }
+            if std.os.target() is .MacOs { let whose = std.bytes.of_str(data); if System.forget(whose, whose.len()) > 1 { fail refused() } }
+            Answer {}
+        }
+        .Leave => Answer {}
+    }
+}

@@ -9,10 +9,25 @@
 </p>
 
 <p align="center">
-  <a href="#what-it-does">What it does</a> &nbsp;&nbsp; <a href="#built-in-blood">Built in Blood</a> &nbsp;&nbsp; <a href="#build-it">Build it</a> &nbsp;&nbsp; <a href="docs/WORKING.md">How it works</a>
+  <a href="#get-it">Get it</a> &nbsp;&nbsp; <a href="#what-it-does">What it does</a> &nbsp;&nbsp; <a href="#built-in-blood">Built in Blood</a> &nbsp;&nbsp; <a href="#build-it">Build it</a> &nbsp;&nbsp; <a href="docs/WORKING.md">How it works</a>
 </p>
 
 ![A conversation in Gush, in the Blood theme](docs/pictures/blood.png)
+
+## Get it
+
+Download it from the [releases page](https://github.com/devjtv/gush/releases/latest), and unpack it.
+
+| | File | Then |
+|---|---|---|
+| **Windows** | `gush-windows-x64.zip` | `powershell -ExecutionPolicy Bypass -File install.ps1` |
+| **Mac** with Apple silicon | `gush-mac-arm64.tar.gz` | `sh install.sh` |
+| **Linux** | `gush-linux-x64.tar.gz` | `sh install.sh`, or `sh install.sh --only-command` on a server |
+
+It installs for you alone, without an administrator. After that Gush keeps itself up to date, while your agents go on working. You
+can turn that off in Settings. You also need at least one of the agents it runs.
+
+Gush isn't signed through Apple or Microsoft, so either system may warn you the first time.
 
 ## What it does
 
@@ -36,7 +51,7 @@ The moon above is drawn with code too, in the style of Blood's own site.
 
 ## Build it
 
-There are no downloads yet. You need [Blood](https://github.com/anomalyco/blood) 0.0.26.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.26.
 
 ```
 .\build.ps1            Windows: check, lint, test and build
