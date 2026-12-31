@@ -3,7 +3,7 @@ Package {
     name: "gush.cli"
     version: "0.2.0"
     entry: "gush.cli.main"
-    windows: Windows { product: "Gush", description: "Gush's engine, which keeps agents running" }
+    windows: Windows { product: "Gush", description: "Gush engine" }
     ffi: Ffi {}
     deps: [
         Dep { name: "pty", source: .Blood, allow_ffi: true },
