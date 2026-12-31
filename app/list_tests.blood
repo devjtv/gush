@@ -118,21 +118,29 @@ test "a project's own menu: name, picture, and taking it out" {
     update(mut all[1], .ProjectDo(.Found))
     r.pass(mut all)
     assert all[0].projects[0].picture.is_empty()
-    // It has a thread, so it stays.
+    // It has a thread, so its chats are kept, and it's hidden in every window until someone wants it again.
     update(mut all[0], .ShowProject(0))
-    update(mut all[0], .ProjectDo(.TakeOut))
-    update(mut all[0], .ProjectDo(.TakeOut))
-    assert all[0].projects.len() == 1
+    update(mut all[0], .ProjectDo(.Remove))
+    assert !all[0].projects[0].out && all[0].menu.sure
+    update(mut all[0], .ProjectDo(.Remove))
+    r.pass(mut all)
+    for s in all { assert s.projects.len() == 1 && s.projects[0].out && s.project_order().is_empty() && s.sleeping().is_empty() && !s.threads.is_empty() && s.threads[0].closed }
+    assert all[0].page != .Threads
+    let folder = all[1].projects[0].folder.clone()
+    all[1].add_folder(folder)
+    all[1].settle()
+    r.pass(mut all)
+    for s in all { assert s.projects.len() == 1 && !s.projects[0].out && s.project_order().len() == 1 }
 }
 
-test "taking a project out asks first" {
+test "removing a project asks first" {
     let s = window()
     s.threads = []
     s.panes = []
     update(mut s, .ShowProject(0))
-    update(mut s, .ProjectDo(.TakeOut))
+    update(mut s, .ProjectDo(.Remove))
     assert s.projects.len() == 1 && s.menu.sure
-    update(mut s, .ProjectDo(.TakeOut))
+    update(mut s, .ProjectDo(.Remove))
     assert s.projects.is_empty() && s.over == .None
 }
 
@@ -150,4 +158,13 @@ test "the time and the close button are never seen on top of each other" {
         assert first == 0.0 || second == 0.0
     }
     assert swap(0.0) == (1.0, 0.0) && swap(1.0).0 == 0.0 && swap(1.0).1 > 0.999
+}
+
+test "a project an agent works in isn't removed" {
+    let s = window()
+    update(mut s, .ShowProject(0))
+    s.threads[0].status = .Working
+    update(mut s, .ProjectDo(.Remove))
+    update(mut s, .ProjectDo(.Remove))
+    assert !s.projects[0].out && !s.menu.note.is_empty()
 }

@@ -140,7 +140,7 @@ pub enum ProjectCommand {
     Show(ProjectShow)
     /// Change a project's name or picture. Gush's window shows it at once
     Set(ProjectSet)
-    /// Take a project out of the list. Nothing in its folder changes
+    /// Remove a project from Gush. Its folder stays as it is, and so do its chats
     Rm(ProjectNamed)
 }
 

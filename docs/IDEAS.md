@@ -27,7 +27,7 @@ recent threads; asking about selected text; dev server found by its port; checks
 
 Checked against the code or likely, and not done yet:
 
-- Slowness with very long chats and hundreds of models: settled messages are laid out again on every frame, model lists are
+- Slowness with hundreds of models: model lists are
   copied often, and a long history is read on the engine's main loop.
 - A git job on another computer stays "Committing" when the link drops halfway.
 - `gush computer add --install` can wait for ever when ssh there says a lot before it takes the program.

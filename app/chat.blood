@@ -24,7 +24,12 @@ pub fn pane(s: State, mut v: ui.View<Msg>, at: u64, width: f32, spot: Spot) {
                 v.scroll("talk", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 24.0 } }) { mut v =>
                     v.row("mid", ui.Box { justify: .Center }) { mut v =>
                         v.col("lines$id", ui.Box { w: .Fixed { pt: read }, style: talk }) { mut v =>
-                            for i in 0..t.items.len() { item(s, mut v, id, i, read) }
+                            for b in 0..(t.items.len() + BLOCK - 1) / BLOCK {
+                                let away = s.far_off(at, b, read)
+                                v.col("b$b", ui.Box { w: .Fixed { pt: read }, h: if away is .Some(tall) { .Fixed { pt: tall } } else { .Hug } }) { mut v =>
+                                    if away is .None { for i in b * BLOCK..std.num.min(t.items.len(), (b + 1) * BLOCK) { item(s, mut v, id, i, read) } }
+                                }
+                            }
                             tail(s, mut v, t, read)
                             limit_box(s, mut v, t, read)
                         }
@@ -136,8 +141,8 @@ priv fn item(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, read: f32) {
     if it is .Ask { .. } { return }
     // Helpers that were started together stay together.
     let together = it is .Helper(_) && at + 1 < s.threads[thread].items.len() && s.threads[thread].items[at + 1] is .Helper(_)
-    // A new message rises into place.
-    let fresh = v.style(arrives(ui.Style { enter_dy: 8.0 }))
+    // A new message rises into place. One further up only comes back when it's scrolled to.
+    let fresh = v.style(if at + BLOCK >= s.threads[thread].items.len() { arrives(ui.Style { enter_dy: 8.0 }) } else { ui.Style {} })
     v.col("i$at", ui.Box { w: .Fixed { pt: read }, style: fresh, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if together { 8.0 } else { 18.0 } } }) { mut v =>
         match it {
             .You { text } => bubble(s, mut v, thread, at, text, read)
@@ -313,7 +318,8 @@ priv const CARD_FILES: u64 = 5
 
 priv fn changed_card(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, files: Vec<Edited>, read: f32) {
     let l = s.look
-    let card = v.style(arrives(ui.Style { border_w: 1.0, border: .Some(l.line), radius: 14.0, enter_dy: 8.0 }))
+    let plain = ui.Style { border_w: 1.0, border: .Some(l.line), radius: 14.0 }
+    let card = v.style(if at + BLOCK >= s.threads[thread].items.len() { arrives(ui.Style { enter_dy: 8.0, ..plain }) } else { plain })
     let font = ui.Font.sized(12.5, TEXT_MEDIUM)
     let more = v.style(ink(12.5, TEXT_MEDIUM, l.finished))
     let less = v.style(ink(12.5, TEXT_MEDIUM, l.failed))

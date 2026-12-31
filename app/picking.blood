@@ -140,31 +140,34 @@ pub fn picks(mut v: ui.View<Msg>, pane: u64) {
 priv const NEAR_EDGE: f32 = 6.0
 
 fn State.lines_id(s: State, pane: u64) -> ui.Id { s.talk_id(pane).child("mid").child("lines${s.panes[pane]}") }
+fn State.block_id(s: State, pane: u64, block: u64) -> ui.Id { s.lines_id(pane).child("b$block") }
+fn State.item_id(s: State, pane: u64, item: u64) -> ui.Id { s.block_id(pane, item / BLOCK).child("i$item") }
 
 fn part_id(item: ui.Id, p: Piece) -> ui.Id { let id = item; for k in p.keys { id = id.child(k) }; id }
 
 /// The place at `x`, `y` in a chat.
 priv fn State.place_under(s: State, w: ui.Scene<Msg>, host: u64, pane: u64, x: f32, y: f32) -> Option<Place> needs { ui.WindowHost } {
-    let lines = s.lines_id(pane)
     let items = s.threads[s.panes[pane]].items
     if items.is_empty() { return .None }
     let at: Option<u64> = .None
     // Later items are further down, so the last one that begins above it is the one.
-    let low: u64 = 0
-    let high = items.len()
+    let block: u64 = 0
+    for b in 1..(items.len() + BLOCK - 1) / BLOCK { if w.rect_of(s.block_id(pane, b)) is .Some(r) && r.y <= y { block = b } else { break } }
+    let low = block * BLOCK
+    let high = std.num.min(items.len(), low + BLOCK)
     while low < high {
         let mid = (low + high) / 2
         // Some items show nothing. The next one before it that does says enough.
         let seen = mid
-        let r = w.rect_of(lines.child("i$seen"))
-        while r is .None && seen > low { seen -= 1; r = w.rect_of(lines.child("i$seen")) }
+        let r = w.rect_of(s.item_id(pane, seen))
+        while r is .None && seen > low { seen -= 1; r = w.rect_of(s.item_id(pane, seen)) }
         let .Some(there) = r else { low = mid + 1; continue }
         if there.y <= y { at = .Some(seen); low = mid + 1 } else { high = seen }
     }
     let item = at ?? return .Some(Place { item: 0 })
     let parts = parts_of(items[item])
     let best: Option<(u64, ui.Rect)> = .None
-    let base = lines.child("i$item")
+    let base = s.item_id(pane, item)
     for n in 0..parts.len() { if w.rect_of(part_id(base, parts[n])) is .Some(r) { if best is .None || (r.y <= y && !(best is .Some((_, b)) && b.y == r.y && r.x > x)) { best = .Some((n, r)) } } }
     let .Some((n, r)) = best else { return .Some(Place { item }) }
     .Some(Place { item, part: n, at: parts[n].letter_at({ t, f => s.widths.of(t, f) ?? exact_width(host, t, f) }, r.w, x - r.x, y - r.y) })
@@ -178,7 +181,7 @@ pub fn State.link_under(s: State, w: ui.Scene<Msg>, host: u64, x: f32, y: f32) -
         let at = s.place_under(w, host, pane, x, y) ?? return ""
         let parts = parts_of(s.threads[s.panes[pane]].items[at.item])
         if at.part >= parts.len() { return "" }
-        let r = w.rect_of(part_id(s.lines_id(pane).child("i${at.item}"), parts[at.part])) ?? return ""
+        let r = w.rect_of(part_id(s.item_id(pane, at.item), parts[at.part])) ?? return ""
         return parts[at.part].link_under({ t, f => s.widths.of(t, f) ?? exact_width(host, t, f) }, r.w, x - r.x, y - r.y)
     }
     ""
@@ -190,10 +193,9 @@ pub fn State.over_text(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     for pane in 0..s.panes.len() {
         let .Some(view) = w.rect_of(s.talk_id(pane)) else { continue }
         if x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h { continue }
-        let lines = s.lines_id(pane)
         let items = s.threads[s.panes[pane]].items
         for i in 0..items.len() {
-            let id = lines.child("i$i")
+            let id = s.item_id(pane, i)
             let .Some(r) = w.rect_of(id) else { continue }
             if y < r.y || y >= r.y + r.h { continue }
             for p in parts_of(items[i]) { if w.rect_of(part_id(id, p)) is .Some(t) && x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h { return true } }

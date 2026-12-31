@@ -12,7 +12,7 @@ priv const TOLD_MS: u64 = 10_000
 priv const ASKS_MS: u64 = 31_536_000_000
 
 @derive(Copy, Eq)
-pub enum Doing { Nothing, Looking, Getting, GoingBack }
+pub enum Doing { Nothing, Looking, Getting }
 
 pub struct Updating {
     /// Set where nothing should be looked for, such as in checks.
@@ -21,7 +21,6 @@ pub struct Updating {
     pub next_ms: u64 = 0
     /// What was heard last. Until then `newest` is empty.
     pub newest: str = ""
-    pub before: str = ""
     pub left: str = ""
     pub can: bool = true
     /// What's new in versions this one isn't yet, and in this one.
@@ -43,7 +42,7 @@ pub struct Told { pub version: str, pub done: bool, pub until_ms: u64 }
 
 /// What `gush update --json` says.
 @derive(std.Json)
-priv struct UpdateHeard { newest: str = "", before: str = "", left: str = "", can: bool = true, news: Vec<gush.core.WhatsNew> = [], mine: Vec<str> = [] }
+priv struct UpdateHeard { newest: str = "", left: str = "", can: bool = true, news: Vec<gush.core.WhatsNew> = [], mine: Vec<str> = [] }
 
 /// Someone wants to be asked, and hasn't said yes yet.
 pub fn State.asks_update(s: State) -> bool { s.settings.updates == .AskMe && s.has_newer() && s.updates.can && s.updates.doing == .Nothing && !s.is_placed() }
@@ -100,14 +99,6 @@ pub fn State.get_update(mut s: State) {
     s.commands.push(["update", "now", "--leave-engine"])
 }
 
-pub fn State.go_back(mut s: State) {
-    if s.updates.doing != .Nothing || s.updates.before.is_empty() { return }
-    s.updates.doing = .GoingBack
-    s.updates.trouble = ""
-    s.swap.now = true
-    s.commands.push(["update", "back", "--leave-engine"])
-}
-
 /// `gush update` is done with something.
 pub fn State.update_ran(mut s: State, words: Vec<str>, good: bool, said: str) {
     s.changed = true
@@ -124,7 +115,6 @@ pub fn State.update_ran(mut s: State, words: Vec<str>, good: bool, said: str) {
     if was != .Looking { s.swap.looked_ms = 0; s.swap.tried = ""; s.swap.again_ms = 0; return }
     let h = (try std.json.decode<UpdateHeard>(said)).ok() ?? return
     s.updates.newest = h.newest.clone()
-    s.updates.before = h.before.clone()
     s.updates.left = h.left.clone()
     s.updates.can = h.can
     s.updates.news = h.news.clone()
@@ -145,7 +135,6 @@ pub fn State.update_line(s: State) -> str {
     match u.doing {
         .Looking => return "Looking for a newer one…"
         .Getting => return "Downloading ${u.newest}…"
-        .GoingBack => return "Going back to ${u.before}…"
         .Nothing => {}
     }
     if s.is_placed() {
@@ -171,10 +160,9 @@ pub fn update_rows(s: State, mut v: ui.View<Msg>, room: f32) {
     v.row("version", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 56.0 }, align: .Center, gap: BUTTON_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
         v.col("w", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
             v.text("n", "Gush ${gush.core.VERSION}", name)
-            if !line.is_empty() { v.text("s", fit(mut v, line, ui.Font.sized(12.5, TEXT), room - 270.0), small) }
+            if !line.is_empty() { v.text("s", fit(mut v, line, ui.Font.sized(12.5, TEXT), room - 200.0), small) }
         }
         if !news.is_empty() { button(l, mut v, "news", if open { "Hide what's new" } else { "What's new" }, false, l.sheet, .OpenRow("news")) }
-        if !u.before.is_empty() && !busy { button(l, mut v, "back", "Back to ${u.before}", false, l.sheet, .GoBack) }
         if s.is_placed() { button(l, mut v, "now", "Switch now", true, l.sheet, .SwitchNow) }
         else if s.has_newer() && u.can && !busy { button(l, mut v, "get", "Update now", true, l.sheet, .GetUpdate) }
         else if !busy { button(l, mut v, "look", "Look now", false, l.sheet, .LookForUpdate) }

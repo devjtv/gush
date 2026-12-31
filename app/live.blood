@@ -13,10 +13,11 @@ pub fn begin(look: Look, desk: gush.core.Desk, computer: gush.core.Computer) -> 
             let _ = s.computer_named(p.on)
             let at = s.far_project(p.on, p.folder, p.name)
             if p.awake { s.projects[at].awake = true }
+            if p.out { s.projects[at].out = true }
             for x in mut s.projects[at].places { if x.on == p.on && x.folder == p.folder { x.here = p.here.clone(); x.there = p.there.clone() } }
             continue
         }
-        s.projects.push(gush.core.Project { name: p.name.clone(), folder: p.folder.clone(), folded: p.folded, source: p.source.clone(), awake: p.awake, picture: p.picture.clone() })
+        s.projects.push(gush.core.Project { name: p.name.clone(), folder: p.folder.clone(), folded: p.folded, source: p.source.clone(), awake: p.awake, picture: p.picture.clone(), out: p.out })
     }
     for t in desk.threads {
         let where = if t.on.is_empty() { 0 } else { s.computer_named(t.on) }
@@ -33,8 +34,8 @@ pub fn begin(look: Look, desk: gush.core.Desk, computer: gush.core.Computer) -> 
 
 pub fn State.desk(s: State) -> gush.core.Desk {
     let far: Vec<gush.core.KeptProject> = []
-    for p in s.projects { for x in p.places { far.push(gush.core.KeptProject { name: p.name.clone(), folder: x.folder.clone(), awake: p.awake, on: x.on.clone(), here: x.here.clone(), there: x.there.clone() }) } }
-    let here = [gush.core.KeptProject { name: p.name.clone(), folder: p.folder.clone(), folded: p.folded, source: p.source.clone(), awake: p.awake, picture: p.picture.clone() } for p in s.projects if !p.folder.is_empty()]
+    for p in s.projects { for x in p.places { far.push(gush.core.KeptProject { name: p.name.clone(), folder: x.folder.clone(), awake: p.awake, out: p.out, on: x.on.clone(), here: x.here.clone(), there: x.there.clone() }) } }
+    let here = [gush.core.KeptProject { name: p.name.clone(), folder: p.folder.clone(), folded: p.folded, source: p.source.clone(), awake: p.awake, picture: p.picture.clone(), out: p.out } for p in s.projects if !p.folder.is_empty()]
     for k in far { here.push(k.clone()) }
     gush.core.Desk {
         projects: here
@@ -219,7 +220,9 @@ fn State.follow_thread(mut s: State, at: u64) {
 pub fn State.settle(mut s: State) {
     if !s.just_copied.is_empty() && s.now_ms >= s.just_copied_ms + 1500 { s.just_copied = "" }
     if s.page == .Threads && s.panes.is_empty() { s.page = .New }
-    if s.page == .New && s.projects.is_empty() { s.page = .AddProject }
+    // Whoever uses a project again has it back. An open thread says nothing: that it's closed may only be heard after this.
+    for i in 0..s.projects.len() { if s.projects[i].out && (s.projects[i].awake || s.busy_in(i)) { s.projects[i].out = false } }
+    if s.page == .New && !s.has_projects() { s.page = .AddProject }
     // What a helper found is for the agent that asked, so it's no news for a person.
     for t in mut s.threads { if !t.parent.is_empty() && t.status == .Finished { t.status = .Idle } }
     for t in mut s.threads { if t.status == .Working || t.status == .NeedsYou { t.closed = false } }

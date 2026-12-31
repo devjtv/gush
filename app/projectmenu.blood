@@ -9,7 +9,7 @@ pub struct ProjectMenu {
     pub placed: bool = false
     /// What's typed as its new name, while it's being renamed.
     pub name: Option<str> = .None
-    /// The first click on taking it out asks.
+    /// The first click on removing it asks.
     pub sure: bool = false
     pub note: str = ""
 }
@@ -23,8 +23,9 @@ struct MenuLine { does: Msg, icon: str, says: str, bad: bool = false }
 fn State.project_lines(s: State, at: u64) -> Vec<MenuLine> {
     let p = s.projects[at]
     let out: Vec<MenuLine> = [MenuLine { does: .NewIn(at), icon: "plus", says: "New thread" }, MenuLine { does: .ProjectDo(.Rename), icon: "pencil", says: "Rename" }]
-    // On another computer only, there's no list here that could keep it.
-    if p.folder.is_empty() { return [out[0].clone()] }
+    let remove = MenuLine { does: .ProjectDo(.Remove), icon: "x", says: if s.menu.sure { "Click again, its files stay" } else { "Remove from Gush" }, bad: s.menu.sure }
+    // On another computer only, there's no list here that could keep its name.
+    if p.folder.is_empty() { return [out[0].clone(), remove] }
     if s.chooses || !s.live { out.push(MenuLine { does: .ProjectDo(.Picture), icon: "upload", says: "Choose a picture" }) }
     if !p.picture.is_empty() { out.push(MenuLine { does: .ProjectDo(.Found), icon: "undo-2", says: "Use the logo in its folder" }) }
     if p.picture != gush.core.ITS_LETTERS { out.push(MenuLine { does: .ProjectDo(.Letters), icon: "type", says: "Use its letters, ${gush.core.letters(p.name)}" }) }
@@ -34,8 +35,7 @@ fn State.project_lines(s: State, at: u64) -> Vec<MenuLine> {
         if i + 1 < rows.len() { out.push(MenuLine { does: .ProjectDo(.Down), icon: "arrow-down", says: "Move down" }) }
     }
     if p.awake && !s.has_open(at) { out.push(MenuLine { does: .ProjectDo(.Sleep), icon: "moon", says: "Put to sleep" }) }
-    // One with threads stays: its chats belong to it.
-    if !s.threads.any({ t => t.project == at }) { out.push(MenuLine { does: .ProjectDo(.TakeOut), icon: "x", says: if s.menu.sure { "Click again to take it out" } else { "Take out of the list" }, bad: s.menu.sure }) }
+    out.push(remove)
     out
 }
 
@@ -53,10 +53,10 @@ pub fn State.project_do(mut s: State, what: ProjectDo) {
         .Sleep => s.projects[at].awake = false
         .Up => s.step_project(at, true)
         .Down => s.step_project(at, false)
-        .TakeOut => {
-            if s.threads.any({ t => t.project == at }) { return }
+        .Remove => {
+            if s.busy_in(at) { s.menu.note = "An agent is still working in it. Stop it first."; return }
             if !s.menu.sure { s.menu.sure = true; return }
-            s.drop_project(at)
+            s.remove_project(at)
         }
     }
     s.over = .None

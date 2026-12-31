@@ -19,7 +19,7 @@ pub enum Over { None, Search, Pick, Keys, Accounts, Project, Picture, List }
 
 /// What a project's own menu does.
 @derive(Copy, Eq)
-pub enum ProjectDo { Rename, Save, Picture, Letters, Found, Sleep, TakeOut, Up, Down }
+pub enum ProjectDo { Rename, Save, Picture, Letters, Found, Sleep, Remove, Up, Down }
 
 /// What the message box lets you choose.
 @derive(Copy, Eq)
@@ -179,6 +179,10 @@ pub struct State {
     /// The marked row under the open folded line, and whether it still has to be brought into view.
     pub peek_at: u64 = 0
     pub to_peek: bool = false
+    /// What's known about the chats on screen. See `far_off.blood`.
+    pub sights: Vec<Sight> = []
+    /// Always draw all of a chat, to compare with.
+    pub draws_all: bool = false
     /// Set when something in the chat was opened, so it isn't scrolled away for having become longer.
     pub opened_part: bool = false
     pub trouble: str = ""
@@ -345,7 +349,6 @@ pub enum Msg {
     LookForUpdate
     GetUpdate
     SwitchNow
-    GoBack
     ShowNews
     SetIcon(str)
     SetSend(gush.core.SendKey)
@@ -800,7 +803,6 @@ pub fn update(mut s: State, move msg: Msg) {
         .CloseToast(key) => s.close_toast(key)
         .GetUpdate => { s.updates.said = .None; s.updates.asked = true; s.updates.failed = ""; s.swap.now = true; s.get_update() }
         .SwitchNow => { s.swap.now = true; s.swap.missed = false; s.swap.again_ms = 0 }
-        .GoBack => s.go_back()
         .ShowNews => { s.updates.said = .None; s.page = .Settings; s.settings_page = .General; s.open_row = "news"; s.show_news = true; s.over = .None }
         .SetIcon(name) => s.settings.icon = name
         .SetSend(k) => s.settings.send = k
@@ -850,7 +852,7 @@ pub fn update(mut s: State, move msg: Msg) {
         }
         .Nothing => {}
     }
-    if s.page == .Threads && s.panes.is_empty() && !s.projects.is_empty() { s.page = .New }
+    if s.page == .Threads && s.panes.is_empty() && s.has_projects() { s.page = .New }
     // Going anywhere else is a fine way out of the first start too.
     if first && s.page != .Welcome { s.settings.welcomed = true }
     s.obey()

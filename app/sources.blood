@@ -25,7 +25,7 @@ pub fn State.has_open(s: State, project: u64) -> bool {
 
 /// The projects nobody has open, by name. The others stay in the order they were added.
 pub fn State.sleeping(s: State) -> Vec<u64> {
-    let out: Vec<u64> = [p for p in 0..s.projects.len() if s.is_asleep(p)]
+    let out: Vec<u64> = [p for p in 0..s.projects.len() if s.is_asleep(p) && !s.projects[p].out]
     let named: Vec<(str, u64)> = [(std.text.ascii_lower_str(s.projects[p].name).clone(), p) for p in out]
     named.sort()
     [n.1 for n in named]
@@ -71,7 +71,7 @@ pub fn Folded.has_search(f: Folded) -> bool { f.rows.len() > 8 }
 
 /// For choosing a project: the awake ones first.
 pub fn State.projects_in_order(s: State) -> Vec<u64> {
-    let out: Vec<u64> = [p for p in 0..s.projects.len() if !s.is_asleep(p)]
+    let out: Vec<u64> = [p for p in 0..s.projects.len() if !s.is_asleep(p) && !s.projects[p].out]
     for p in s.sleeping() { out.push(p) }
     out
 }
@@ -242,6 +242,25 @@ priv fn State.should_stay(s: State, at: u64) -> bool {
     if !look.read { return true }
     for i in look.inside { if gush.core.same_folder(i.path, p.folder) { return s.settings.sources[source].takes(i.name, i.git) } }
     false
+}
+
+pub fn State.has_projects(s: State) -> bool { s.projects.any({ p => !p.out }) }
+
+/// An agent is at work in it, or waits for an answer.
+pub fn State.busy_in(s: State, project: u64) -> bool { s.threads.any({ t => t.project == project && (t.status == .Working || t.status == .NeedsYou) }) }
+
+/// Takes a project off every list. Its folder isn't touched. One with chats is only hidden, so they're there when it's added again,
+/// and so is one from a source or another computer: that would bring it back by itself.
+pub fn State.remove_project(mut s: State, at: u64) {
+    if at >= s.projects.len() || s.busy_in(at) { return }
+    for i in 0..s.threads.len() { if s.threads[i].project == at && s.is_open(i) { s.close_thread(i) } }
+    let p = s.projects[at]
+    if p.source.is_empty() && p.places.is_empty() && !s.threads.any({ t => t.project == at }) { s.drop_project(at) }
+    else { s.projects[at].out = true; s.projects[at].awake = false }
+    if s.fresh.project >= s.projects.len() || s.projects[s.fresh.project].out {
+        let left = s.projects_in_order()
+        s.fresh.project = if left.is_empty() { 0 } else { left[0] }
+    }
 }
 
 /// Takes a project without threads out of the list. Everything else points at projects by their place, so

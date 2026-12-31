@@ -15,7 +15,7 @@ fn project(c: ProjectCommand) -> u8 needs { Everything } fails { Wrong } {
             let all = [ProjectOut {
                 name: p.name.clone(), folder: p.folder.clone()
                 open_threads: [t.number for t in l.list.threads if t.folder == p.folder && !t.closed].len(), working: [t.number for t in l.list.threads if t.folder == p.folder && t.doing is .Working].len()
-            } for p in l.list.projects]
+            } for p in l.list.projects if !p.out]
             all.sort_by_key({ p => std.text.ascii_lower_str(p.name).clone() })
             if x.json { say(std.json.encode(all)); return DONE }
             if all.is_empty() { say("No projects yet. Add the folder you're in: gush project add"); return DONE }
@@ -24,11 +24,12 @@ fn project(c: ProjectCommand) -> u8 needs { Everything } fails { Wrong } {
         .Add(x) => {
             let folder = if x.folder is .Some(f) { std.sys.Fs.resolve(at_home(f)) ?? "" } else { here()? }
             if folder.is_empty() || !((try std.sys.Fs.list(folder)) is .Ok(_)) { fail Wrong { why: "There's no folder at ${short(x.folder ?? "", 120)}." } }
-            if l.list.project_at(folder) is .Some(i) && x.name is .None { say("${l.list.projects[i].name} is a project already."); return DONE }
+            if l.list.project_at(folder) is .Some(i) && x.name is .None && !l.list.projects[i].out { say("${l.list.projects[i].name} is a project already."); return DONE }
             let name = if x.name is .Some(n) { short(n, 80) } else { gush.core.folder_name(folder) }
             let kept = if l.list.project_at(folder) is .Some(i) { l.list.projects[i].clone() } else { gush.core.ListedProject { folder: folder.clone(), name: "" } }
             kept.name = name.clone()
             kept.awake = true
+            kept.out = false
             l.change(.Project { project: kept })
             say("Added $name, $folder")
             hint("Start an agent in it: gush new --project \"$name\" \"what to do\"")
@@ -61,10 +62,14 @@ fn project(c: ProjectCommand) -> u8 needs { Everything } fails { Wrong } {
         }
         .Rm(x) => {
             let .Some(p) = project_called(l.list, x.project) else { fail Wrong { why: "There's no project called \"${short(x.project, 80)}\". See them all: gush project ls" } }
-            let has = [number(t) for t in l.list.threads if gush.core.same_folder(t.folder, p.folder)]
-            if !has.is_empty() { fail Wrong { why: "${p.name} has ${gush.core.counted(has.len(), "thread")}, so it stays in the list." } }
-            l.change(.DropProject { folder: p.folder.clone() })
-            say("Took ${p.name} out of the list. Its folder is as it was.")
+            let its = [t.clone() for t in l.list.threads if gush.core.same_folder(t.folder, p.folder)]
+            if its.any({ t => t.doing == .Working || t.doing == .NeedsYou }) { fail Wrong { why: "An agent is still working in ${p.name}. Stop it first: gush stop" } }
+            for t in its { if !t.closed { let put = t.clone(); put.closed = true; l.change(.Thread { thread: put }) } }
+            // One with chats, or from a source, is only hidden: it would come back, and so can the chats.
+            if its.is_empty() && p.source.is_empty() { l.change(.DropProject { folder: p.folder.clone() }) }
+            else { let hidden = p.clone(); hidden.out = true; hidden.awake = false; l.change(.Project { project: hidden }) }
+            say("Removed ${p.name} from Gush. Its folder is as it was.")
+            if !its.is_empty() { hint("Its chats are kept. They're back when you add it again: gush project add \"${p.folder}\"") }
         }
     }
     DONE

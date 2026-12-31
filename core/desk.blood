@@ -3,7 +3,7 @@
 namespace gush.core
 
 @derive(Eq, std.Show, std.Json)
-pub struct KeptProject { pub name: str, pub folder: str, pub folded: bool = false, pub source: str = "", pub awake: bool = false, pub on: str = "", pub picture: str = "", pub here: str = "", pub there: str = "" }
+pub struct KeptProject { pub name: str, pub folder: str, pub folded: bool = false, pub source: str = "", pub awake: bool = false, pub out: bool = false, pub on: str = "", pub picture: str = "", pub here: str = "", pub there: str = "" }
 
 @derive(Eq, std.Show, std.Json)
 pub struct KeptThread {

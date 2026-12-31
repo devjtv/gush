@@ -9,7 +9,7 @@ pub struct Agreed {
 }
 
 priv fn listed_project(p: gush.core.Project) -> gush.core.ListedProject {
-    gush.core.ListedProject { folder: p.folder.clone(), name: p.name.clone(), source: p.source.clone(), awake: p.awake, folded: p.folded, picture: p.picture.clone() }
+    gush.core.ListedProject { folder: p.folder.clone(), name: p.name.clone(), source: p.source.clone(), awake: p.awake, folded: p.folded, picture: p.picture.clone(), out: p.out }
 }
 
 fn State.listed_thread(s: State, at: u64) -> gush.core.ListedThread {
@@ -48,7 +48,7 @@ pub fn State.send_list(mut s: State) {
         let p = s.projects[i]
         if p.folder.is_empty() { continue }
         let at = projects.find_index({ x => x.folder == p.folder })
-        if at is .Some(k) && projects[k].name == p.name && projects[k].awake == p.awake && projects[k].folded == p.folded && projects[k].source == p.source && projects[k].picture == p.picture { continue }
+        if at is .Some(k) && projects[k].name == p.name && projects[k].awake == p.awake && projects[k].folded == p.folded && projects[k].source == p.source && projects[k].picture == p.picture && projects[k].out == p.out { continue }
         let mine = listed_project(p)
         if at is .Some(k) { projects[k] = mine.clone() } else { projects.push(mine.clone()) }
         s.tell_list(mine.folder, .Project { project: mine.clone() })
@@ -117,6 +117,7 @@ priv fn State.take_project(mut s: State, p: gush.core.ListedProject) {
     s.projects[at].awake = p.awake
     s.projects[at].folded = p.folded
     s.projects[at].picture = p.picture.clone()
+    s.projects[at].out = p.out
     s.found = [(f.0.clone(), f.1.clone()) for f in s.found if !gush.core.same_folder(f.1, p.folder)]
 }
 

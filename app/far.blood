@@ -234,10 +234,13 @@ fn State.far_project(mut s: State, on: str, folder: str, name: str) -> u64 {
 /// What another computer says about a project. A name it got there since counts everywhere the project is.
 priv fn State.take_far_project(mut s: State, at: u64, p: gush.core.ListedProject) {
     let on = s.computers[at].name.clone()
+    let was_out = s.far[at - 1].projects.any({ x => x.folder == p.folder && x.out })
     s.far[at - 1].projects = [x.clone() for x in s.far[at - 1].projects if x.folder != p.folder]
     s.far[at - 1].projects.push(p.clone())
     let i = s.far_project(on, p.folder, p.name)
     let only = s.projects[i].folder.is_empty() && s.projects[i].places.len() == 1
+    // Removed over there, and nowhere else.
+    if p.out && !was_out && only { s.projects[i].out = true; s.projects[i].awake = false }
     let name = s.projects[i].name.clone()
     for x in mut s.projects[i].places {
         if x.on != on || x.folder != p.folder { continue }

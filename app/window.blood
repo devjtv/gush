@@ -42,7 +42,11 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         if std.mem.take(mut s.changed) { w.invalidate() }
         s.learn_widths(sh.host_handle())
         let kind = w.step_host_with(s, mut sh, draw)
-        if !(kind is .Idle) { keep_in_view(mut w, mut s, mut talks) }
+        if !(kind is .Idle) {
+            keep_in_view(mut w, mut s, mut talks)
+            // A jump to a part that wasn't drawn: that comes first, so nothing empty is ever shown.
+            if see_blocks(w, mut s) { w.invalidate(); let _ = w.step_host_with(s, mut sh, draw); keep_in_view(mut w, mut s, mut talks); let _ = see_blocks(w, mut s) }
+        }
         let active = w.wants_frame()
         let wait = if active { calm_wait(std.sys.Clock.now() - used_at, sh.host_handle()) } else { 0 }
         // One more when everything has come to rest, or the screen keeps asking for frames.
@@ -148,7 +152,8 @@ fn keep_in_view(mut w: ui.Scene<Msg>, mut s: State, mut talks: Vec<Talk>) {
             if i == s.focus && s.find is .Some(f) && f.moves {
                 // A third of the way down, so what's said before it shows too.
                 if s.hit_at(i, f) is .Some(at) && w.rect_of(at) is .Some(r) && w.rect_of(id) is .Some(view) {
-                    let to = w.eph.scroll_of(id) + r.y - view.y
+                    // Where it is right now: while it glides, `scroll_of` already says where it's going.
+                    let to = w.eph.scroll_at(id, w.now_ns).x + r.y - view.y
                     let sees = r.y >= view.y + 60.0 && r.y + 40.0 <= view.y + view.h
                     if !sees { glide(mut w, id, std.f32.clamp(to - view.h / 3.0, 0.0, range.most), range.most, false) }
                 }

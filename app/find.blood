@@ -92,7 +92,7 @@ pub fn State.hit_at(s: State, pane: u64, f: Find) -> Option<ui.Id> {
     let at = f.hits[f.at].0
     let parts = parts_of(s.threads[s.panes[pane]].items[at.item])
     if at.part >= parts.len() { return .None }
-    .Some(part_id(s.lines_id(pane).child("i${at.item}"), parts[at.part]))
+    .Some(part_id(s.item_id(pane, at.item), parts[at.part]))
 }
 
 priv const FIND_W: f32 = 320.0

@@ -141,7 +141,7 @@ def choosing():
     r = run("wait", "t99"); ok("no such thread", r[0] == 1 and "gush ls" in r[2], r)
     r = run("open", "t1"); ok("open never waits for a person who isn't there", r[0] == 1 and "gush read t1" in r[2], r)
     r = run(); ok("gush by itself explains itself", r[0] == 0 and "gush new" in r[1], r)
-    r = run("project", "rm", "ferry"); ok("a project with threads stays", r[0] == 1 and "threads" in r[2], r)
+    r = run("project", "rm", "ferry"); ok("a project with threads is removed, and its chats are kept", r[0] == 0 and "chats are kept" in r[1] + r[2], r); r = run("project", "ls"); ok("it's not in the list", "ferry" not in r[1], r); r = run("project", "add", os.path.join(ROOT, "examples", "code", "ferry")); ok("and it's back when it's added", r[0] == 0 and "ferry" in run("project", "ls")[1], r)
     run("engine", "stop")
 
 

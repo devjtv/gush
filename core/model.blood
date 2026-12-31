@@ -64,6 +64,7 @@ pub struct Project {
     pub folded: bool = false
     /// See `ListedProject`.
     pub picture: str = ""
+    pub out: bool = false
     /// What the engine last saw of it.
     pub look: ProjectLook = ProjectLook { folder: "" }
     pub site: Site = Site {}

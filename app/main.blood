@@ -5,7 +5,7 @@
 ///   gush --shot SCREEN [--light] [--small] [--theme NAME] [--at SECONDS] [--point X Y [--after MS] [--left]] --to FILE.png  draws one screen off-screen, for checking the look
 namespace gush
 
-priv struct Ask { shot: str = "", to: str = "", takes: str = "", light: bool = false, idle: bool = false, long: bool = false, sample: bool = false, theme: str = "", moment: f32 = 3.0, w: f32 = 1440.0, h: f32 = 900.0, x: f32 = -1.0, y: f32 = -1.0, after: f32 = 400.0, left: bool = false }
+priv struct Ask { shot: str = "", to: str = "", takes: str = "", light: bool = false, idle: bool = false, long: bool = false, whole: bool = false, sample: bool = false, theme: str = "", moment: f32 = 3.0, w: f32 = 1440.0, h: f32 = 900.0, x: f32 = -1.0, y: f32 = -1.0, after: f32 = 400.0, left: bool = false }
 
 priv fn read_args(args: [str]) -> Ask {
     let a = Ask {}
@@ -25,6 +25,7 @@ priv fn read_args(args: [str]) -> Ask {
         else if args[i] == "--sample" { a.sample = true }
         else if args[i] == "--idle" { a.idle = true }
         else if args[i] == "--long" { a.long = true }
+        else if args[i] == "--whole" { a.whole = true }
         else if args[i] == "--light" { a.light = true }
         i += 1
     }
@@ -103,7 +104,7 @@ priv fn pose(mut s: State, screen: str) {
         "peek-find" => { s.sample_sources(); s.many_projects(); s.peek = .Some("C:\\Sites"); s.peek_find = "ma" }
         "holds" => { s.page = .AddProject; s.holds = .Some(("C:\\Sites", 12)) }
         "updated" => { s.updates.mine = ["Updates take over again by themselves. Opening the Computers page used to hold them up.", "Threads show a small sign for what they're doing"]; s.updates.said = .Some(Told { version: gush.core.VERSION, done: true, until_ms: s.now_ms + 60_000 }) }
-        "update" => { s.page = .Settings; s.open_row = "news"; s.updates.newest = gush.core.next_version(gush.core.VERSION); s.updates.before = "0.1.9"; s.updates.news = [gush.core.WhatsNew { version: s.updates.newest.clone(), lines: ["Gush keeps itself up to date", "Threads show a small sign for what they're doing, and nothing when they're quiet"] }] }
+        "update" => { s.page = .Settings; s.open_row = "news"; s.updates.newest = gush.core.next_version(gush.core.VERSION); s.updates.news = [gush.core.WhatsNew { version: s.updates.newest.clone(), lines: ["Gush keeps itself up to date", "Threads show a small sign for what they're doing, and nothing when they're quiet"] }] }
         "update-asks" | "update-later" | "update-works" | "update-failed" => {
             s.settings.updates = .AskMe
             s.updates.can = true
@@ -371,6 +372,7 @@ pub fn main() -> u8 {
                     s.settings_at = changed_at(data)
                     s.obey()
                     if ask.long { s.long_chat(0) }
+                    s.draws_all = ask.whole
                     if ask.idle { for i in 0..s.threads.len() { if s.threads[i].status == .Working { s.threads[i].status = .Idle } } }
                     for name in s.art.load(folder, 2.0) { std.sys.Stdio.eprintln("The icon $name couldn't be drawn from $folder.") }
                     s.moment = ask.moment

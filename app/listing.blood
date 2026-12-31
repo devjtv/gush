@@ -29,6 +29,7 @@ pub fn State.project_order(s: State) -> Vec<u64> {
     let x = s.settings.list
     let out: Vec<(u64, str, u64)> = []
     for p in 0..s.projects.len() {
+        if s.projects[p].out { continue }
         let latest: u64 = 0
         let most: u64 = 0
         let need: u64 = 9

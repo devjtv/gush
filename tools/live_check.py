@@ -25,7 +25,7 @@
 Nothing appears on your screen, and your mouse and keyboard aren't touched: input is posted straight to
 Gush's own window. Only the program this script started is stopped at the end.
 """
-import ctypes as c, ctypes.wintypes as w, json, os, re, shutil, struct, subprocess, sys, threading, time, zlib
+import hashlib, ctypes as c, ctypes.wintypes as w, json, os, re, shutil, struct, subprocess, sys, threading, time, zlib
 u, k, g = c.WinDLL("user32", use_last_error=True), c.WinDLL("kernel32", use_last_error=True), c.WinDLL("gdi32")
 u.CreateDesktopW.restype = w.HANDLE; u.CreateDesktopW.argtypes = [w.LPCWSTR, c.c_void_p, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
 u.SetThreadDesktop.argtypes = [w.HANDLE]; u.EnumDesktopWindows.argtypes = [w.HANDLE, c.c_void_p, w.LPARAM]
@@ -168,7 +168,8 @@ def work():
             g.DeleteDC(mem); g.DeleteObject(bmp); u.ReleaseDC(None, w.HDC(dc)); out.append((x1 - x0, y1 - y0)); return out
         try:
             DESK[:] = [name]
-            if more: cost(shot)
+            if "--same" in sys.argv: same(hwnd, shot, click, drag, text, key)
+            elif more: cost(shot)
             elif "--swap" in sys.argv: swapping(desk, hwnd, use, shot, click, text, key)
             elif "--drop" in sys.argv: dropping(hwnd, shot, click, text, key)
             elif "--paste" in sys.argv: pasting(hwnd, shot, click, text, key)
@@ -494,7 +495,7 @@ def past(shot, click, text, key):
 
 accounts_kept = []
 def accounts(shot, click, text, key):
-    """The bars, another account from the menu for the same thread, a name for it, and going on after a limit."""
+    """The bars and their switch (right on its knob), another account from the menu for the same thread, a name for it, and going on after a limit."""
     data = os.environ["GUSH_DATA"]; saved = lambda: json.load(open(os.path.join(data, "settings.json"), encoding="utf-8"))
     lines = lambda: [l for r, _, n in os.walk(os.path.join(data, "threads")) if "history.jsonl" in n for l in open(os.path.join(r, "history.jsonl"), encoding="utf-8")]
     said = lambda: "".join(re.findall(r'"more":"([^"]*)"', "".join(lines())))
@@ -504,7 +505,7 @@ def accounts(shot, click, text, key):
     click(120, -115, 0.8); shot("a2-menu"); click(120, -357, 1.2); shot("a3-changed"); who()["used"] == "work" or fails.append("the account wasn't changed")
     text("account"); key(0x0D, 3.0); said().endswith("on claude-work ") or fails.append("after the change: " + said())
     click(120, -115, 0.8); click(120, -357, 0.5, right=True); shot("a4-more"); click(296, -357, 0.6); text("Night shift"); shot("a5-naming"); key(0x0D, 0.6); who()["kept"][0]["name"] == "Night shift" or fails.append("the name wasn't kept: %r" % who()); key(0x1B, 0.6)
-    a = shot("a6-named"); click(120, -115, 0.8); click(120, -159, 0.6); shot("a7-switch"); key(0x1B, 0.6); b = shot("a7-folded"); (a != b and saved()["usage_folded"]) or fails.append("it didn't fold")
+    a = shot("a6-named"); click(120, -115, 0.8); click(334, -159, 0.6); shot("a7-switch"); key(0x1B, 0.6); b = shot("a7-folded"); (a != b and saved()["usage_folded"]) or fails.append("it didn't fold")
     open(os.path.join(data, "private", "accounts", "claude-work", "signed-in.txt"), "w").write("work@example.com,team,100,40"); time.sleep(8)
     paused = lambda: [int(n) for n in re.findall(r'"Paused":{"until_ms":(\d+)}', "".join(lines()))]
     click(120, -70, 2.5); key(0x1B, 0.8); shot("a8-used-up"); click(*WAIT, 1.0); shot("a8-waits"); (paused() and paused()[-1] > time.time() * 1000) or fails.append("it doesn't wait: %r" % paused())
@@ -512,7 +513,7 @@ def accounts(shot, click, text, key):
     click(*GO_ON, 3.0); shot("a8-went-on"); (who()["used"] == "" and said().endswith("on first ") and paused()[-1] == 0) or fails.append("it didn't go on: %s %s" % (who()["used"], said()))
     # The same change from the command line while the window is open, and then one in the window. Neither may undo the other.
     r = subprocess.run([engine, "account", "use", "claude", "Night shift"], capture_output=True, text=True); r.returncode == 0 or fails.append("gush account use: %r" % (r,))
-    click(120, -70, 0.8); shot("a8-from-outside"); click(120, -114, 0.8); key(0x1B, 0.6); now = saved(); (who()["used"] == "work" and not now["usage_folded"]) or fails.append("one change undid the other: %s, folded %s" % (who()["used"], now["usage_folded"]))
+    click(120, -70, 0.8); shot("a8-from-outside"); click(322, -114, 0.8); key(0x1B, 0.6); now = saved(); (who()["used"] == "work" and not now["usage_folded"]) or fails.append("one change undid the other: %s, folded %s" % (who()["used"], now["usage_folded"]))
 
 GO_ON = (640, 392); WAIT = (840, 392)
 def terminals(hwnd, shot, click, drag, text, key):
@@ -701,6 +702,18 @@ def finding(hwnd, shot, click, text, key):
     key(0x1B, 0.5); shot("h6-shut"); text("typed after"); time.sleep(0.8)
     draft = json.load(open(os.path.join(data_folder(), "desk.json"), encoding="utf-8"))["threads"][0]["draft"]; draft == "typed after" or fails.append("the box doesn't have the keys: %r" % draft)
 
+seen = []
+def same(hwnd, shot, click, drag, text, key):
+    """A long chat where only what's near is drawn has to look and act exactly like one that's drawn as a whole."""
+    copy = os.environ["GUSH_COPY_TO"]; mine = []; n = len(seen); seen.append(mine); time.sleep(1.5)
+    def look(name, wait=0.9): time.sleep(wait); d = shot(name); mine.append((name, hashlib.sha256(b"".join(d[(y * 1440 + 300) * 4:(y * 1440 + 1400) * 4] for y in range(56, 700))).hexdigest()[:12]))
+    def took(name):
+        held(hwnd, 0x43); time.sleep(0.5); mine.append((name, open(copy, encoding="utf-8").read() if os.path.exists(copy) else "")); os.path.exists(copy) and os.remove(copy)
+    look("end"); wheel(hwnd, 860, 400, 3); look("up"); wheel(hwnd, 860, 400, 60); look("far"); drag(420, 200, 1000, 560); look("selected"); took("copied"); key(0x1B, 0.3)
+    wheel(hwnd, 860, 400, 200); look("further"); click(640, 300, 0.4); look("pressed"); wheel(hwnd, 860, 400, -90); look("down")
+    held(hwnd, 0x46); time.sleep(0.4); text("Question 7:"); look("found", 1.5); took("found words"); text(" "); held(hwnd, 0x41); text("Question 93"); look("found-far", 1.5); key(0x0D, 0.5); key(0x1B, 0.5); look("shut")
+    click(866, 806, 1.5); look("end-again")
+
 def dropping(hwnd, shot, click, text, key):
     from PIL import Image
     place = os.path.join(data_folder(), "ferry"); chats.append(1)
@@ -826,7 +839,11 @@ def project_menu(desk, hwnd, shot, click, text, key):
         if not good: key(0x1B, 0.5)
     os.remove(mine); expects("its copy", os.path.dirname(project()["picture"]).endswith("pictures") and os.path.isfile(project()["picture"]), True)
     click(*ROW, 0.6, True); shot("q4-menu-again"); click(ROW[0] + 60, ROW[1] + 153, 1.0); shot("q5-letters"); expects("letters", project()["picture"], "letters")
-    text("count 2 10"); key(0x0D, 2.0); shot("q6-a-thread"); click(*ROW, 0.6, True); shot("q7-menu-with-a-thread"); key(0x1B, 0.4)
+    text("count 2 10"); key(0x0D, 2.0); shot("q6-a-thread"); click(*ROW, 0.6, True); shot("q7-menu-with-a-thread"); last = ROW[1] + 153
+    # Removing it takes two clicks. Its chat is kept, and adding it again brings it back.
+    click(ROW[0] + 60, last, 0.6); shot("q8-sure"); expects("not on the first click", bool(project().get("out")), False); click(ROW[0] + 60, last, 1.5); shot("q9-removed"); expects("removed", project()["out"], True)
+    expects("its thread is kept", [t["closed"] for t in json.load(open(os.path.join(data, "desk.json"), encoding="utf-8"))["threads"]], [True])
+    text(project()["folder"]); time.sleep(1); key(0x0D, 1.5); shot("q10-back"); expects("back again", project()["out"], False)
 ROW = (100, 72)
 def folders(desk, hwnd, shot, click, hover, text, key):
     home = os.environ["USERPROFILE"]; read = lambda n: json.load(open(os.path.join(os.environ["GUSH_DATA"], n), encoding="utf-8"))
@@ -926,7 +943,9 @@ def all_themes(shot, click, key, W):
     key(0x0D, 0.6); key(0x0D, 0.6); click(268, -26, 0.8); shot("t0-settings")
     for turn in range(3):
         for i, (name, scenic) in enumerate(names):
-            click(588 + 126 * (i % 4), 208 + 92 * (i // 4), 0.12 if turn == 1 else 0.45)
+            # Two groups, each with its name above it, and Blood first in the second.
+            j = i if i < 6 else 0 if name == "Blood" else i - 5
+            click(588 + 126 * (j % 4), (234 if i < 6 else 454) + 92 * (j // 4), 0.12 if turn == 1 else 0.45)
             if turn == 1: continue
             d = shot("t%d-%s" % (turn, name.replace(" ", "-").lower())); px = lambda x, y: (int(y * W / 1440) * W + int(x * W / 1440)) * 4
             strip = [d[px(x, y):px(x, y) + 3] for y in range(48, 92, 4) for x in range(8, 284, 4)]
@@ -948,6 +967,16 @@ if "--chat" in sys.argv:
         for n in list(os.environ):
             if n.upper() not in need and not (real == "Pi" and n.upper() == "OPENROUTER_API_KEY" and "openrouter/" in " ".join(sys.argv)): c.cdll.msvcrt._wputenv(n + "="); del os.environ[n]
     c.cdll.msvcrt._wputenv("PATH=" + here + ";" + os.environ["PATH"]); os.environ["PATH"] = here + ";" + os.environ["PATH"]
+if "--same" in sys.argv:
+    # Both at the same time, each with its own window.
+    whole = "--whole" in sys.argv; other = None if whole else subprocess.Popen([sys.executable] + sys.argv[:2] + [out + "-whole", "--same", "--whole"])
+    more[:] = ["--idle", "--long"] + (["--whole"] if whole else []); t = threading.Thread(target=work); t.start(); t.join()
+    if whole: json.dump([seen[0], fails], open(os.path.join(out, "seen.json"), "w")); sys.exit(bool(fails))
+    other.wait(); theirs, bad = json.load(open(os.path.join(out + "-whole", "seen.json"))); fails += bad
+    for (name, a), (_, b) in zip(seen[0], theirs): a == b or fails.append("%s isn't the same: %r, %r" % (name, a[:80], b[:80]))
+    copied = dict(seen[0]); "Both people" in copied["copied"] or fails.append("nothing was copied")
+    len(seen[0]) == len(theirs) > 12 or fails.append("it didn't get to the end"); len(set(a for _, a in seen[0])) > 10 or fails.append("too little moved")
+    print("compared", len(seen[0]), seen[0]); print("FAILED: " + "; ".join(fails) if fails else "all good"); sys.exit(bool(fails))
 themes = [a for a in sys.argv[4:] if a not in ("--busy", "--long")] if "--cost" in sys.argv else [None]
 for theme in themes:
     if theme: print(theme); more[:] = ["--theme", theme] + ([] if "--busy" in sys.argv else ["--idle"]) + (["--long"] if "--long" in sys.argv else [])

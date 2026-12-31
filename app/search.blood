@@ -48,6 +48,7 @@ pub fn State.hits(s: State) -> Vec<Hit> {
     // Projects come first. Before anything is typed those are the ones that are awake.
     let near: Vec<(i64, u64)> = []
     for i in 0..s.projects.len() {
+        if s.projects[i].out { continue }
         if q.is_empty() { if !s.is_asleep(i) { near.push((0, i)) } } else if gush.core.fits(s.projects[i].name, q) is .Some(n) { near.push((0 - n, i)) }
     }
     near.sort()
@@ -63,6 +64,7 @@ pub fn State.hits(s: State) -> Vec<Hit> {
     for i in order {
         if out.len() - before >= (if q.is_empty() { 4 } else { 6 }) { break }
         let t = s.threads[i]
+        if s.projects[t.project].out { continue }
         let project = s.projects[t.project].name
         if matches(t.title, q) || matches(project, q) {
             out.push(Hit { thread: .Some(i), icon: agent_icon(t.agent), label: t.title.clone(), note: if s.is_open(i) { project.clone() } else { "$project, closed" }, msg: .Open(i) })

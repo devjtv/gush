@@ -315,6 +315,11 @@ project's own files (`core/project.blood` says which file wins). A new window in
   Scenes only move while it's used.
 - `/` lists an agent's commands and skills (`harness/skills.blood`). Claude Code, Codex and Pi are asked without a conversation.
   Asking the others would leave an empty chat each time, so what they announce at the start of a real one is kept in `skills.json`.
+- In a long chat only what's near is drawn (`app/far_off.blood`). A message that isn't drawn has no place on screen, so ask for its block
+  first. Whatever changes how tall a message is has to count in `looks_of`. `tools/live_check.py EXE OUT --same` compares it with a chat
+  that's drawn as a whole.
+- While a list glides, `scroll_of` is where it's going and `scroll_at` where it is.
+- A layer in a menu that shouldn't catch clicks needs `blocks_input: false`, also when it's only a picture or a knob.
 - News from the engine is only picked up at the window's next beat, which is slow when nothing happens. Whatever someone waits
   for needs a say in how soon that is, as `git_wait` and `names_wait` have.
 - `app/prose.blood` draws what agents write. Everything that's drawn is a `Piece`, also a cell of a table or a line of code,

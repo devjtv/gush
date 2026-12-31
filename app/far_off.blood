@@ -1,0 +1,100 @@
+/// Long chats: only what's on screen and a good bit around it is really drawn. The rest is empty room that's just as tall.
+/// Messages go in blocks, and a block that has been drawn once is known to be so tall for as long as nothing in it changes.
+namespace gush
+
+/// How many messages are in a block.
+pub const BLOCK: u64 = 6
+/// This many screens above and below are drawn too, so scrolling never gets to something empty.
+priv const AROUND: f32 = 1.5
+/// After this much of a screen, what's around is looked at again.
+priv const MOVED: f32 = 0.5
+/// Shorter chats are always drawn as a whole.
+priv const SHORT: u64 = 24
+
+@derive(Copy, Eq)
+pub struct Block { pub looks: u64 = 0, pub tall: f32 = 0.0, pub steady: bool = false }
+
+/// What's known about the chat on one side.
+pub struct Sight { pub thread: str = "", pub wide: f32 = 0.0, pub at: f32 = 0.0, pub high: f32 = 0.0, pub blocks: Vec<Block> = [] }
+
+priv fn mix(mut n: u64, x: u64) { n = (n * 31 + x) % 1_000_000_007 }
+
+/// A number that's another one as soon as something changes how tall these messages are.
+fn State.looks_of(s: State, thread: u64, block: u64) -> u64 {
+    let items = s.threads[thread].items
+    let n: u64 = 7
+    mix(mut n, s.sized)
+    mix(mut n, s.shots.held.len())
+    // What comes after decides whether the changed files are listed.
+    mix(mut n, if (block + 1) * BLOCK < items.len() && is_message(items[(block + 1) * BLOCK]) { 1 } else { 0 })
+    for i in block * BLOCK..std.num.min(items.len(), (block + 1) * BLOCK) {
+        match items[i] {
+            .You { text } => { mix(mut n, 1); mix(mut n, text.len()) }
+            .Says { text } => { mix(mut n, 2); mix(mut n, text.len()) }
+            .Steps { steps, took, open } => { mix(mut n, 3); mix(mut n, steps.len()); mix(mut n, took.len()); mix(mut n, if open { 1 } else { 0 }) }
+            .Ask { .. } => mix(mut n, 4)
+            .Helper(c) => { mix(mut n, 5); mix(mut n, c.answer.len() + c.problem.len()); mix(mut n, if c.open { 1 } else { 0 }); mix(mut n, if c.status == .Working { 1 } else { 0 }) }
+            .FromAgent { text, .. } => { mix(mut n, 6); mix(mut n, text.len()) }
+            .Note { text, .. } => { mix(mut n, 7); mix(mut n, text.len()) }
+        }
+    }
+    for o in s.opened { if o.0 == thread && o.1 / BLOCK == block { mix(mut n, o.1 + 11) } }
+    n
+}
+
+/// How tall the empty room for a block is, or nothing when it has to be drawn.
+pub fn State.far_off(s: State, pane: u64, block: u64, wide: f32) -> Option<f32> {
+    let thread = s.panes[pane]
+    let t = s.threads[thread]
+    if pane >= s.sights.len() || t.items.len() < SHORT || s.draws_all { return .None }
+    let sight = s.sights[pane]
+    if sight.thread != t.id || sight.wide != wide || sight.high <= 0.0 || block >= sight.blocks.len() { return .None }
+    // The end grows while the agent writes, and that's where everyone goes.
+    if (block + 2) * BLOCK >= t.items.len() { return .None }
+    let b = sight.blocks[block]
+    if !b.steady { return .None }
+    let top: f32 = 0.0
+    for i in 0..block { top += sight.blocks[i].tall }
+    if top + b.tall > sight.at - AROUND * sight.high && top < sight.at + (1.0 + AROUND) * sight.high { return .None }
+    // What's looked for has to be there to be scrolled to.
+    if s.find is .Some(f) && f.moves && f.at < f.hits.len() && f.hits[f.at].0.item / BLOCK == block { return .None }
+    for i in block * BLOCK..std.num.min(t.items.len(), (block + 1) * BLOCK) { if t.items[i] is .Helper(c) && c.status == .Working { return .None } }
+    if b.looks != s.looks_of(thread, block) { return .None }
+    .Some(b.tall)
+}
+
+/// Remembers how tall everything turned out. True when it has moved so far that another part has to be drawn first.
+pub fn see_blocks(w: ui.Scene<Msg>, mut s: State) -> bool {
+    if s.page != .Threads { return false }
+    let far = false
+    let all: Vec<Sight> = []
+    for pane in 0..s.panes.len() {
+        let id = s.talk_id(pane)
+        let thread = s.panes[pane]
+        let name = s.threads[thread].id.clone()
+        let had = if pane < s.sights.len() && s.sights[pane].thread == name { s.sights[pane].clone() } else { Sight { thread: name } }
+        let (.Some(range), .Some(lines)) = (w.scroll_range_of(id), w.rect_of(s.lines_id(pane))) else { all.push(Sight {}); continue }
+        let same = had.wide == lines.w
+        let blocks: Vec<Block> = []
+        let n = (s.threads[thread].items.len() + BLOCK - 1) / BLOCK
+        for i in 0..n {
+            let was = if same && i < had.blocks.len() { had.blocks[i] } else { Block {} }
+            let tall = if w.rect_of(s.block_id(pane, i)) is .Some(r) { r.h } else { 0.0 }
+            let looks = s.looks_of(thread, i)
+            blocks.push(Block { looks, tall, steady: was.looks == looks && was.tall == tall })
+        }
+        // Where it is while it glides, not where it's going.
+        let at = w.eph.scroll_at(id, w.now_ns).x
+        let moved = std.f32.abs(at - had.at)
+        if moved > MOVED * range.height || had.high != range.height {
+            far = far || (had.high > 0.0 && moved > MOVED * range.height)
+            had.at = at
+            had.high = range.height
+        }
+        had.wide = lines.w
+        had.blocks = move blocks
+        all.push(move had)
+    }
+    s.sights = move all
+    far
+}

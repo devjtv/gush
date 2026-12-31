@@ -12,6 +12,8 @@ pub struct ListedProject {
     pub folded: bool = false
     /// The picture someone chose, `ITS_LETTERS`, or empty for the logo that's found in its folder.
     pub picture: str = ""
+    /// Someone removed it, but its chats are kept: it shows nowhere until it's added or used again.
+    pub out: bool = false
 }
 
 /// Someone wants a project's letters and no picture.
