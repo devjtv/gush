@@ -31,9 +31,9 @@ pub struct Toast {
 
 /// Any more than these push the oldest out.
 priv const MOST_TOASTS: u64 = 4
-const TOAST_W: f32 = 336.0
+const TOAST_W: f32 = 384.0
 priv const TOAST_PAD: f32 = 14.0
-/// How far under the top of its line the title's capitals begin. The picture beside it begins there too.
+/// How far under the top of its line the title's capitals begin.
 priv const TITLE_CAP: f32 = 6.0
 priv const TOAST_FACE: f32 = 40.0
 priv const TOAST_LINE: f32 = 18.0
@@ -134,14 +134,34 @@ pub fn toasts(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     let laid: Vec<(Vec<str>, f32)> = []
     let tall: f32 = 0.0
     for t in s.toasts {
-        let lines = two_lines(mut v, t.about, ui.Font.sized(12.5, TEXT), TOAST_W - 2.0 * TOAST_PAD - TOAST_FACE - 12.0 - (if t.buttons.is_empty() && !t.busy { 26.0 } else { 0.0 }))
-        let high = 2.0 * TOAST_PAD - TITLE_CAP + std.num.max(TITLE_CAP + TOAST_FACE, 22.0 + lines.len().to_f32() * TOAST_LINE) + (if !t.buttons.is_empty() { 44.0 } else if t.busy { 17.0 } else { 0.0 })
+        let lines = whole_lines(mut v, t.about, ui.Font.sized(12.5, TEXT), TOAST_W - 2.0 * TOAST_PAD - TOAST_FACE - 12.0 - beside_w(mut v, t))
+        let cap = cap_for(lines.len())
+        let high = 2.0 * TOAST_PAD - cap + std.num.max(cap + TOAST_FACE, 22.0 + lines.len().to_f32() * TOAST_LINE) + (if t.buttons.len() > 1 { 44.0 } else if t.busy { 17.0 } else { 0.0 })
         tall += high + BETWEEN
         laid.push((move lines, high))
     }
     v.col("toasts", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: BETWEEN, pad: ui.Insets { left: w - TOAST_W - 16.0, top: std.num.max(TOP_H, h - tall + BETWEEN - up), right: 0.0, bottom: 0.0 }, style: whole }) { mut v =>
         for i in 0..s.toasts.len() { one_toast(s, mut v, s.toasts[i], laid[i].0, laid[i].1) }
     }
+}
+
+/// Two lines of it. What doesn't fit goes by whole sentences, as long as one is left.
+priv fn whole_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, w: f32) -> Vec<str> {
+    let lines = two_lines(mut v, text, font, w)
+    let parts = text.split(". ")
+    for less in 1..parts.len() {
+        if lines.is_empty() || !lines[lines.len() - 1].ends_with("…") { break }
+        lines = two_lines(mut v, "${std.text.join(parts[0..parts.len() - less].to_vec(), ". ")}.", font, w)
+    }
+    if lines.is_empty() || !lines[lines.len() - 1].ends_with("…") { lines } else { two_lines(mut v, text, font, w) }
+}
+
+/// Words that are taller than the picture begin where it does. Fewer are in the middle of it.
+priv fn cap_for(lines: u64) -> f32 { if lines > 1 { TITLE_CAP } else { 0.0 } }
+
+/// What's beside the words takes this much, with its gap.
+priv fn beside_w(mut v: ui.View<Msg>, t: Toast) -> f32 {
+    if t.buttons.len() == 1 { std.f32.ceil(v.measure_text(t.buttons[0].says, ui.Font.sized(13.0, TEXT_MEDIUM))) + 26.0 + 12.0 } else if t.buttons.is_empty() && !t.busy { 34.0 } else { 0.0 }
 }
 
 priv fn one_toast(s: State, mut v: ui.View<Msg>, t: Toast, lines: Vec<str>, high: f32) {
@@ -151,11 +171,12 @@ priv fn one_toast(s: State, mut v: ui.View<Msg>, t: Toast, lines: Vec<str>, high
     let name = v.style(over_ink(14.0, TEXT_BOLD, l.ink))
     let quiet = v.style(over_ink(12.5, TEXT, if t.bad { l.failed } else { l.quiet }))
     let bare = t.buttons.is_empty() && !t.busy
-    v.col("toast-${t.key}", ui.Box { w: .Fixed { pt: TOAST_W }, h: .Fixed { pt: high }, pad: ui.Insets { left: TOAST_PAD, top: TOAST_PAD - TITLE_CAP, right: TOAST_PAD, bottom: TOAST_PAD }, style: card }) { mut v =>
+    let cap = cap_for(lines.len())
+    v.col("toast-${t.key}", ui.Box { w: .Fixed { pt: TOAST_W }, h: .Fixed { pt: high }, pad: ui.Insets { left: TOAST_PAD, top: TOAST_PAD - cap, right: TOAST_PAD, bottom: TOAST_PAD }, style: card }) { mut v =>
         if t.opens is .Some(m) { v.on_click(m.clone()) }
         v.describe_label("${t.title}. ${t.about}")
         v.row("top", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-            v.col("side", ui.Box { w: .Fixed { pt: TOAST_FACE }, pad: ui.Insets { left: 0.0, top: TITLE_CAP, right: 0.0, bottom: 0.0 } }) { mut v => match t.face {
+            v.col("side", ui.Box { w: .Fixed { pt: TOAST_FACE }, pad: ui.Insets { left: 0.0, top: cap, right: 0.0, bottom: 0.0 } }) { mut v => match t.face {
                 .App => {
                     let at = s.icon_at()
                     if at < s.art.apps.len() { v.image_styled("face", ui.Size { w: TOAST_FACE, h: TOAST_FACE }, s.art.apps[at], v.style(ui.Style { overlay: true })); v.decorative() }
@@ -163,9 +184,13 @@ priv fn one_toast(s: State, mut v: ui.View<Msg>, t: Toast, lines: Vec<str>, high
                 }
                 .Agent(a) => v.row("face", ui.Box { w: .Fixed { pt: TOAST_FACE }, h: .Fixed { pt: TOAST_FACE }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.tint(back, 0.07)), radius: 11.0, overlay: true }) }) { mut v => s.art.icon(mut v, "i", agent_icon(a), .Ink, 20.0) }
             } }
-            v.col("words", ui.Box { w: .Fill }) { mut v =>
-                v.row("title", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v => v.text_box("t", fit(mut v, t.title, ui.Font.sized(14.0, TEXT_BOLD), TOAST_W - 2.0 * TOAST_PAD - TOAST_FACE - 12.0 - (if bare { 30.0 } else { 0.0 })), .Hug, .Hug, name) }
+            v.col("words", ui.Box { w: .Fill, h: if cap > 0.0 { .Hug } else { .Fixed { pt: TOAST_FACE } }, justify: if cap > 0.0 { .Start } else { .Center } }) { mut v =>
+                v.row("title", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v => v.text_box("t", fit(mut v, t.title, ui.Font.sized(14.0, TEXT_BOLD), TOAST_W - 2.0 * TOAST_PAD - TOAST_FACE - 12.0 - beside_w(mut v, t)), .Hug, .Hug, name) }
                 for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed { pt: TOAST_LINE }, align: .Center }) { mut v => v.text_box("l", lines[i], .Hug, .Hug, quiet) } }
+            }
+            // One button fits beside the words, and a row of its own would be mostly empty.
+            if t.buttons.len() == 1 {
+                v.col("one", ui.Box { w: .Hug, h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: cap, right: 0.0, bottom: 0.0 } }) { mut v => button(l, mut v, "b0", t.buttons[0].says, t.buttons[0].strong, back, t.buttons[0].does.clone()) }
             }
             if bare {
                 v.row("close", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.tint(back, 0.10)), overlay: true }) }) { mut v =>
@@ -175,9 +200,10 @@ priv fn one_toast(s: State, mut v: ui.View<Msg>, t: Toast, lines: Vec<str>, high
                 }
             }
         }
-        if !t.buttons.is_empty() {
+        if t.buttons.len() > 1 {
             v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: BUTTON_GAP }) { mut v =>
-                v.space()
+                // Under the words, as they're about them.
+                v.spacer("in", .Fixed { pt: TOAST_FACE + 12.0 - BUTTON_GAP }, .Fixed { pt: 1.0 })
                 for i in 0..t.buttons.len() { button(l, mut v, "b$i", t.buttons[i].says, t.buttons[i].strong, back, t.buttons[i].does.clone()) }
             }
         } else if t.busy {
