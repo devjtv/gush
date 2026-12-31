@@ -291,8 +291,19 @@ pub fn replace_engine(program: str, data: str) needs { std.sys.Process, std.sys.
     let options = std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .File { path: takeover_log(data), append: false }, own_group: false, reset_sigpipe: true, detached: true,
     }
-    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't start $program" } }
     let until = std.sys.Clock.now() + 60_000_000_000
+    std.sys.Fs.remove(takeover_log(data)) ?? ()
+    if start_apart(program, data, program, cmd.args, cmd.env ?? [], takeover_log(data)) {
+        while std.sys.Clock.now() < until {
+            if gush.link.read_contact(data) is .Some(c) && c.process != old && is_running(data) { return }
+            // It isn't ours to wait for, but its last words are that it gives up.
+            let said = (std.sys.Fs.read_text(takeover_log(data)) ?? "").trim().clone()
+            if said.starts_with("gush: ") { fail Trouble { why: said["gush: ".len()..].clone() } }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        fail Trouble { why: "the new engine took too long" }
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't start $program" } }
     while std.sys.Clock.now() < until {
         if gush.link.read_contact(data) is .Some(c) && c.process != old && is_running(data) { let_run(move child); return }
         if (try child.try_wait()) is .Ok(done) && done is .Some(_) {

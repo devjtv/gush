@@ -6,9 +6,10 @@ fn seeking(p: Place) -> str needs { Everything } fails { Wrong } {
     let made = gush.link.join(home, "projects/team/boat")
     let own = gush.link.join(p.work, "repo")
     try {
-        for f in ["projects/team/boat/.git", "projects/team/ferry/.git", "code/node_modules/ferry/.git", "projects/a/b/c/ferry/.git", "code/plain"] { std.sys.Fs.make_dir_all(gush.link.join(home, f))? }
+        for f in ["projects/team/boat/.git", "projects/team/ferry/.git", "code/node_modules/ferry/.git", "projects/a/b/c/ferry/.git", "code/plain", ".config/tool/.git", ".config/ferry/.git"] { std.sys.Fs.make_dir_all(gush.link.join(home, f))? }
         std.sys.write_text(gush.link.join(made, ".git/config"), "[remote \"origin\"]\n\turl = https://me:secret@example.com/team/ferry.git\n")?
         std.sys.write_text(gush.link.join(home, "projects/team/ferry/.git/config"), "[remote \"origin\"]\n\turl = git@example.com:other/ferry.git\n")?
+        std.sys.write_text(gush.link.join(home, ".config/tool/.git/config"), "[remote \"origin\"]\n\turl = git@example.com:team/tool-settings.git\n")?
         std.sys.Fs.make_dir_all(own)?
     } catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write the folders" } }
     end_engine(p)
@@ -19,6 +20,8 @@ fn seeking(p: Place) -> str needs { Everything } fails { Wrong } {
     let sure = w.finds("ferry", "git@example.com:team/ferry.git")?
     make_sure(sure.0.len() == 1 && sure.0[0].sure && sure.0[0].folder.replace("\\", "/").ends_with("projects/team/boat"), "by its address it found ${sure.0}")?
     make_sure(sure.1.replace("\\", "/").ends_with("home/projects/ferry"), "it would go in ${sure.1}")?
+    let hidden = w.finds("tool-settings", "git@example.com:team/tool-settings.git")?
+    make_sure(hidden.0.len() == 1 && hidden.0[0].sure && hidden.0[0].folder.ends_with("tool"), "a hidden folder with the same address: ${hidden.0}")?
     let named = w.finds("Plain", "")?
     make_sure(named.0.len() == 1 && !named.0[0].sure && named.0[0].folder.ends_with("plain"), "by its name it found ${named.0}")?
     let none = w.finds("ferry", "git@example.com:nobody/ferry.git")?

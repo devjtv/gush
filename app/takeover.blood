@@ -255,7 +255,7 @@ pub fn State.step_in(mut s: State, host: u64, data: str) -> Option<u64> needs { 
 }
 
 /// One step of the old window. How soon it wants the next, in milliseconds.
-pub fn State.step_out(mut s: State, host: u64, data: str, env: Vec<str>) -> Option<u64> needs { Stand, std.sys.Fs, std.sys.Process } {
+pub fn State.step_out(mut s: State, host: u64, data: str, env: Vec<str>) -> Option<u64> needs { Stand, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if s.swap.arriving is .Some(_) { return .None }
     let .Some(l) = std.mem.take(mut s.swap.leaving) else {
         if s.now_ms > s.swap.looked_ms + 2000 { s.swap.looked_ms = s.now_ms; s.swap.placed = version_there(data) }
@@ -270,7 +270,7 @@ pub fn State.step_out(mut s: State, host: u64, data: str, env: Vec<str>) -> Opti
         let folder = gush.link.join(gush.link.join(data, "takeover"), "${std.sys.Process.pid()}")
         std.sys.Fs.remove_tree(folder) ?? ()
         let place = WindowPlace { version: gush.core.VERSION, process: std.sys.Process.pid().to_u64(), window: Stand.id(host), at: at[0..5].to_vec() }
-        if !make_folder(folder) || !write(gush.link.join(folder, "old.json"), std.json.encode(place)) || !start_window(folder, env) { s.not_now(folder); return .None }
+        if !make_folder(folder) || !write(gush.link.join(folder, "old.json"), std.json.encode(place)) || !start_window(folder, data, env) { s.not_now(folder); return .None }
         s.swap.leaving = .Some(Leaving { folder, began_ms: s.now_ms })
         return .Some(50)
     }
@@ -314,10 +314,12 @@ fn version_there(data: str) -> str needs { std.sys.Fs } {
 @derive(std.Json)
 priv struct InPlace { now: str = "" }
 
-priv fn start_window(folder: str, env: Vec<str>) -> bool needs { std.sys.Process } {
+priv fn start_window(folder: str, data: str, env: Vec<str>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let cmd = std.sys.command("${program_folder()}${if std.os.target() is .Windows { "gush-window.exe" } else { "gush-window" }}")
     cmd.args = ["--takes-over", folder.clone()]
     cmd.env = .Some(env.clone())
+    // Otherwise a Mac keeps this window's icon for as long as the new window is there.
+    if std.os.target() is .MacOs && gush.engine.start_apart("${program_folder()}gush", data, "${program_folder()}gush-window", cmd.args, env, "") { return true }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
     let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return false }
     match move std.sys.IoChild.detach(move child) {

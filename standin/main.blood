@@ -6,6 +6,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
         let args = std.os.args()
         if (std.sys.Process.self_path() ?? "").contains("pretend-ssh") { return be_far_shell(args) }
+        if gush.engine.as_apart(args) is .Some(code) { return code }
         let first = if args.is_empty() { "" } else { args[0].clone() }
         match first {
             "agent" => be_agent(args[1..].to_vec()),

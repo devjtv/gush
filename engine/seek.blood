@@ -32,6 +32,10 @@ fn find_project(j: FilesJob, name: str, address: str, near: Vec<str>) -> gush.li
     }
     for folder in near { if !roots.any({ r => is_same(r, folder) }) { roots.push(folder.clone()) } }
     for at in roots { s.look_in(at, 0) }
+    // A project can also be a hidden folder, such as someone's settings. Those only count with the same address.
+    if !home.is_empty() && !gush.core.address_key(address).is_empty() {
+        for at in [home.clone(), gush.link.join(home, ".config")] { s.look_beside(at) }
+    }
     .Found { name: name.clone(), address: address.clone(), places: gush.core.best_first(s.found, name), into: if into.is_empty() { "" } else { gush.link.join(into, plain_name(name)) } }
 }
 
@@ -46,6 +50,20 @@ priv fn plain_name(name: str) -> str {
     for bad in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "\n", "\t"] { out = out.replace(bad, "-") }
     while out.starts_with(".") || out.starts_with("-") { out = out[1..out.len()].clone() }
     if out.trim().is_empty() { "project" } else { out.trim().clone() }
+}
+
+/// Folders a Mac asks about before anything may look into them.
+priv const ASKED: [str; 7] = ["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures"]
+
+/// Only the folders right in this one, hidden or not.
+priv fn Search.look_beside(mut s: Search, folder: str) needs { std.sys.Fs, std.sys.Clock } {
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if std.sys.Clock.now() > s.until { return }
+        if e.kind is .File || ASKED.any({ a => a == e.name }) { continue }
+        let at = std.sys.Fs.resolve(gush.link.join(folder, e.name)) ?? continue
+        if s.found.any({ f => is_same(f.folder, at) }) || !(std.sys.Fs.exists(gush.link.join(at, ".git")) ?? false) { continue }
+        if gush.core.same_address(address_of(at), s.address) { s.found.push(gush.core.FoundFolder { folder: at, sure: true }) }
+    }
 }
 
 priv fn Search.look_in(mut s: Search, folder: str, deep: u64) needs { std.sys.Fs, std.sys.Clock } {

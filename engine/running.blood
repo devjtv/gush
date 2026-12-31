@@ -125,14 +125,16 @@ pub fn start_engine(program: str, data: str) -> bool
     let options = std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .File { path: log_path(data), append: false }, own_group: false, reset_sigpipe: true, detached: true,
     }
-    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't start $program" } }
-    match move std.sys.IoChild.detach(move child) {
-        .Ok(_) => {},
-        .Err(e) => {
-            let std.sys.IoDetachError { child: stuck, .. } = move e
-            std.sys.IoChild.abort(move stuck)
-            fail Trouble { why: "couldn't start $program" }
-        },
+    if !start_apart(program, data, program, cmd.args, cmd.env ?? [], log_path(data)) {
+        let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't start $program" } }
+        match move std.sys.IoChild.detach(move child) {
+            .Ok(_) => {},
+            .Err(e) => {
+                let std.sys.IoDetachError { child: stuck, .. } = move e
+                std.sys.IoChild.abort(move stuck)
+                fail Trouble { why: "couldn't start $program" }
+            },
+        }
     }
     let until = std.sys.Clock.now() + START_NS
     while std.sys.Clock.now() < until {
