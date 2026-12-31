@@ -231,7 +231,8 @@ def examples():
             # Any thread can be in any state here. What counts is that the words are understood.
             code, out, err = run(*words, put=m.group(1))
             state = re.search(r"isn't asking|waits for an answer|isn't doing", err)
-            ok("%s: %s" % (page, m.group(2)), code in (0, 2, 3) or state, (code, out, err))
+            why = [run("read", t) for t in re.findall(r"^(t\d+) +failed", out, re.M)] if code == 1 else ""
+            ok("%s: %s" % (page, m.group(2)), code in (0, 2, 3) or state, (code, out, err, why))
             if words[:1] == ["close"] or "error:" in err: ok("understood", "error:" not in err, err)
     run("engine", "stop", "--on", "hub")
     ok("there are enough of them", len(done) > 25, sorted(done))
