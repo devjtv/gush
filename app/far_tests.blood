@@ -278,3 +278,29 @@ test "two projects from the same address on two computers become one, and two co
     s.join_same()
     assert s.projects.len() == 2
 }
+
+test "a thread on another computer shows how full the plan there is" {
+    let s = with_hub()
+    s.live = true
+    s.settings.agent = .Claude
+    s.take_far("hub", .Ready { old: false, level: 99 })
+    from_hub(mut s, gush.core.ListNews { whole: true, threads: [there("a", "/home/me/ferry")] })
+    let mine = gush.core.AccountLook { agent: .Claude, signed_in: true, who: "me", limits: [gush.core.Limit { span: .Week, used: 10.0 }], at_ms: 1 }
+    let its = mine.clone()
+    its.who = "hub"
+    s.take_account(mine)
+    s.page = .Threads
+    s.panes = [s.thread_called("a") ?? 99]
+    s.far[0].asks = []
+    s.send_far()
+    s.send_far()
+    let asked: Vec<gush.link.ToEngine> = [x.clone() for x in s.far[0].asks if x is .Account { .. }]
+    assert asked.len() == 1 && asked[0] is .Account { ask } && ask is .Watch { accounts } && !accounts.any({ a => a.used })
+    // Nothing of this computer stands in for it.
+    assert s.usage() is .None
+    s.take_far("hub", .Heard(.Account { look: its }))
+    assert s.usage() is .Some(u) && u.who == "hub" && s.usage_on() == 1
+    // Settings are about this computer.
+    s.page = .Settings
+    assert s.usage() is .Some(m) && m.who == "me" && s.usage_on() == 0
+}

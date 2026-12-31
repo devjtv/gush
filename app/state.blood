@@ -747,8 +747,8 @@ pub fn update(mut s: State, move msg: Msg) {
         .SetOpens(o) => s.settings.opens = o
         .SetUpdates(u) => s.settings.updates = u
         .LookForUpdate => s.look_for_update()
-        .NotNow => s.updates.said = .None
-        .GetUpdate => { s.updates.said = .None; s.updates.failed = ""; s.swap.now = true; s.get_update() }
+        .NotNow => { s.updates.said = .None; s.updates.asked = false }
+        .GetUpdate => { s.updates.said = .None; s.updates.asked = true; s.updates.failed = ""; s.swap.now = true; s.get_update() }
         .SwitchNow => { s.swap.now = true; s.swap.again_ms = 0 }
         .GoBack => s.go_back()
         .ShowNews => { s.updates.said = .None; s.page = .Settings; s.settings_page = .General; s.open_row = "news"; s.show_news = true; s.over = .None }

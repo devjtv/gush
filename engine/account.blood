@@ -297,8 +297,15 @@ priv fn sooner(a: u64, b: u64) -> u64 { if a == 0 { b } else { std.num.min(a, b)
 
 priv fn Hub.watch_accounts(mut h: Hub, conn: u64, accounts: Vec<gush.core.AccountRef>, now: u64) needs { std.sys.Fs } {
     h.accounts.wants = [(w.0, w.1.clone()) for w in h.accounts.wants if w.0 != conn && h.conns[w.0].is_open()]
-    h.accounts.wants.push((conn, accounts.clone()))
-    for a in accounts {
+    let all = accounts.clone()
+    // A window on another computer doesn't know which account is used here, so it hears about that one as well.
+    for u in h.accounts.in_use {
+        if !u.account.is_empty() && accounts.any({ a => a.agent == u.agent }) && !accounts.any({ a => a.agent == u.agent && a.used }) && !all.any({ a => a.agent == u.agent && a.account == u.account }) {
+            all.push(gush.core.AccountRef { agent: u.agent, account: u.account.clone(), used: false })
+        }
+    }
+    h.accounts.wants.push((conn, all.clone()))
+    for a in all {
         if !gush.core.has_accounts(a.agent) || !(a.account.is_empty() || gush.core.is_account_id(a.account)) { continue }
         if a.used { h.use_account(a.agent, a.account) }
         if h.accounts.seen.any({ c => c.look.agent == a.agent && c.look.account == a.account }) { continue }

@@ -16,13 +16,27 @@ pub fn State.account_look(s: State, agent: gush.core.Agent, account: str) -> Opt
 }
 
 /// The agent whose account shows: the one you're talking to.
-pub fn State.usage_agent(s: State) -> gush.core.Agent { if s.page == .New || s.threads.is_empty() || s.panes.is_empty() { s.fresh.agent } else { s.threads[s.shown()].agent } }
+pub fn State.usage_agent(s: State) -> gush.core.Agent {
+    if s.page == .New || s.threads.is_empty() || s.panes.is_empty() { return s.fresh.agent }
+    let t = s.threads[s.shown()]
+    // Settings and the like aren't about a thread somewhere else.
+    if s.page != .Threads && (t.computer > 0 || !gush.core.has_accounts(t.agent)) { s.settings.agent } else { t.agent }
+}
+
+/// The computer whose plans show.
+pub fn State.usage_on(s: State) -> u64 { if s.live && (s.page == .New || s.page == .Threads) && !s.threads.is_empty() { s.now_on() } else { 0 } }
 
 /// What the bottom of the left side shows. None when there's nothing to say, such as for an agent without plans.
 pub fn State.usage(s: State) -> Option<gush.core.AccountLook> {
     let agent = s.usage_agent()
-    // Another computer's plans aren't these.
-    if !s.settings.usage || !gush.core.has_accounts(agent) || (s.live && s.now_on() > 0) { return .None }
+    if !s.settings.usage || !gush.core.has_accounts(agent) { return .None }
+    let on = s.usage_on()
+    if on > 0 {
+        // The one that isn't the usual one is there because it's used.
+        let its: Option<gush.core.AccountLook> = .None
+        for a in s.far[on - 1].accounts { if a.agent == agent && (its is .None || !a.account.is_empty()) { its = .Some(a.clone()) } }
+        return if its is .Some(k) && (!k.limits.is_empty() || k.signed_out || k.no_plan()) { .Some(k) } else { .None }
+    }
     let account = s.settings.account_in_use(agent)
     let look = s.account_look(agent, account) ?? return .None
     // An added account shows even without limits, so it can always be changed back. So does one that can't be used.
@@ -179,15 +193,18 @@ pub fn usage_block(s: State, mut v: ui.View<Msg>) {
         let .Some(look) = now else { return }
         let old = look.is_old(s.now_ms)
         let open = s.over == .Accounts
-        let name = s.account_name(look.agent, look.account)
+        let on = s.usage_on()
+        // Accounts are changed on the computer they're on, so for another one this only shows.
+        let here = on == 0
+        let name = if here { s.account_name(look.agent, look.account) } else { s.computers[on].name.clone() }
         // One button for all of it: what's more to know or to change is in the menu it opens.
-        let st = v.style(ui.Style { radius: 9.0, hover_bg: .Some(l.glass(l.ground, 0.06)), pressed_bg: .Some(l.glass(l.ground, 0.10)), bg: if open { .Some(l.glass(l.ground, 0.10)) } else { .None } })
+        let st = if !here { v.style(ui.Style {}) } else { v.style(ui.Style { radius: 9.0, hover_bg: .Some(l.glass(l.ground, 0.06)), pressed_bg: .Some(l.glass(l.ground, 0.10)), bg: if open { .Some(l.glass(l.ground, 0.10)) } else { .None } }) }
         let tall = v.spring("tall", if folded { 0.0 } else { bars }, MOVE)
         v.spacer("above", .Fill, .Fixed { pt: 6.0 })
         v.row("edges", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             v.col("plan", ui.Box { w: .Fill, h: .Fixed { pt: USAGE_HEAD + tall }, style: st }) { mut v =>
-                v.on_click(.ShowAccounts)
-                v.describe_label("How full your plan is. ${look.agent.title()} uses $name")
+                if here { v.on_click(.ShowAccounts) }
+                v.describe_label(if here { "How full your plan is. ${look.agent.title()} uses $name" } else { "How full the plan of ${look.agent.title()} on $name is" })
                 v.row("who", ui.Box { h: .Fixed { pt: USAGE_HEAD }, align: .Center, gap: 9.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
                     icon(s, mut v, "i", agent_icon(look.agent), .Ink)
                     if folded && !look.limits.is_empty() {
@@ -209,7 +226,7 @@ pub fn usage_block(s: State, mut v: ui.View<Msg>) {
                         v.space()
                         if !ago.is_empty() { v.text_box("a", ago, .Hug, .Hug, v.style(if account_word(look).is_empty() { ink(12.0, TEXT, l.faint) } else { ink(12.0, TEXT_MEDIUM, l.needs) })) }
                     }
-                    icon(s, mut v, "o", "chevrons-up-down", .Faint)
+                    icon(s, mut v, "o", if here { "chevrons-up-down" } else { computer_icon(s.computers[on]) }, .Faint)
                 }
                 unfold(mut v, "bars", !folded, bars) { mut v =>
                     v.spacer("top", .Fill, .Fixed { pt: 1.0 })

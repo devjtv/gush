@@ -88,11 +88,22 @@ priv fn pose(mut s: State, screen: str) {
         "holds" => { s.page = .AddProject; s.holds = .Some(("C:\\Sites", 12)) }
         "updated" => { s.updates.mine = ["Gush keeps itself up to date", "Threads show a small sign for what they're doing"]; s.updates.said = .Some(Told { version: gush.core.VERSION, done: true, until_ms: s.now_ms + 60_000 }) }
         "update" => { s.page = .Settings; s.open_row = "news"; s.updates.newest = gush.core.next_version(gush.core.VERSION); s.updates.before = "0.1.9"; s.updates.news = [gush.core.WhatsNew { version: s.updates.newest.clone(), lines: ["Gush keeps itself up to date", "Threads show a small sign for what they're doing, and nothing when they're quiet"] }] }
-        "update-asks" | "update-later" => {
+        "update-asks" | "update-later" | "update-works" | "update-failed" => {
             s.settings.updates = .AskMe
             s.updates.can = true
             s.updates.newest = gush.core.next_version(gush.core.VERSION)
+            s.updates.news = [gush.core.WhatsNew { version: s.updates.newest.clone(), lines: ["Start a thread on another computer without adding the project there first: Gush finds it, or clones it for you.", "Clearer names"] }]
+            if screen == "update-works" { s.updates.asked = true; s.updates.doing = .Getting }
+            if screen == "update-failed" { s.updates.asked = true; s.updates.trouble = "The download didn't arrive whole. Nothing was changed." }
             if screen == "update-asks" { s.updates.said = .Some(Told { version: s.updates.newest.clone(), done: false, until_ms: s.now_ms + 60_000 }) }
+        }
+        "usage-far" => {
+            s.live = true
+            s.panes = [s.threads.find_index({ t => t.computer == 1 && t.agent == .Claude }) ?? 0]
+            s.threads[s.panes[0]].computer = 1
+            s.threads[s.panes[0]].agent = .Claude
+            s.far[0].ready = true
+            s.far[0].accounts = [gush.core.AccountLook { agent: .Claude, signed_in: true, who: "sam@example.com", at_ms: s.now_ms, limits: [gush.core.Limit { span: .Hours, used: 32.0, resets_ms: s.now_ms + 7_200_000 }, gush.core.Limit { span: .Week, used: 41.0, resets_ms: s.now_ms + 200_000_000 }] }]
         }
         "size-said" => { s.settings.size = 130; s.size_said_ms = s.now_ms + 60_000 }
         "many" => { s.many_projects(); s.page = .New; s.over = .Pick; s.picking = .Project }
@@ -340,7 +351,7 @@ pub fn main() -> u8 {
                     if hidden {
                         s.picture = true
                         pose(mut s, ask.shot)
-                        if s.shows_themes() { s.art.small_scenes(sh.host_handle()); s.art.app_tiles(sh.host_handle()) }
+                        if s.shows_themes() || s.card() is .Some(_) { s.art.small_scenes(sh.host_handle()); s.art.app_tiles(sh.host_handle()) }
                         s.draw_logos(sh.host_handle(), 100)
                         s.sample_shots(sh.host_handle(), folder)
                         s.art.tint_agents(sh.host_handle(), s.look)
@@ -435,7 +446,7 @@ pub fn main() -> u8 {
                             s.draw_logos(host, 2)
                             s.art.tint_agents(host, s.look)
                             if s.settings != had { save_settings(data, s.settings); s.settings_at = changed_at(data) }
-                            if s.shows_themes() { s.art.small_scenes(host); s.art.app_tiles(host) }
+                            if s.shows_themes() || s.card() is .Some(_) { s.art.small_scenes(host); s.art.app_tiles(host) }
                             if s.live { wear_icon(mut s, host); wear_size(mut s, host) }
                             // The scene, the pictures and the window's own buttons have to change colour too.
                             if s.theme != worn || s.look.dark != was.dark {
