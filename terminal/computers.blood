@@ -197,12 +197,19 @@ const LOOK_AT: str = "uname -s -m; f=\"$$HOME/.local/bin/gush\"; if [ -f \"$$f\"
 priv fn look_at(c: gush.link.FarComputer) -> Seen needs { Everything } fails { Wrong } {
     let said = over(c, "sh -c ${gush.link.posix_word(LOOK_AT)}", .None, 40)?
     if read_seen(said.out) is .Some(s) { return s }
-    let ver = over(c, "cmd /d /c ver", .None, 40)?
+    // ssh on Windows puts quotes of its own around all of it, and those break a command without any.
+    let ver = over(c, "cmd /d /s /c \"ver\"", .None, 40)?
     if ver.out.contains("Windows") {
-        let chip = over(c, "cmd /d /c echo %PROCESSOR_ARCHITECTURE%", .None, 40)?
+        let chip = over(c, "cmd /d /s /c \"echo %PROCESSOR_ARCHITECTURE%\"", .None, 40)?
         return Seen { system: "windows", chip: chip_word(chip.out.trim()), sum: hash_line(over(c, "cmd /d /s /c \"certutil -hashfile \"%LOCALAPPDATA%\\Programs\\Gush\\gush.exe\" SHA256\"", .None, 40)?.out) }
     }
-    fail Wrong { why: "${c.name} answers, but Gush can't tell what it runs. It said: ${short(if said.err.trim().is_empty() { said.out } else { said.err }, 200)}" }
+    fail Wrong { why: "${c.name} answers, but Gush can't tell what it runs. It said: ${short(if without_warnings(said.err).is_empty() { said.out } else { without_warnings(said.err) }, 200)}" }
+}
+
+/// What ssh said without its remarks about the connection, which begin with two stars and explain nothing.
+fn without_warnings(text: str) -> str {
+    let all = [l.trim_end().clone() for l in text.split("\n") if !l.starts_with("** ")]
+    std.text.join(all, "\n").trim().clone()
 }
 
 fn read_seen(text: str) -> Option<Seen> {

@@ -27,4 +27,5 @@ test "what a computer says about itself" {
     assert read_seen("Welcome\nLinux x86_64\n$sum  /home/me/.local/bin/gush\n") is .Some(s) && s.system == "linux" && s.chip == "x64" && s.sum.starts_with("0123") && s.sum.ends_with("abcdef")
     assert read_seen("Darwin arm64\n") is .Some(s) && s == Seen { system: "mac", chip: "arm64", sum: "" }
     assert read_seen("'uname' is not recognized\n") is .None
+    assert without_warnings("** WARNING: connection is not using this.\r\n** See there\r\n'sh' is not recognized\r\n") == "'sh' is not recognized" && without_warnings("** Only this\n").is_empty()
 }

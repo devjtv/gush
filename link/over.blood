@@ -114,9 +114,10 @@ priv fn Client.come_back(mut c: Client) needs { std.sys.Process } {
 /// The last thing a program such as ssh said, which is mostly why it ended.
 pub fn last_said(text: str) -> str { last_line(text) }
 
+/// Lines with two stars are ssh's remarks about the connection. They're never why.
 fn last_line(text: str) -> str {
     let out = ""
-    for l in text.split("\n") { if !l.trim().is_empty() { out = l.trim().clone() } }
+    for l in text.split("\n") { if !l.trim().is_empty() && !l.starts_with("** ") { out = l.trim().clone() } }
     if out.len() > 300 { out[0..out.floor_char_boundary(300)].clone() } else { out }
 }
 
