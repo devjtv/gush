@@ -155,6 +155,20 @@ uint32_t gush_linux_pasted(const uint8_t *path, size_t len) {
     return at == OVER && job.code == 0 ? 1u : 0u;
 }
 
+// `text` is the title, what about it, the picture's path and the thread, each ending with a zero. `how` is 1 to show it and 2 for
+// a sound. The desktop's own program does both, and nothing happens where it's missing.
+void gush_linux_tell(const uint8_t *text, size_t len, uint32_t how) {
+    static Job note, ring;
+    static char all[8192];
+    if (len == 0 || len >= sizeof(all)) return;
+    look(&note); look(&ring);
+    memcpy(all, text, len); all[len] = '\0';
+    char *part[4]; char *at = all;
+    for (int i = 0; i < 4; i++) { part[i] = at; at += strlen(at); if (at < all + len) at++; }
+    if ((how & 1u) != 0) { char *args[] = { "notify-send", "-a", "Gush", "-i", part[2], "--", part[0], part[1], NULL }; start(&note, args); }
+    if ((how & 2u) != 0) { char *args[] = { "canberra-gtk-play", "-i", "message-new-instant", NULL }; start(&ring, args); }
+}
+
 // Linux gives a program no say in where its window goes, so there a new window just opens and the old one closes.
 uint64_t gush_window_id(uint64_t host) { (void)host; return 0; }
 uint32_t gush_place(uint64_t host, int32_t *at) { (void)host; (void)at; return 0; }

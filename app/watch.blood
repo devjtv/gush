@@ -62,6 +62,17 @@ pub extern service Watch {
     fn mac_open_page(text: [u8]) = "gush_mac_open_page"
     @target(os: "macos")
     fn mac_dock(rgba: [u8], side: u32) -> u32 = "gush_mac_dock"
+    /// Says something through the system: what, in four parts that each end with a zero, and 1 to show it or 2 for a sound.
+    @target(os: "windows")
+    fn tell(window: Option<SomeWindow>, text: [u8], how: u32) -> u32 = "gush_tell"
+    @target(os: "windows")
+    fn told(mut out: [u8]) -> u64 = "gush_told"
+    @target(os: "macos")
+    fn mac_tell(text: [u8], how: u32) -> u32 = "gush_mac_tell"
+    @target(os: "macos")
+    fn mac_told(mut out: [u8]) -> u64 = "gush_mac_told"
+    @target(os: "linux")
+    fn linux_tell(text: [u8], how: u32) = "gush_linux_tell"
     @target(os: "linux")
     fn linux_begin() = "gush_linux_begin"
     @target(os: "linux")
@@ -182,4 +193,25 @@ pub fn wear_size(mut s: State, host: u64) needs { ui.WindowHost, Watch, std.sys.
     if std.os.target() is .Windows { Watch.scale(host, Watch.ours(host), (to * 10).to_u32()) } else { let _ = ui.WindowHost.set_ui_scale(host, to * 10) }
     // The scenes are painted for the pixels there are.
     s.dress(host)
+}
+
+/// Passes on what happened while Gush wasn't in front.
+pub fn tell_system(mut s: State, host: u64) needs { Watch, std.sys.Env, std.sys.Fs } {
+    let how: u32 = (if s.settings.tell_system { 1 } else { 0 }) + (if s.settings.sound { 2 } else { 0 })
+    for t in std.mem.take(mut s.tells) {
+        if how == 0 { continue }
+        let text = "${t.title}\0${t.about}\0${s.art.folder}/app/${file_of(s.icon_at())}.png\0${t.thread}\0"
+        // For checks, which mustn't bother anyone.
+        if std.sys.Env.var_non_empty("GUSH_TELL_TO") is .Some(path) { std.sys.write_text(path, "${std.sys.Fs.read_text(path) ?? ""}$how ${t.title}: ${t.about}\n") ?? (); continue }
+        if std.os.target() is .MacOs { let _ = Watch.mac_tell(std.bytes.of_str(text), how) }
+        else if std.os.target() is .Windows { let _ = Watch.tell(Watch.ours(host), std.bytes.of_str(text.replace("/", "\\")), how) }
+        else if std.os.target() is .Linux { Watch.linux_tell(std.bytes.of_str(text), how) }
+    }
+}
+
+/// The thread whose notification someone clicked, once.
+pub fn told_thread(s: State) -> Option<u64> needs { Watch } {
+    let room: Vec<u8> = Vec.filled(256, 0)
+    let n = if std.os.target() is .MacOs { Watch.mac_told(mut room[0..256]) } else if std.os.target() is .Windows { Watch.told(mut room[0..256]) } else { 0 }
+    if n == 0 { .None } else { s.thread_called(std.bytes.to_str(room[0..n].to_vec()) ?? "") }
 }

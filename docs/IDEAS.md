@@ -12,9 +12,10 @@ What it does that Gush doesn't, best first. Features only: no code or branding i
 8. Done 2026-12-31: find in a chat, with Ctrl+F.
 9. Done 2026-12-31: Up arrow for earlier messages.
 10. Done 2026-12-31: rename a thread, by clicking its name.
+11. Done 2026-12-31: notifications and a sound from the system, while Gush is behind another window. Not tried by hand on Mac and Linux.
 
 ## Later
-Notifications with separate sounds; pin and snooze; own copy of the project per thread with a setup script; Ctrl+Tab between
+Pin and snooze; own copy of the project per thread with a setup script; Ctrl+Tab between
 recent threads; asking about selected text; dev server found by its port; checks for agent versions that don't work.
 
 ## Traps it warns about

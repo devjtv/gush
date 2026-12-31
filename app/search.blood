@@ -101,6 +101,8 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
     let t = s.target()
     let new = s.page == .New
     let models = s.picking == .Model
+    // A list of its own, right under the button with the computer's name.
+    let where_ = s.picking == .Computer
     let lay = s.layout(w)
     let pane_w = if new { w - SIDE_W } else { lay.each }
     let read = read_w(pane_w)
@@ -108,7 +110,7 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
     let all = if models { [] } else { s.options() }
     let find = !models && s.menu_has_search()
     // A long list scrolls. Half a row at the edge shows that there's more.
-    let rows = std.num.min(std.num.max(all.len(), 1).to_f32(), 8.5) * 35.0
+    let rows = if where_ { std.num.min(all.len().to_f32(), 6.5) * (WHERE_ROW + 1.0) } else { std.num.min(std.num.max(all.len(), 1).to_f32(), 8.5) * 35.0 }
     let tall = rows + 11.0 + (if find { 42.0 } else { 0.0 })
     let wide: f32 = 280.0
     let x = left + 17.0
@@ -132,6 +134,10 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
         y = if up { (if new { fresh_top(h) - 6.0 } else { low }) - tall } else { low }
         // Its right edge is the message box's own, under the button that opened it.
         x = std.num.max(SIDE_W + 12.0, left + read - wide)
+    } else if where_ {
+        for o in all { wide = std.num.max(wide, std.num.max(v.measure_text(o.0, ui.Font.sized(13.0, TEXT_MEDIUM)), v.measure_text(o.1, ui.Font.sized(12.5, TEXT))) + 82.0) }
+        wide = std.num.min(wide, w - x - 12.0)
+        y = fresh_top(h) + line_h(s, mut v, t, 0, read) + 10.0 + 28.0 + 5.0
     } else {
         x += v.measure_text(FRESH_ASK, ui.Font.sized(24.0, TEXT_BOLD))
         // In a low window it gets shorter instead of covering what it belongs to.
@@ -164,6 +170,7 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
                 if all.is_empty() { v.text("none", "No project fits that", v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(l.quiet), pad: ui.Insets.xy(9.0, 8.0), overlay: true })) }
             }
             if !all.is_empty() { v.scroll("all", ui.Box { h: .Fixed { pt: rows }, gap: 1.0, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                if where_ { for i in 0..all.len() { where_row(s, mut v, i, all[i].0, all[i].1, wide - 10.0) }; return }
                 for i in 0..all.len() { option(s, mut v, i, "", all[i].0, all[i].1, all[i].0 == s.projects[t.project].name, find && i == s.at) }
             } }
         }
@@ -180,7 +187,7 @@ priv const FOOT_BUTTON: f32 = 30.0
 /// One thing on that line: what it's about, its icon, what it says now, and what can be picked, with a few words on each.
 priv struct Foot { part: HowPart, about: str, icon: str, now: str, all: Vec<(str, str)>, at: Option<u64> }
 
-/// Effort, what it may do, and for a new thread which computer it runs on.
+/// Effort and what it may do.
 priv fn State.foot(s: State) -> Vec<Foot> {
     let out: Vec<Foot> = []
     let t = s.target()
@@ -191,9 +198,6 @@ priv fn State.foot(s: State) -> Vec<Foot> {
     }
     let may: Vec<(str, str)> = [(PERMISSIONS[i].0.clone(), PERMISSIONS[i].1.clone()) for i in 0..PERMISSIONS.len]
     out.push(Foot { part: .May, about: "What it may do", icon: "shield", now: t.permission.clone(), at: may.find_index({ m => m.0 == t.permission }), all: may })
-    if s.page == .New && s.known_computers().len() > 1 {
-        out.push(Foot { part: .Computer, about: "Runs on", icon: computer_icon(s.computers[t.computer]), now: s.computers[t.computer].name.clone(), all: [(s.computers[c].name.clone(), s.where_note(c)) for c in s.known_computers()], at: s.known_computers().find_index({ c => c == t.computer }) })
-    }
     out
 }
 
@@ -275,7 +279,7 @@ priv fn part_list(s: State, mut v: ui.View<Msg>, foot: Vec<Foot>, x: f32, foot_y
                     let on = f.at == .Some(i)
                     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.tint(under, 0.08)), overlay: true })
                     v.row_ix(i, ui.Box { h: .Fixed { pt: row_h }, align: .Center, gap: 8.0, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v =>
-                        if open { v.on_click(match f.part { .Effort => .PickEffort(s.effort_at(i)), .May => .UsePermission(i), .Computer => .UseComputer(i) }) }
+                        if open { v.on_click(match f.part { .Effort => .PickEffort(s.effort_at(i)), .May => .UsePermission(i) }) }
                         v.describe_label(name)
                         v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                             v.text_box("t", name, .Hug, .Hug, v.style(ui.Style { font: title, color: .Some(l.ink), overlay: true }))
@@ -324,6 +328,26 @@ priv fn run_menu(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, wide: f32, 
     }
     v.rect("l1", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
     foot_line(s, mut v, s.foot())
+}
+
+priv const WHERE_ROW: f32 = 48.0
+
+/// A computer the new thread can run on, and where the project is over there.
+priv fn where_row(s: State, mut v: ui.View<Msg>, at: u64, name: str, note: str, wide: f32) {
+    let l = s.look
+    let c = s.known_computers()[at]
+    let small = ui.Font.sized(12.5, TEXT)
+    let row = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.raised, 0.08)), overlay: true })
+    v.row("o$at", ui.Box { h: .Fixed { pt: WHERE_ROW }, align: .Center, gap: 11.0, pad: ui.Insets.xy(10.0, 0.0), style: row }) { mut v =>
+        if s.over == .Pick { v.on_click(.UseComputer(at)) }
+        v.describe_label("$name. $note")
+        icon(s, mut v, "i", computer_icon(s.computers[c]), .Quiet)
+        v.col("words", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text_box("t", name, .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT_MEDIUM), color: .Some(l.ink), overlay: true }))
+            if !note.is_empty() { v.text_box("n", fit(mut v, note, small, wide - 72.0), .Hug, .Hug, v.style(ui.Style { font: small, color: .Some(l.faint), overlay: true })) }
+        }
+        if s.fresh.computer == c { icon(s, mut v, "on", "check", .Quiet) }
+    }
 }
 
 priv fn option(s: State, mut v: ui.View<Msg>, at: u64, name: str, says: str, note: str, on: bool, lit: bool) {

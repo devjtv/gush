@@ -215,7 +215,7 @@ priv fn choosing() -> State {
     s.fresh.project = 0
     s.far[0].asks = []
     update(mut s, .Pick(.Model))
-    update(mut s, .OpenHow(.Computer))
+    update(mut s, .ChooseComputer)
     s
 }
 

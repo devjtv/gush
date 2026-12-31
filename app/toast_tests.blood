@@ -78,3 +78,26 @@ test "trouble stays until it's closed" {
     s.look_after_toasts()
     assert s.toasts.is_empty() && s.trouble.is_empty()
 }
+
+test "while Gush isn't in front the system says it, also for the thread on screen" {
+    let s = ferry_window()
+    s.in_front = false
+    for i in 0..2 { s.threads[i].status = .Working }
+    s.look_after_toasts()
+    for i in 0..2 { s.threads[i].status = .NeedsYou }
+    s.look_after_toasts()
+    assert s.tells.len() == 2 && s.tells[0].thread == "a" && s.tells[1].about == "Needs you in ferry" && s.toasts.len() == 1
+    s.look_after_toasts()
+    assert s.tells.len() == 2
+    // The one on screen is never new for long, but nobody saw that it was done.
+    s.threads[0].status = .Working
+    s.look_after_toasts()
+    s.threads[0].status = .Idle
+    s.look_after_toasts()
+    assert s.tells.len() == 3 && s.tells[2].about == "Done in ferry"
+    // In front, the corner of the window is enough.
+    s.in_front = true
+    s.threads[1].status = .Failed
+    s.look_after_toasts()
+    assert s.tells.len() == 3
+}

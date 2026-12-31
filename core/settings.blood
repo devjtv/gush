@@ -167,6 +167,8 @@ pub struct Settings {
     pub tell_needs: bool = true
     pub tell_finished: bool = true
     pub tell_failed: bool = true
+    /// Both only while Gush isn't in front.
+    pub tell_system: bool = true
     pub sound: bool = false
     /// Accounts beside the first one, and which is in use, only for agents someone did this for.
     pub accounts: Vec<AgentAccounts> = []
@@ -324,7 +326,7 @@ pub fn Settings.reset(mut s: Settings, page: SettingsPage) {
         .Subagents => s.subagents = was.subagents
         .Code => { s.own_copy = was.own_copy; s.branch_start = was.branch_start.clone(); s.push_after_commit = was.push_after_commit }
         .Sites => s.keep_copies = was.keep_copies
-        .Alerts => { s.tell_needs = was.tell_needs; s.tell_finished = was.tell_finished; s.tell_failed = was.tell_failed; s.sound = was.sound }
+        .Alerts => { s.tell_needs = was.tell_needs; s.tell_finished = was.tell_finished; s.tell_failed = was.tell_failed; s.tell_system = was.tell_system; s.sound = was.sound }
         .Shortcuts => s.shortcuts = []
     }
 }

@@ -208,14 +208,14 @@ priv fn pose(mut s: State, screen: str) {
         "found" => {
             s.page = .New
             update(mut s, .Pick(.Model))
-            update(mut s, .OpenHow(.Computer))
+            update(mut s, .ChooseComputer)
             s.live = true
             for i in 1..s.computers.len() { s.far[i - 1].ready = true; s.far[i - 1].level = 99; s.computers[i].away = "" }
             let called = s.projects[s.fresh.project].name.clone()
             s.projects[s.fresh.project].places = []
             s.seeks = [Seeking { computer: 1, name: called.clone(), asked_ms: 0, done: true, places: [gush.core.FoundFolder { folder: "/home/me/projects/team/$called", sure: true }] }, Seeking { computer: 2, name: called, asked_ms: 0, done: true }]
         }
-        "runs-on" => { s.page = .New; update(mut s, .Pick(.Model)); update(mut s, .OpenHow(.Computer)) }
+        "runs-on" => { s.page = .New; update(mut s, .ChooseComputer) }
         "free" => { s.panes = [1]; s.threads[1].permission = "Full access"; s.threads[1].items.push(.Ask { title: "Change jobs/refunds.py?", command: "", why: "", id: "x" }) }
         "project" => { s.page = .New; s.over = .Pick; s.picking = .Project }
         "many-find" => { s.many_projects(); s.page = .New; s.over = .Pick; s.picking = .Project; s.menu_query = "ta" }
@@ -453,6 +453,7 @@ pub fn main() -> u8 {
                                 if !s.open_link.is_empty() {
                                     if std.sys.Env.var_non_empty("GUSH_OPEN_TO") is .Some(path) { std.sys.write_text(path, std.mem.take(mut s.open_link)) ?? () } else { open_page(mut s) }
                                 }
+                                s.in_front = being_used(host)
                                 choose_folder(mut s, host)
                                 check_folder(mut s)
                                 keep_picture(mut s, data)
@@ -468,6 +469,7 @@ pub fn main() -> u8 {
                                 if wanted != s.watched { let _ = folders.send(wanted.clone()); s.watched = move wanted }
                                 shots_wait = s.look_after_shots(host, shots)
                                 s.look_after_updates()
+                                tell_system(mut s, host)
                                 send_all(mut s, orders, far, commands)
                                 // Until it's this window's turn, the other one keeps the list.
                                 if s.swap.arriving is .None { keep(mut s, data); keep_looks(mut s, data) }

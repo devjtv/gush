@@ -326,9 +326,8 @@ pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32) {
         if s.placing is .Some(p) { ask_place(s, mut v, p, read) }
         else { v.row("under", ui.Box { w: .Fixed { pt: read }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
             let c = s.computers[s.fresh.computer]
-            if s.live && s.known_computers().len() > 1 {
-                // It opens the list in the model menu, which is where the choice lives.
-                let open = s.over == .Pick && s.how_open == .Some(HowPart.Computer)
+            let open = s.over == .Pick && s.picking == .Computer
+            if (s.live || open) && s.known_computers().len() > 1 {
                 let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.06)), bg: if open { .Some(l.tint(l.sheet, 0.08)) } else { .None } })
                 v.row("where", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
                     v.on_click(.ChooseComputer)

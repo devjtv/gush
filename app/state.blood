@@ -23,11 +23,11 @@ pub enum ProjectDo { Rename, Save, Picture, Letters, Found, Sleep, Remove, Up, D
 
 /// What the message box lets you choose.
 @derive(Copy, Eq)
-pub enum Choice { Model, Project }
+pub enum Choice { Model, Project, Computer }
 
 /// What the line at the foot of the model menu can open.
 @derive(Copy, Eq)
-pub enum HowPart { Effort, May, Computer }
+pub enum HowPart { Effort, May }
 
 pub struct State {
     pub look: Look
@@ -93,6 +93,9 @@ pub struct State {
     /// The messages in the corner, newest last, and what each thread was doing when that was last looked at.
     pub toasts: Vec<Toast> = []
     pub last_states: Map<str, gush.core.Status> = []
+    /// What the system should say, since Gush isn't in front.
+    pub tells: Vec<Tell> = []
+    pub in_front: bool = true
     /// What was open above the window last, so it can fade away.
     pub last_over: Over = .None
     pub query: str = ""
@@ -733,8 +736,8 @@ pub fn update(mut s: State, move msg: Msg) {
         .FindPast(q) => { if s.past_find is .None || q is .None { s.to_field = true }; s.past_find = move q }
         .AllPast => s.past_all = true
         .BringBack(at) => { let rows = s.past_rows(); if at < rows.len() { s.bring_back(rows[at]) }; s.past_find = .None }
-        .ChooseComputer => { update(mut s, .PickIn { side: 0, what: .Model }); update(mut s, .OpenHow(.Computer)) }
-        .OpenHow(p) => { s.how_open = if s.how_open == .Some(p) { .None } else { .Some(p) }; s.how_last = p; if s.how_open == .Some(HowPart.Computer) { s.seek_project() } }
+        .ChooseComputer => if s.over == .Pick && s.picking == .Computer { s.over = .None } else { s.over = .Pick; s.picking = .Computer; s.menu_query = ""; s.seek_project() }
+        .OpenHow(p) => { s.how_open = if s.how_open == .Some(p) { .None } else { .Some(p) }; s.how_last = p }
         .Onward => if s.step + 1 < s.welcome_steps() { s.step += 1 } else { s.page = .New; s.to_field = true }
         .BackAStep => if s.step > 0 { s.step -= 1 }
         .UseTheme(at) => s.settings.theme = theme(at).name
@@ -764,7 +767,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .DropAttached { side, at } => { let o = s.owner_of(side); let left = s.files_of(o); let _ = left.remove(at) ?? ""; s.set_files(o, move left) }
         .UseAgent(at) => { let on = s.agents(); if s.page == .New && at < on.len() { s.start_with(on[at]); s.open_models(); s.to_field = true } }
         .UsePermission(at) => s.change_setup({ mut t => t.permission = PERMISSIONS[at].0.clone() })
-        .UseComputer(at) => if s.page == .New { let on = s.known_computers(); if at < on.len() { s.choose_computer(on[at]); s.how_open = .None; if s.placing is .Some(_) { s.over = .None } } }
+        .UseComputer(at) => if s.page == .New { let on = s.known_computers(); if at < on.len() { s.choose_computer(on[at]); s.over = .None } }
         .PlaceIn(text) => if s.placing is .Some(p) { let q = p.clone(); q.folder = move text; q.why = ""; s.placing = .Some(q) }
         .PlaceNow => s.place_it()
         .DontPlace => { s.placing = .None; s.to_field = true }
@@ -829,6 +832,7 @@ pub fn update(mut s: State, move msg: Msg) {
             .NeedsYou => s.settings.tell_needs = !s.settings.tell_needs
             .Finished => s.settings.tell_finished = !s.settings.tell_finished
             .Failed => s.settings.tell_failed = !s.settings.tell_failed
+            .Working => s.settings.tell_system = !s.settings.tell_system
             _ => s.settings.sound = !s.settings.sound
         }
         .AskKeys(a) => { s.asked_keys = a; s.keys_said = ""; s.over = .Keys }
@@ -978,6 +982,7 @@ pub fn State.options(s: State) -> Vec<(str, str)> {
     match s.picking {
         // It has a panel of its own.
         .Model => []
+        .Computer => [(s.computers[c].name.clone(), s.where_note(c)) for c in s.known_computers()]
         .Project => [(s.projects[p].name.clone(), "") for p in s.projects_offered()]
     }
 }

@@ -58,6 +58,7 @@ def work():
     os.environ["GUSH_OPEN_TO"] = os.path.join(os.environ["GUSH_DATA"], "opened.txt")
     os.environ["GUSH_PASTE_FROM"] = os.path.join(os.environ["GUSH_DATA"], "paste.txt")
     os.environ["GUSH_COPY_TO"] = os.path.join(os.environ["GUSH_DATA"], "copied.txt")
+    os.environ["GUSH_TELL_TO"] = os.path.join(os.environ["GUSH_DATA"], "told.txt")
     c.cdll.msvcrt._wputenv("GUSH_DATA=" + data)
     # Nothing here asks the real page for updates.
     os.environ["GUSH_UPDATES"] = "off"; c.cdll.msvcrt._wputenv("GUSH_UPDATES=off")
@@ -475,8 +476,10 @@ def far(shot, click, hover, text, key):
     time.sleep(7); shot("j8-back"); t = said(); ("w80" in t and t.count("you said: written while away") == 1) or fails.append("after the cut: " + t[-300:])
     # Nobody answers for a while.
     hosts = os.environ["PRETEND_HOSTS"]; open(os.path.join(hosts, "hub", "away"), "w").close(); cut(); time.sleep(4); shot("j8-away"); click(90, -26, 0.8); shot("j8-away-list"); os.remove(os.path.join(hosts, "hub", "away")); time.sleep(9); shot("j8-there-again")
-    # A new thread there, chosen in the menu.
-    click(268, 22, 1.0); shot("j8-new"); click(570, 376, 0.8); shot("j8-where")
+    # A new thread there, chosen in the list of computers.
+    there = [t.get("on") for t in json.load(open(os.path.join(os.environ["GUSH_DATA"], "desk.json"), encoding="utf-8"))["threads"]].count("hub")
+    click(268, 22, 1.0); shot("j8-new"); click(570, 376, 0.8); shot("j8-where"); click(600, 471, 0.8); shot("j8-chosen")
+    text("count 2 10"); key(0x0D, 4.0); shot("j8-runs-there"); on = [t.get("on") for t in json.load(open(os.path.join(os.environ["GUSH_DATA"], "desk.json"), encoding="utf-8"))["threads"]]; on.count("hub") > there or fails.append("the new thread isn't on the other computer: %r" % on)
 
 def past(shot, click, text, key):
     kept = lambda: json.load(open(os.path.join(os.environ["GUSH_DATA"], "desk.json"), encoding="utf-8"))["threads"]
@@ -653,10 +656,15 @@ def small_things(hwnd, shot, click, hover, text, key):
     desk = lambda: (time.sleep(0.7), json.load(open(os.path.join(data_folder(), "desk.json"), encoding="utf-8"))["threads"][0])[1]
     def expects(what, got, want): got == want or fails.append("%s: %r, not %r" % (what, got, want))
     if chats: shot("g9-back-again"); return
-    chats.append(1); text("first one"); key(0x0D, 2.0); text("count 900 0"); key(0x0D, 3.0)
+    chats.append(1); text("first one"); key(0x0D, 2.0); text("count 10 200"); key(0x0D, 0.1)
+    other = u.CreateWindowExW(0, "STATIC", "other", 0x10CF0000, 1000, 600, 300, 200, None, None, None, None); mine, theirs = k.GetCurrentThreadId(), started[3]
+    def front(h): u.AttachThreadInput(mine, theirs, True); u.SetFocus(h); u.AttachThreadInput(mine, theirs, False)
+    front(other); time.sleep(3.0); front(hwnd); u.DestroyWindow(other); text("count 900 0"); key(0x0D, 3.0)
+    # Another window was in front, so the system would have been told.
+    told = os.environ["GUSH_TELL_TO"]; told = open(told, encoding="utf-8").read() if os.path.exists(told) else ""; "first one: Done in" in told or fails.append("the system wasn't told: %r" % told)
     a = shot("g1-at-the-end"); wheel(hwnd, 860, 400, 9); b = shot("g2-away"); click(866, 806, 1.2); z = shot("g3-back")
     a == b and fails.append("it didn't scroll"); a[1440*4*60:1440*4*760] == z[1440*4*60:1440*4*760] or fails.append("the button didn't go back to the end")
-    key(0x26, 0.3); expects("Up", desk()["draft"], "count 900 0"); key(0x26, 0.3); expects("Up twice", desk()["draft"], "first one"); shot("g4-earlier")
+    key(0x26, 0.3); expects("Up", desk()["draft"], "count 900 0"); key(0x26, 0.3); expects("Up twice", desk()["draft"], "count 10 200"); shot("g4-earlier")
     key(0x28, 0.2); key(0x28, 0.3); expects("Down", desk()["draft"], "")
     # What a real mouse would be on: 1 is Gush, 2 is the bar that drags the window.
     def under(x, y):

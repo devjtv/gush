@@ -77,6 +77,9 @@ pub fn State.look_after_toasts(mut s: State) {
     for k in done { s.close_toast(k) }
 }
 
+/// Something for the system to say. A click on it opens the thread.
+pub struct Tell { pub title: str, pub about: str, pub thread: str }
+
 /// Says when an agent you aren't looking at is done, needs you, or stopped.
 priv fn State.watch_threads(mut s: State) {
     if !s.live || !s.list_ready { return }
@@ -89,16 +92,23 @@ priv fn State.watch_threads(mut s: State) {
         now.insert(id.clone(), t.status)
         let key = "thread-$id"
         let seen = s.page == .Threads && s.panes.contains(i)
-        let wants = t.status == .NeedsYou || t.status == .Finished || t.status == .Failed
-        if seen || !wants { if s.toasts.any({ x => x.key == key }) { s.drop_toast(key) }; continue }
+        let before = (try had.get(id)).ok()
+        // What's on screen counts as seen as soon as it's done, but behind another window nobody saw it.
+        let now_ = if seen && !s.in_front && before == .Some(gush.core.Status.Working) && t.status == .Idle && !t.stopped { gush.core.Status.Finished } else { t.status }
+        let wants = now_ == .NeedsYou || now_ == .Finished || now_ == .Failed
+        if seen || !wants { if s.toasts.any({ x => x.key == key }) { s.drop_toast(key) } }
+        // Behind another window nobody sees the thread that's on screen here either.
+        if !wants || seen && s.in_front { continue }
         // What was like this when the window came isn't news.
-        let was = had.get(id) ?? continue
-        if was == t.status || !t.parent.is_empty() && t.status != .NeedsYou { continue }
-        let told = match t.status { .NeedsYou => s.settings.tell_needs, .Finished => s.settings.tell_finished, _ => s.settings.tell_failed }
+        let was = before ?? continue
+        if was == now_ || !t.parent.is_empty() && now_ != .NeedsYou { continue }
+        let told = match now_ { .NeedsYou => s.settings.tell_needs, .Finished => s.settings.tell_finished, _ => s.settings.tell_failed }
         if !told { continue }
         let where_ = s.projects[t.project].name.clone()
-        let about = match t.status { .NeedsYou => "Needs you in $where_", .Finished => "Done in $where_", _ => "Stopped with an error in $where_" }
+        let about = match now_ { .NeedsYou => "Needs you in $where_", .Finished => "Done in $where_", _ => "Stopped with an error in $where_" }
         let title = if t.title.is_empty() { t.agent.title() } else { t.title.clone() }
+        if !s.in_front { s.tells.push(Tell { title: title.clone(), about: about.clone(), thread: id.clone() }) }
+        if seen { continue }
         s.toast(Toast { key, face: .Agent(t.agent), title, about, bad: t.status == .Failed, opens: .Some(.Open(i)), stays_ms: if t.status == .Finished { 7000 } else { 14000 } })
     }
     s.last_states = now

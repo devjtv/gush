@@ -298,10 +298,10 @@ priv fn alerts(s: State, mut v: ui.View<Msg>, room: f32) {
     flip_row(s, mut v, "needs", "Needs you", "", a.tell_needs, room, .FlipAlert(.NeedsYou))
     flip_row(s, mut v, "finished", "Finishes", "", a.tell_finished, room, .FlipAlert(.Finished))
     flip_row(s, mut v, "failed", "Stops with an error", "", a.tell_failed, room, .FlipAlert(.Failed))
-    // There's no sound yet.
-    if s.live { return }
     v.spacer("gap1", .Fill, .Fixed { pt: 14.0 })
-    flip_row(s, mut v, "sound", "Play a sound too", "", a.sound, room, .FlipAlert(.Idle))
+    title(l, mut v, "While you're in another app", "The same, from your computer itself. A click on it opens the thread.")
+    flip_row(s, mut v, "system", "Show a notification", "", a.tell_system, room, .FlipAlert(.Working))
+    flip_row(s, mut v, "sound", "Play a sound", "", a.sound, room, .FlipAlert(.Idle))
 }
 
 priv fn shortcuts(s: State, mut v: ui.View<Msg>, room: f32) {
