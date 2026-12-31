@@ -105,6 +105,17 @@ priv fn pose(mut s: State, screen: str) {
             s.far[0].ready = true
             s.far[0].accounts = [gush.core.AccountLook { agent: .Claude, signed_in: true, who: "sam@example.com", at_ms: s.now_ms, limits: [gush.core.Limit { span: .Hours, used: 32.0, resets_ms: s.now_ms + 7_200_000 }, gush.core.Limit { span: .Week, used: 41.0, resets_ms: s.now_ms + 200_000_000 }] }]
         }
+        "list-menu" => s.over = .List
+        "list-filtered" => { s.settings.list.filter = gush.core.ListFilter { states: [.Working, .Finished], agents: [.Claude] }; s.over = .List }
+        "list-filter-line" => s.settings.list.filter = gush.core.ListFilter { states: [.Working] }
+        "list-drag" => {
+            s.moving = .Some(Moving { key: s.projects[0].key(), before: .Some(s.projects[2].key()), y: 330.0, held: 20.0, full: 54.0, down: false })
+        }
+        "toasts" => {
+            s.toast(Toast { key: "a", face: .Agent(.Codex), title: "Find out why the map is slow", about: "Needs you in harbour-booking", opens: .Some(.Open(0)), stays_ms: 9000 })
+            s.toast(Toast { key: "b", face: .Agent(.Claude), title: "Two bookings on the last ferry", about: "Done in harbour-booking", opens: .Some(.Open(0)), stays_ms: 9000 })
+            pose(mut s, "updated")
+        }
         "size-said" => { s.settings.size = 130; s.size_said_ms = s.now_ms + 60_000 }
         "many" => { s.many_projects(); s.page = .New; s.over = .Pick; s.picking = .Project }
         "hover-empty" => { s.projects[0].awake = true; for i in 0..s.threads.len() { if s.threads[i].project == 0 { s.threads[i].closed = true; s.threads[i].status = .Idle } } }
@@ -351,7 +362,8 @@ pub fn main() -> u8 {
                     if hidden {
                         s.picture = true
                         pose(mut s, ask.shot)
-                        if s.shows_themes() || s.card() is .Some(_) { s.art.small_scenes(sh.host_handle()); s.art.app_tiles(sh.host_handle()) }
+                        s.look_after_toasts()
+                        if s.shows_themes() || s.toasts.any({ t => t.face == .App }) { s.art.small_scenes(sh.host_handle()); s.art.app_tiles(sh.host_handle()) }
                         s.draw_logos(sh.host_handle(), 100)
                         s.sample_shots(sh.host_handle(), folder)
                         s.art.tint_agents(sh.host_handle(), s.look)
@@ -446,7 +458,7 @@ pub fn main() -> u8 {
                             s.draw_logos(host, 2)
                             s.art.tint_agents(host, s.look)
                             if s.settings != had { save_settings(data, s.settings); s.settings_at = changed_at(data) }
-                            if s.shows_themes() || s.card() is .Some(_) { s.art.small_scenes(host); s.art.app_tiles(host) }
+                            if s.shows_themes() || s.toasts.any({ t => t.face == .App }) { s.art.small_scenes(host); s.art.app_tiles(host) }
                             if s.live { wear_icon(mut s, host); wear_size(mut s, host) }
                             // The scene, the pictures and the window's own buttons have to change colour too.
                             if s.theme != worn || s.look.dark != was.dark {

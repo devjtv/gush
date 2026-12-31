@@ -1,0 +1,330 @@
+/// How the list at the left is put in order: the menu for it, and dragging a project to another place.
+namespace gush
+
+/// A project that's being dragged.
+pub struct Moving {
+    pub key: str
+    /// The project it would come before, or none at the end.
+    pub before: Option<str>
+    /// The pointer, and how far down the row it was taken.
+    pub y: f32
+    pub held: f32
+    /// How high all of it is, with its threads.
+    pub full: f32
+    /// It isn't in the air yet, or no more.
+    pub down: bool = true
+    /// Where its new place is, and since when it's on its way there. 0 while it's held.
+    pub to_y: f32 = 0.0
+    pub let_go_ns: u64 = 0
+}
+
+/// How far the pointer goes before a press becomes a drag.
+priv const DRAG_FROM: f32 = 5.0
+/// How long a project takes to its new place after it's let go.
+priv const LAND_NS: u64 = 170_000_000
+priv const NEAR: f32 = 36.0
+
+/// Every project in the order that was chosen. Projects themselves never move: everything points at them by their place.
+pub fn State.project_order(s: State) -> Vec<u64> {
+    let x = s.settings.list
+    let out: Vec<(u64, str, u64)> = []
+    for p in 0..s.projects.len() {
+        let latest: u64 = 0
+        let most: u64 = 0
+        let need: u64 = 9
+        if x.sort != .Own && x.sort != .Name && x.sort != .Newest {
+            for i in 0..s.threads.len() {
+                let t = s.threads[i]
+                if t.project != p { continue }
+                latest = std.num.max(latest, t.at_ms)
+                if s.is_open(i) { most += 1; need = std.num.min(need, gush.core.need(t.status)) }
+            }
+        }
+        let last: u64 = 1_000_000_000_000_000_000
+        let at: u64 = match x.sort {
+            .Own => x.order.find_index({ k => k == s.projects[p].key() }) ?? x.order.len()
+            .Recent => last - latest
+            .Needs => need
+            .Most => last - most
+            .Newest => s.projects.len() - p
+            .Name => 0
+        }
+        out.push((at, if x.sort == .Name { std.text.ascii_lower_str(s.projects[p].name).clone() } else { "" }, p))
+    }
+    out.sort()
+    [o.2 for o in out]
+}
+
+/// Whether a thread is in the list with what's filtered now.
+pub fn State.filter_takes(s: State, at: u64) -> bool {
+    let t = s.threads[at]
+    s.settings.list.filter.takes(t.status, t.agent, s.computers[t.computer].name)
+}
+
+/// The open threads of a project that the list shows, in their order.
+pub fn State.listed_in(s: State, project: u64) -> Vec<u64> {
+    let rows: Vec<u64> = [i for i in 0..s.threads.len() if s.threads[i].project == project && s.is_open(i) && s.in_list(i) && s.filter_takes(i)]
+    let how = s.settings.list.threads
+    if how == .Started { return rows }
+    let last: u64 = 1_000_000_000_000_000_000
+    let keyed: Vec<(u64, u64)> = [(if how == .Recent { last - s.threads[i].at_ms } else { gush.core.need(s.threads[i].status) }, i) for i in rows]
+    keyed.sort()
+    [k.1 for k in keyed]
+}
+
+/// The projects in the list itself, without those that are folded away.
+pub fn State.listed_projects(s: State) -> Vec<u64> {
+    let away: Vec<u64> = []
+    let on = s.settings.list.filter.is_on()
+    if !on { for f in s.folded() { for p in f.rows { away.push(p) } } }
+    [p for p in s.project_order() if !away.contains(p) && (!on || !s.listed_in(p).is_empty())]
+}
+
+pub fn State.project_keyed(s: State, key: str) -> Option<u64> { s.projects.find_index({ p => p.key() == key }) }
+
+/// Puts a project before another one. From then on the order is someone's own, starting from what they saw.
+pub fn State.put_project(mut s: State, key: str, before: Option<str>) {
+    let all: Vec<str> = [s.projects[p].key() for p in s.project_order()]
+    let shown: Vec<str> = [s.projects[p].key() for p in s.listed_projects() if s.projects[p].key() != key]
+    // The end of what's seen isn't the end of everything.
+    let to = before.clone()
+    if to is .None && !shown.is_empty() {
+        let last = all.find_index({ k => k == shown[shown.len() - 1] }) ?? 0
+        for i in last + 1..all.len() { if all[i] != key { to = .Some(all[i].clone()); break } }
+    }
+    s.settings.list.order = gush.core.moved_to(all, key, to)
+    s.settings.list.sort = .Own
+}
+
+/// One place up or down, from a project's own menu.
+pub fn State.step_project(mut s: State, at: u64, up: bool) {
+    let rows = s.listed_projects()
+    let i = rows.find_index({ p => p == at }) ?? return
+    let key = s.projects[at].key()
+    if up { if i > 0 { s.put_project(key, .Some(s.projects[rows[i - 1]].key())) } }
+    else if i + 1 < rows.len() { s.put_project(key, if i + 2 < rows.len() { .Some(s.projects[rows[i + 2]].key()) } else { .None }) }
+}
+
+fn project_id(at: u64) -> ui.Id { list_id().child("p$at") }
+
+pub fn State.head_h(s: State) -> f32 { if s.settings.rows.small { 34.0 } else { 48.0 } }
+
+/// Which project the one in the air comes before, from where each of the others is: its top and its height.
+fn lands_before(middle: f32, others: Vec<(u64, f32, f32)>) -> Option<u64> {
+    for o in others { if middle < o.1 + o.2 / 2.0 { return .Some(o.0) } }
+    .None
+}
+
+/// Follows a project that's dragged. `pressed` is where the button went down, and `let_go` whether it just came up: Blood itself
+/// forgets about a press when what was pressed isn't drawn any more, as with this one. True when something changed.
+pub fn follow_move(mut w: ui.Scene<Msg>, mut s: State, mut pressed: Option<(f32, f32)>, let_go: bool) -> bool {
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let .Some(m) = s.moving.clone() else {
+        if let_go || w.eph.press.is_none() || s.over != .None { pressed = .None; return false }
+        let .Some(from) = pressed else { pressed = .Some((x, y)); return false }
+        if std.f32.abs(y - from.1) < DRAG_FROM || std.f32.abs(y - from.1) < std.f32.abs(x - from.0) { return false }
+        for p in s.listed_projects() {
+            if w.eph.press != project_id(p).child("head") { continue }
+            let .Some(r) = w.rect_of(project_id(p)) else { return false }
+            let rows = s.listed_projects()
+            let i = rows.find_index({ q => q == p }) ?? 0
+            s.moving = .Some(Moving { key: s.projects[p].key(), before: if i + 1 < rows.len() { .Some(s.projects[rows[i + 1]].key()) } else { .None }, y: from.1, held: from.1 - r.y, full: r.h })
+            return true
+        }
+        return false
+    }
+    pressed = .None
+    let next = Moving { key: m.key.clone(), before: m.before.clone(), y: m.y, held: m.held, full: m.full, down: false, to_y: m.to_y, let_go_ns: m.let_go_ns }
+    if m.let_go_ns > 0 {
+        if w.rect_of(list_id().child("gap")) is .Some(g) { next.to_y = g.y }
+        if w.now_ns >= m.let_go_ns + LAND_NS { s.landed = true } else { s.moving = .Some(next) }
+        return true
+    }
+    if w.rect_of(list_id().child("gap")) is .Some(g) { next.to_y = g.y }
+    if let_go { next.let_go_ns = std.num.max(1, w.now_ns); s.moving = .Some(next); return true }
+    let moved = m.down || y != m.y
+    next.y = y
+    let .Some(view) = w.rect_of(list_id()) else { return false }
+    // Held near an end, the list goes on.
+    let by = if y < view.y + NEAR { y - view.y - NEAR } else if y > view.y + view.h - NEAR { y - view.y - view.h + NEAR } else { 0.0 }
+    if by != 0.0 && w.scroll_range_of(list_id()) is .Some(range) {
+        let now = w.eph.scroll_of(list_id())
+        let to = std.f32.clamp(now + std.f32.clamp(by / 4.0, -12.0, 12.0), 0.0, range.most)
+        if to != now { glide(mut w, list_id(), to, range.most, true); moved = true }
+    }
+    if !moved { return false }
+    let others: Vec<(u64, f32, f32)> = []
+    for p in s.listed_projects() { if s.projects[p].key() != m.key && w.rect_of(project_id(p)) is .Some(r) { others.push((p, r.y, r.h)) } }
+    next.before = if lands_before(y - m.held + s.head_h() / 2.0, others) is .Some(p) { .Some(s.projects[p].key()) } else { .None }
+    s.moving = .Some(next)
+    true
+}
+
+/// The projects in the list. The one that's dragged leaves its place, and room opens where it would go.
+pub fn project_rows(s: State, mut v: ui.View<Msg>) {
+    let rows = s.listed_projects()
+    let .Some(m) = s.moving else { for p in rows { project(s, mut v, p) }; return }
+    let landing = m.let_go_ns > 0
+    let others: Vec<u64> = [p for p in rows if s.projects[p].key() != m.key]
+    let target = if m.before is .Some(b) { others.find_index({ p => s.projects[p].key() == b }) ?? others.len() } else { others.len() }
+    let high = s.head_h() + 6.0
+    // With its threads it takes as much room as before, until it's in the air and again when it lands.
+    let whole = high + (m.full - high) * v.spring("whole", if m.down || landing { 1.0 } else { 0.0 }, MOVE)
+    for i in 0..others.len() + 1 {
+        let open = std.f32.clamp(v.spring("open$i", if i == target { 1.0 } else { 0.0 }, MOVE), 0.0, 1.0)
+        // Only the one it goes to has the name that's looked for.
+        if i == target || open > 0.01 {
+            v.col(if i == target { "gap" } else { "gap$i" }, ui.Box { h: .Fixed { pt: whole * open } }) { mut v =>
+                v.rect("room", ui.Box { h: .Fixed { pt: std.num.max(0.0, whole * open - 6.0) }, style: v.style(ui.Style { bg: .Some(s.look.glass(s.look.ground, 0.04)), radius: 9.0 }) })
+            }
+        }
+        if i < others.len() { project(s, mut v, others[i]) }
+    }
+}
+
+/// The project in the air, over everything else.
+pub fn project_in_air(s: State, mut v: ui.View<Msg>, h: f32) {
+    let .Some(m) = s.moving else { return }
+    let .Some(p) = s.project_keyed(m.key) else { return }
+    let l = s.look
+    let way = std.f32.clamp(v.spring("land", if m.let_go_ns > 0 { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
+    let up = std.f32.clamp(v.spring("lift", if m.down { 0.0 } else { 1.0 }, TOUCH), 0.0, 1.0) * (1.0 - way)
+    let y = std.f32.clamp(m.y - m.held, TOP_H, std.num.max(TOP_H, h - s.head_h() - 8.0))
+    y = y * (1.0 - way) + m.to_y * way
+    let back = l.tint(l.ground, if l.dark { 0.09 } else { 0.0 })
+    let card = v.style(ui.Style { bg: .Some(back), radius: 10.0, border_w: 1.0, border: .Some(l.tint(back, 0.10)), overlay: true, blocks_input: false, shadow_blur: 22.0 * up, shadow_dy: 8.0 * up, shadow_alpha: (if l.dark { 0.5 } else { 0.18 }) * up })
+    let first: f32 = if s.settings.rows.small { 18.0 } else { 30.0 }
+    v.col("in-air", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fixed { pt: h }, pad: ui.Insets { left: 8.0, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("card", ui.Box { w: .Fixed { pt: SIDE_W - 16.0 }, h: .Fixed { pt: s.head_h() }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: card }) { mut v =>
+            if s.settings.rows.logo { v.row("lead", ui.Box { w: .Fixed { pt: first }, h: .Fixed { pt: first } }) { mut v => logo(s, mut v, "logo", p, first) } }
+            v.text_box("n", fit(mut v, s.projects[p].name, ui.Font.sized(13.5, TEXT_BOLD), SIDE_W - 90.0), .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(13.5, TEXT_BOLD), color: .Some(l.ink), overlay: true }))
+        }
+    }
+}
+
+priv const LIST_W: f32 = SIDE_W - 16.0
+priv const LIST_ROW: f32 = 30.0
+priv const LIST_HEAD: f32 = 28.0
+priv const CHIP_H: f32 = 28.0
+
+priv struct Chip { says: str, icon: str, on: bool, does: Msg }
+
+/// Chips in as many rows as they need.
+priv fn chip_rows(mut v: ui.View<Msg>, chips: Vec<Chip>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let left: f32 = 0.0
+    for i in 0..chips.len() {
+        let w = chip_w(mut v, chips[i]) + 6.0
+        if out.is_empty() || w > left + 6.0 { out.push([]); left = LIST_W - 28.0 }
+        out[out.len() - 1].push(i)
+        left -= w
+    }
+    out
+}
+
+priv fn chip_w(mut v: ui.View<Msg>, c: Chip) -> f32 { std.f32.ceil(v.measure_text(c.says, ui.Font.sized(12.5, TEXT_MEDIUM))) + 20.0 + (if c.icon.is_empty() { 0.0 } else { 20.0 }) }
+
+priv fn State.filter_chips(s: State) -> [Vec<Chip>; 3] {
+    let f = s.settings.list.filter
+    let states: Vec<Chip> = [Chip { says: gush.core.shown_title(x), icon: "", on: f.states.contains(x), does: .FilterState(x) } for x in gush.core.SHOWN]
+    let agents: Vec<Chip> = [Chip { says: a.title(), icon: agent_icon(a), on: f.agents.contains(a), does: .FilterAgent(a) } for a in AGENTS if f.agents.contains(a) || s.agents().contains(a)]
+    let known = s.known_computers()
+    let computers: Vec<Chip> = [Chip { says: s.computers[c].name.clone(), icon: computer_icon(s.computers[c]), on: f.computers.contains(s.computers[c].name), does: .FilterComputer(s.computers[c].name.clone()) } for c in known]
+    [move states, if agents.len() > 1 { move agents } else { [] }, if computers.len() > 1 { move computers } else { [] }]
+}
+
+/// The menu under the button beside the search.
+pub fn list_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
+    let l = s.look
+    let live = s.over == .List
+    let x = s.settings.list
+    let groups = s.filter_chips()
+    let laid: Vec<Vec<Vec<u64>>> = [chip_rows(mut v, g) for g in groups]
+    let tall: f32 = 12.0 + LIST_HEAD + gush.core.SORTS.len().to_f32() * LIST_ROW + 28.0 + LIST_HEAD + 30.0 + 17.0 + LIST_HEAD
+    for g in laid { if !g.is_empty() { tall += g.len().to_f32() * (CHIP_H + 6.0) + 6.0 } }
+    tall = std.num.min(tall, h - TOP_H - 12.0)
+    let head = v.style(over_ink(12.5, TEXT_MEDIUM, l.faint))
+    let card = v.style(ui.Style {
+        bg: .Some(l.raised), radius: 12.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 }, clip_children: true
+        scale: 0.96 + 0.04 * seen, anchor_x: 0.8, anchor_y: 0.0
+    })
+    v.col("over", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets { left: 8.0, top: TOP_H - 2.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, opacity: seen, blocks_input: live }) }) { mut v =>
+        if live { v.on_click(.CloseOver) }
+        v.key(.Escape, ui.Mods {}, .CloseOver)
+        v.describe_label("Close the menu")
+        v.col("box", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fixed { pt: tall }, style: card }) { mut v =>
+            if live { v.on_click(.Nothing) }
+            v.scroll("all", ui.Box { h: .Fill, pad: ui.Insets.all(6.0), style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                v.row("h1", ui.Box { h: .Fixed { pt: LIST_HEAD }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text_box("t", "Projects", .Hug, .Hug, head) }
+                for i in 0..gush.core.SORTS.len() {
+                    let one = gush.core.SORTS[i]
+                    let on = x.sort == one
+                    v.row("s$i", ui.Box { h: .Fixed { pt: LIST_ROW }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.raised, 0.08)), overlay: true }) }) { mut v =>
+                        if live { v.on_click(.SortBy(one)) }
+                        v.describe_radio(on)
+                        v.describe_label(one.title())
+                        v.text_box("t", one.title(), .Hug, .Hug, v.style(over_ink(13.0, TEXT_MEDIUM, if on { l.ink } else { l.quiet })))
+                        v.space()
+                        if on { icon(s, mut v, "c", "check", .Ink) }
+                    }
+                }
+                v.row("hint", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text_box("t", "Or drag a project to where you want it.", .Hug, .Hug, v.style(over_ink(12.0, TEXT, l.faint))) }
+                v.spacer("d", .Fill, .Fixed { pt: 6.0 })
+                v.row("h2", ui.Box { h: .Fixed { pt: LIST_HEAD }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text_box("t", "Threads in a project", .Hug, .Hug, head) }
+                v.row("threads", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    segments(l, mut v, "by", [t.title() for t in gush.core.THREAD_SORTS], gush.core.THREAD_SORTS.find_index({ t => t == x.threads }), LIST_W - 28.0, l.raised, true) { i => .SortThreads(gush.core.THREAD_SORTS[i]) }
+                }
+                v.spacer("a", .Fill, .Fixed { pt: 8.0 })
+                v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line), overlay: true }) })
+                v.spacer("b", .Fill, .Fixed { pt: 8.0 })
+                v.row("h3", ui.Box { h: .Fixed { pt: LIST_HEAD }, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                    v.text_box("t", "Only show", .Hug, .Hug, head)
+                    v.space()
+                    if x.filter.is_on() {
+                        v.row("clear", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.tint(l.raised, 0.08)), overlay: true }) }) { mut v =>
+                            if live { v.on_click(.ShowAll) }
+                            v.text_box("t", "Show all", .Hug, .Hug, v.style(over_ink(12.5, TEXT_MEDIUM, l.ink)))
+                        }
+                    }
+                }
+                for g in 0..laid.len() {
+                    for r in 0..laid[g].len() {
+                        v.row("g$g-$r", ui.Box { h: .Fixed { pt: CHIP_H + 6.0 }, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => for i in laid[g][r] { chip(s, mut v, "c$i", groups[g][i], live) } }
+                    }
+                    if !laid[g].is_empty() { v.spacer("e$g", .Fill, .Fixed { pt: 6.0 }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn chip(s: State, mut v: ui.View<Msg>, key: str, c: Chip, live: bool) {
+    let l = s.look
+    let wide = chip_w(mut v, c)
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if c.on { l.ink } else { l.tint(l.raised, 0.06) }), hover_bg: .Some(if c.on { ui.Color.mix_srgb(l.ink, l.sheet, 0.14) } else { l.tint(l.raised, 0.11) }), overlay: true, animate: true, transition: .Curve(TOUCH.enter) })
+    v.row(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: CHIP_H }, align: .Center, justify: .Center, gap: 5.0, style: st }) { mut v =>
+        if live { v.on_click(c.does.clone()) }
+        v.describe_label("Only show: ${c.says}${if c.on { ", on" } else { "" }}")
+        if !c.icon.is_empty() { s.art.icon(mut v, "i", c.icon, if c.on { .OnInk } else { .Quiet }, 15.0) }
+        v.text_box("t", c.says, .Hug, .Hug, v.style(over_ink(12.5, TEXT_MEDIUM, if c.on { l.sheet } else { l.quiet })))
+    }
+}
+
+/// Says that not everything is in the list, and takes that back.
+pub fn filter_line(s: State, mut v: ui.View<Msg>) {
+    let l = s.look
+    let f = s.settings.list.filter
+    unfold(mut v, "filtered", f.is_on(), 38.0) { mut v =>
+        let says: Vec<str> = [gush.core.shown_title(x) for x in f.states]
+        for a in f.agents { says.push(a.title()) }
+        for c in f.computers { says.push(c.clone()) }
+        let st = v.style(ui.Style { radius: 8.0, bg: .Some(l.glass(l.ground, 0.06)), hover_bg: .Some(l.glass(l.ground, 0.11)) })
+        v.row("line", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: st }) { mut v =>
+            v.on_click(.ShowAll)
+            v.describe_label("Show all threads again")
+            v.text_box("t", fit(mut v, "Only ${std.text.join(says, ", ")}", ui.Font.sized(12.5, TEXT_MEDIUM), SIDE_W - 70.0), .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet)))
+            v.space()
+            icon(s, mut v, "x", "x", .Quiet)
+        }
+    }
+}

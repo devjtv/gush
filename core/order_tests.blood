@@ -1,0 +1,24 @@
+namespace gush.core
+
+test "a filter takes any of one kind, and all kinds together" {
+    let f = ListFilter {}
+    assert !f.is_on() && f.takes(.Idle, .Pi, "here")
+    f.states = [.Working, .NeedsYou]
+    f.agents = [.Claude]
+    assert f.is_on() && f.takes(.Working, .Claude, "here") && f.takes(.Failed, .Claude, "here")
+    assert !f.takes(.Idle, .Claude, "here") && !f.takes(.Working, .Codex, "here")
+    f.computers = ["hub"]
+    assert !f.takes(.Working, .Claude, "here") && f.takes(.Working, .Claude, "hub")
+}
+
+test "something moves before another, or to the end" {
+    let all: Vec<str> = ["a", "b", "c"]
+    assert moved_to(all, "c", .Some("a")) == ["c", "a", "b"] && moved_to(all, "a", .Some("c")) == ["b", "a", "c"]
+    assert moved_to(all, "a", .None) == ["b", "c", "a"] && moved_to(all, "b", .Some("b")) == ["a", "c", "b"]
+    assert moved_to(all, "new", .Some("b")) == ["a", "new", "b", "c"]
+}
+
+test "settings from before keep their list" {
+    let s = read_settings("{\"theme\":\"Navy\"}")?
+    assert s.list == Listing {}
+}

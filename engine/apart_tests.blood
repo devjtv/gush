@@ -1,0 +1,7 @@
+namespace gush.engine
+
+test "what launchd is told is whole, whatever is in a path" {
+    let text = job_text("app.gush.start-1", "/Apps/A&B/gush", "/tmp/<x>.json")
+    assert text.contains("<string>/Apps/A&amp;B/gush</string><string>start-apart</string><string>/tmp/&lt;x&gt;.json</string>")
+    assert text.contains("<string>Interactive</string>") && !text.contains("KeepAlive")
+}

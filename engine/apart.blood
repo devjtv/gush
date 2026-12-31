@@ -20,20 +20,23 @@ pub fn start_apart(own: str, data: str, program: str, args: Vec<str>, env: Vec<s
     let what = Apart { program: program.clone(), args: args.clone(), cwd: data.clone(), env: env.clone(), log: log.clone(), label: label.clone() }
     let wrote = try write_private(path, std.json.encode(what))
     if !wrote.is_ok() { std.sys.Fs.remove(path) ?? (); return false }
-    let _ = launchctl(["submit", "-l", label.clone(), "--", own.clone(), APART.clone(), path.clone()])
+    let job = gush.link.join(gush.link.private_folder(data), "$label.plist")
+    let domain = "gui/${user_id()}"
+    if (try write_private(job, job_text(label, own, path))).is_ok() { let _ = launchctl(["bootstrap", domain.clone(), job.clone()]) }
     let until = std.sys.Clock.now() + TAKEN_NS
     while std.sys.Clock.now() < until {
-        if !(std.sys.Fs.exists(path) ?? true) { return true }
+        if !(std.sys.Fs.exists(path) ?? true) { std.sys.Fs.remove(job) ?? (); return true }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     // Whoever takes the file away decides: if it's still here to take, it was never started.
     let mine = (try std.sys.Fs.remove(path)).is_ok()
-    let _ = launchctl(["remove", label.clone()])
+    let _ = launchctl(["bootout", "$domain/$label"])
+    std.sys.Fs.remove(job) ?? ()
     !mine
 }
 
 /// What `gush start-apart FILE` does. None when it was called for something else.
-pub fn as_apart(args: Vec<str>) -> Option<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+pub fn as_apart(args: Vec<str>) -> Option<u8> needs { std.sys.Process, std.sys.Fs } {
     if args.len() != 2 || args[0] != APART { return .None }
     let text = std.sys.Fs.read_text(args[1]) ?? ""
     let taken = (try std.sys.Fs.remove(args[1])).is_ok()
@@ -49,9 +52,26 @@ pub fn as_apart(args: Vec<str>) -> Option<u8> needs { std.sys.Process, std.sys.F
         }
         match try std.sys.spawn_io(cmd, options) { .Ok(child) => { let_run(move child); code = 0 }, .Err(_) => {} }
     }
-    // launchd would start it again and again. This also ends this program.
-    if label.starts_with(LABEL) { let _ = launchctl(["remove", label]) }
+    // So launchd forgets about it. This also ends this program.
+    if label.starts_with(LABEL) { let _ = launchctl(["bootout", "gui/${user_id()}/$label"]) }
     .Some(code)
+}
+
+/// What launchd wants to know. Without `Interactive` it holds back what it starts, and agents' answers come in many times slower.
+/// With `AbandonProcessGroup` it leaves alone what this program started.
+fn job_text(label: str, own: str, path: str) -> str {
+    let words = ""
+    for w in [own.clone(), APART.clone(), path.clone()] { words = "$words<string>${in_xml(w)}</string>" }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>${in_xml(label)}</string><key>ProgramArguments</key><array>$words</array><key>RunAtLoad</key><true/><key>ProcessType</key><string>Interactive</string><key>AbandonProcessGroup</key><true/></dict></plist>\n"
+}
+
+priv fn in_xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+priv fn user_id() -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/id")
+    cmd.args = ["-u"]
+    let done: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    if done is .Some(o) { o.stdout.trim().clone() } else { "" }
 }
 
 priv fn launchctl(args: Vec<str>) -> bool needs { std.sys.Process } {

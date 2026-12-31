@@ -1,0 +1,193 @@
+/// Short messages in the lower right corner, one above the other. Anything can say something there with `State.toast`.
+namespace gush
+
+@derive(Copy, Eq)
+pub enum ToastFace {
+    /// Gush's own moon, for what Gush itself has to say.
+    App
+    Agent(gush.core.Agent)
+}
+
+pub struct ToastButton { pub says: str, pub does: Msg, pub strong: bool = false }
+
+pub struct Toast {
+    /// A new one with the same key takes the place of the old one.
+    pub key: str
+    pub face: ToastFace = .App
+    pub title: str
+    pub about: str = ""
+    pub bad: bool = false
+    /// Something goes on for as long as this is there.
+    pub busy: bool = false
+    pub buttons: Vec<ToastButton> = []
+    /// What a click on the toast itself does. Closing it is always possible with one that has no buttons.
+    pub opens: Option<Msg> = .None
+    /// How long it stays. 0 is until someone answers it, or until it's taken away.
+    pub stays_ms: u64 = 0
+    /// Since when its time runs: not before someone is there to see it.
+    pub since_ms: u64 = 0
+    pub made_ms: u64 = 0
+}
+
+/// Any more than these push the oldest out.
+priv const MOST_TOASTS: u64 = 4
+const TOAST_W: f32 = 336.0
+priv const TOAST_PAD: f32 = 14.0
+priv const TOAST_FACE: f32 = 40.0
+priv const TOAST_LINE: f32 = 18.0
+priv const BETWEEN: f32 = 10.0
+
+pub fn State.toast(mut s: State, move t: Toast) {
+    let new = t.clone()
+    new.made_ms = s.now_ms
+    if s.toasts.find_index({ x => x.key == t.key }) is .Some(i) {
+        let old = s.toasts[i].clone()
+        // The same thing again isn't new.
+        if old.title == new.title && old.about == new.about && old.buttons.len() == new.buttons.len() && old.busy == new.busy { return }
+        s.toasts[i] = new
+        return
+    }
+    s.toasts.push(new)
+    if s.toasts.len() > MOST_TOASTS { if s.toasts.find_index({ x => x.stays_ms > 0 }) is .Some(i) { s.toasts = [s.toasts[j].clone() for j in 0..s.toasts.len() if j != i] } }
+}
+
+pub fn State.drop_toast(mut s: State, key: str) { s.toasts.retain({ t => t.key != key }) }
+
+/// Closed by hand.
+pub fn State.close_toast(mut s: State, key: str) {
+    s.drop_toast(key)
+    if key == "trouble" { s.trouble = "" }
+    if key == "update" { s.updates.said = .None; s.updates.asked = false }
+}
+
+/// After every change and every beat: takes away what had its time, and says what there is to say.
+pub fn State.look_after_toasts(mut s: State) {
+    if s.card() is .Some(kind) { s.toast(s.update_toast(kind)) } else { s.drop_toast("update") }
+    if s.live { if s.trouble.is_empty() { s.drop_toast("trouble") } else { s.toast(Toast { key: "trouble", title: "Something went wrong", about: s.trouble.clone(), bad: true }) } }
+    s.watch_threads()
+    let done: Vec<str> = []
+    for t in mut s.toasts {
+        if t.stays_ms == 0 { continue }
+        // Nobody has touched the window since, so nobody has seen it.
+        if t.since_ms == 0 { if s.swap.used_ms > t.made_ms { t.since_ms = s.now_ms }; continue }
+        if s.now_ms >= t.since_ms + t.stays_ms { done.push(t.key.clone()) }
+    }
+    for k in done { s.close_toast(k) }
+}
+
+/// Says when an agent you aren't looking at is done, needs you, or stopped.
+priv fn State.watch_threads(mut s: State) {
+    if !s.live || !s.list_ready { return }
+    let had = std.mem.take(mut s.last_states)
+    let now: Map<str, gush.core.Status> = []
+    for i in 0..s.threads.len() {
+        let t = s.threads[i]
+        if t.id.is_empty() { continue }
+        let id = t.id.clone()
+        now.insert(id.clone(), t.status)
+        let key = "thread-$id"
+        let seen = s.page == .Threads && s.panes.contains(i)
+        let wants = t.status == .NeedsYou || t.status == .Finished || t.status == .Failed
+        if seen || !wants { if s.toasts.any({ x => x.key == key }) { s.drop_toast(key) }; continue }
+        // What was like this when the window came isn't news.
+        let was = had.get(id) ?? continue
+        if was == t.status || !t.parent.is_empty() && t.status != .NeedsYou { continue }
+        let told = match t.status { .NeedsYou => s.settings.tell_needs, .Finished => s.settings.tell_finished, _ => s.settings.tell_failed }
+        if !told { continue }
+        let where_ = s.projects[t.project].name.clone()
+        let about = match t.status { .NeedsYou => "Needs you in $where_", .Finished => "Done in $where_", _ => "Stopped with an error in $where_" }
+        let title = if t.title.is_empty() { t.agent.title() } else { t.title.clone() }
+        s.toast(Toast { key, face: .Agent(t.agent), title, about, bad: t.status == .Failed, opens: .Some(.Open(i)), stays_ms: if t.status == .Finished { 7000 } else { 14000 } })
+    }
+    s.last_states = now
+}
+
+/// At most two lines of it, the second cut off when there's more.
+priv fn two_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> Vec<str> {
+    if text.is_empty() { return [] }
+    let first = ""
+    let words = text.split(" ")
+    for i in 0..words.len() {
+        let next = if first.is_empty() { words[i].clone() } else { "$first ${words[i]}" }
+        if !first.is_empty() && v.measure_text(next, font) > room { return [first, fit(mut v, std.text.join(words[i..words.len()].to_vec(), " "), font, room)] }
+        first = next
+    }
+    [fit(mut v, first, font, room)]
+}
+
+/// How far up they start, so they never lie on a message box.
+priv fn State.toasts_up(s: State, mut v: ui.View<Msg>, w: f32) -> f32 {
+    let lay = s.layout(w)
+    if s.page != .Threads || lay.panel > 0.0 || lay.count == 0 { return 16.0 }
+    let read = read_w(lay.each)
+    if (lay.each - read) / 2.0 >= TOAST_W + 24.0 { return 16.0 }
+    let side = lay.first + lay.count - 1
+    16.0 + line_h(s, mut v, s.threads[s.panes[side]], side, read) + 40.0
+}
+
+pub fn toasts(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let up = v.spring("toasts-up", s.toasts_up(mut v, w), MOVE)
+    if s.toasts.is_empty() { return }
+    let whole = v.style(ui.Style { overlay: true, blocks_input: false })
+    let laid: Vec<(Vec<str>, f32)> = []
+    let tall: f32 = 0.0
+    for t in s.toasts {
+        let lines = two_lines(mut v, t.about, ui.Font.sized(12.5, TEXT), TOAST_W - 2.0 * TOAST_PAD - TOAST_FACE - 12.0 - (if t.buttons.is_empty() && !t.busy { 26.0 } else { 0.0 }))
+        let high = 2.0 * TOAST_PAD + std.num.max(TOAST_FACE, 22.0 + lines.len().to_f32() * TOAST_LINE) + (if !t.buttons.is_empty() { 44.0 } else if t.busy { 17.0 } else { 0.0 })
+        tall += high + BETWEEN
+        laid.push((move lines, high))
+    }
+    v.col("toasts", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: BETWEEN, pad: ui.Insets { left: w - TOAST_W - 16.0, top: std.num.max(TOP_H, h - tall + BETWEEN - up), right: 0.0, bottom: 0.0 }, style: whole }) { mut v =>
+        for i in 0..s.toasts.len() { one_toast(s, mut v, s.toasts[i], laid[i].0, laid[i].1) }
+    }
+}
+
+priv fn one_toast(s: State, mut v: ui.View<Msg>, t: Toast, lines: Vec<str>, high: f32) {
+    let l = s.look
+    let back = l.tint(l.raised, if l.dark { 0.06 } else { 0.0 })
+    let card = v.style(listed(ui.Style { bg: .Some(back), hover_bg: if t.opens is .Some(_) { .Some(l.tint(back, 0.04)) } else { .None }, radius: 14.0, border_w: 1.0, border: .Some(l.tint(back, 0.10)), overlay: true, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 } }))
+    let name = v.style(over_ink(14.0, TEXT_BOLD, l.ink))
+    let quiet = v.style(over_ink(12.5, TEXT, if t.bad { l.failed } else { l.quiet }))
+    let bare = t.buttons.is_empty() && !t.busy
+    v.col("toast-${t.key}", ui.Box { w: .Fixed { pt: TOAST_W }, h: .Fixed { pt: high }, pad: ui.Insets.all(TOAST_PAD), style: card }) { mut v =>
+        if t.opens is .Some(m) { v.on_click(m.clone()) }
+        v.describe_label("${t.title}. ${t.about}")
+        v.row("top", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            match t.face {
+                .App => {
+                    let at = s.icon_at()
+                    if at < s.art.apps.len() { v.image_styled("face", ui.Size { w: TOAST_FACE, h: TOAST_FACE }, s.art.apps[at], v.style(ui.Style { overlay: true })); v.decorative() }
+                    else { v.spacer("face", .Fixed { pt: TOAST_FACE }, .Fixed { pt: 1.0 }) }
+                }
+                .Agent(a) => v.row("face", ui.Box { w: .Fixed { pt: TOAST_FACE }, h: .Fixed { pt: TOAST_FACE }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.tint(back, 0.07)), radius: 11.0, overlay: true }) }) { mut v => s.art.icon(mut v, "i", agent_icon(a), .Ink, 20.0) }
+            }
+            v.col("words", ui.Box { w: .Fill }) { mut v =>
+                v.row("title", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v => v.text_box("t", fit(mut v, t.title, ui.Font.sized(14.0, TEXT_BOLD), TOAST_W - 2.0 * TOAST_PAD - TOAST_FACE - 12.0 - (if bare { 30.0 } else { 0.0 })), .Hug, .Hug, name) }
+                for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed { pt: TOAST_LINE }, align: .Center }) { mut v => v.text_box("l", lines[i], .Hug, .Hug, quiet) } }
+            }
+            if bare {
+                v.row("close", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.tint(back, 0.10)), overlay: true }) }) { mut v =>
+                    v.on_click(.CloseToast(t.key.clone()))
+                    v.describe_label("Close this message")
+                    s.art.icon(mut v, "x", "x", .Faint, 14.0)
+                }
+            }
+        }
+        if !t.buttons.is_empty() {
+            v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: BUTTON_GAP }) { mut v =>
+                v.space()
+                for i in 0..t.buttons.len() { button(l, mut v, "b$i", t.buttons[i].says, t.buttons[i].strong, back, t.buttons[i].does.clone()) }
+            }
+        } else if t.busy {
+            // There's no telling how far it is, so a light goes back and forth.
+            let wide = TOAST_W - 2.0 * TOAST_PAD
+            let part = wide * 0.3
+            let x = (wide - part) * (0.5 - 0.5 * std.f32.cos(s.clock / (RUN_S * 1.6) * 6.2831853))
+            v.stack("bar", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { bg: .Some(l.tint(back, 0.10)), radius: 1.5, overlay: true, clip_children: true }) }) { mut v =>
+                v.row("run", ui.Box { h: .Fixed { pt: 3.0 }, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                    v.rect("p", ui.Box { w: .Fixed { pt: part }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { bg: .Some(l.of(.Working)), radius: 1.5, overlay: true }) })
+                }
+            }
+        }
+    }
+}

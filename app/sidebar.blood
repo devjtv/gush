@@ -7,7 +7,8 @@ pub fn sidebar(s: State, mut v: ui.View<Msg>) {
     let name = v.style(ink(15.0, TEXT_BOLD, l.ink))
     let head = v.style(ink(12.5, TEXT_MEDIUM, l.quiet))
     let count = v.style(ink(12.5, TEXT_MEDIUM, l.needs))
-    let lines = s.folded()
+    // Projects that sleep have no threads, so with a filter on they aren't what's looked for.
+    let lines = if s.settings.list.filter.is_on() { [] } else { s.folded() }
     let asleep: Vec<u64> = []
     for f in lines { for p in f.rows { asleep.push(p) } }
     v.stack("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, style: box }) { mut v =>
@@ -18,6 +19,7 @@ pub fn sidebar(s: State, mut v: ui.View<Msg>) {
             // A Mac puts the window's own buttons here.
             if !(std.os.target() is .MacOs) { v.text_box("name", "Gush", .Hug, .Hug, name) }
             v.space()
+            tool(s, mut v, "list", "list-filter", "Sort and filter", s.over == .List || s.settings.list.filter.is_on(), l.ground, .ShowList)
             tool(s, mut v, "find", "search", "Search", s.over == .Search, l.ground, .ToggleSearch)
             tool(s, mut v, "new", "plus", "New thread", s.page == .New, l.ground, .ShowPage(.New))
         }
@@ -32,7 +34,11 @@ pub fn sidebar(s: State, mut v: ui.View<Msg>) {
                     }
                     for i in waiting { waiting_row(s, mut v, i) }
                 }
-                for p in 0..s.projects.len() { if !asleep.contains(p) { project(s, mut v, p) } }
+                filter_line(s, mut v)
+                project_rows(s, mut v)
+                if s.settings.list.filter.is_on() && s.listed_projects().is_empty() {
+                    v.col("none", ui.Box { pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 8.0 } }) { mut v => paragraph(l, mut v, "t", "No thread fits this right now.", SIDE_W - 36.0, 13.0, 20.0, TEXT, l.faint) }
+                }
                 if !asleep.is_empty() && asleep.len() == s.projects.len() && waiting.is_empty() {
                     v.col("quiet", ui.Box { pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 8.0 } }) { mut v => paragraph(l, mut v, "t", "No project is open. Pick one from below, or search for it.", SIDE_W - 36.0, 13.0, 19.0, TEXT, l.faint) }
                 }
@@ -46,9 +52,6 @@ pub fn sidebar(s: State, mut v: ui.View<Msg>) {
             }
             if s.room == SCENE_ROOM { v.image("hood", ui.Size { w: SIDE_W, h: HOOD_H }, s.art.hood); v.decorative() }
             fade(mut v, l.ground)
-        }
-        if !s.trouble.is_empty() {
-            v.col("trouble", ui.Box { pad: ui.Insets { left: 18.0, top: 8.0, right: 14.0, bottom: 4.0 } }) { mut v => paragraph(l, mut v, "t", s.trouble, SIDE_W - 32.0, 12.5, 18.0, TEXT, l.failed) }
         }
         if !lines.is_empty() { folded_lines(s, mut v, lines) }
         usage_block(s, mut v)
@@ -116,11 +119,11 @@ pub fn pull_said(p: gush.core.Pull) -> str {
     match p.checks { .Failed => "Checks failed", .Running => "Checks are running", .Passed => "Checks passed", .None => "Open" }
 }
 
-priv fn project(s: State, mut v: ui.View<Msg>, at: u64) {
+fn project(s: State, mut v: ui.View<Msg>, at: u64) {
     let l = s.look
     let p = s.projects[at]
     let r = s.settings.rows
-    let open: Vec<u64> = [i for i in 0..s.threads.len() if s.threads[i].project == at && s.is_open(i) && s.in_list(i)]
+    let open = s.listed_in(at)
     let rows: Vec<u64> = [i for i in open if s.threads[i].status != .NeedsYou]
     let row = v.style(ui.Style { radius: 9.0, hover_bg: .Some(l.glass(l.ground, 0.05)), pressed_bg: .Some(l.glass(l.ground, 0.09)) })
     let font = ui.Font.sized(13.5, TEXT_BOLD)

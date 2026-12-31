@@ -15,11 +15,11 @@ pub enum EnvField { Name, Host, Port, User, Root, Url, Branch }
 pub enum EnvSwitch { Live, Database, Uploads, Pull, Build, ClearCache }
 
 @derive(Copy, Eq)
-pub enum Over { None, Search, Pick, Keys, Accounts, Project, Picture }
+pub enum Over { None, Search, Pick, Keys, Accounts, Project, Picture, List }
 
 /// What a project's own menu does.
 @derive(Copy, Eq)
-pub enum ProjectDo { Rename, Save, Picture, Letters, Found, Sleep, TakeOut }
+pub enum ProjectDo { Rename, Save, Picture, Letters, Found, Sleep, TakeOut, Up, Down }
 
 /// What the message box lets you choose.
 @derive(Copy, Eq)
@@ -83,6 +83,12 @@ pub struct State {
     /// Made-up files' text, until there's an engine to read real ones.
     pub texts: Vec<(str, str)> = []
     pub over: Over = .None
+    pub moving: Option<Moving> = .None
+    /// It has come down, so the window has to say so. Only what comes in as a message is kept.
+    pub landed: bool = false
+    /// The messages in the corner, newest last, and what each thread was doing when that was last looked at.
+    pub toasts: Vec<Toast> = []
+    pub last_states: Map<str, gush.core.Status> = []
     /// What was open above the window last, so it can fade away.
     pub last_over: Over = .None
     pub query: str = ""
@@ -330,8 +336,8 @@ pub enum Msg {
     SetOpens(gush.core.Opens)
     SetUpdates(gush.core.Updates)
     /// Gush itself: look for a newer one, get it, let it take over now, go back, and what's new.
-    /// Closes the question about an update.
-    NotNow
+    /// Closes a message in the corner.
+    CloseToast(str)
     LookForUpdate
     GetUpdate
     SwitchNow
@@ -414,6 +420,16 @@ pub enum Msg {
     WriteFocus { side: u64, on: bool }
     /// Opens the menu of accounts, or closes it.
     ShowAccounts
+    /// How the list at the left is sorted, and what's in it.
+    ShowList
+    SortBy(gush.core.Sort)
+    SortThreads(gush.core.ThreadSort)
+    FilterState(gush.core.Status)
+    FilterAgent(gush.core.Agent)
+    FilterComputer(str)
+    ShowAll
+    /// A dragged project is at its new place.
+    Landed
     FoldUsage
     View { all: Vec<Shot>, at: u64 }
     ViewNext(bool)
@@ -550,7 +566,8 @@ pub fn update(mut s: State, move msg: Msg) {
         .AddSourceTyped => { s.checking = s.adding.trim().clone(); s.as_source = true }
         .DropSource(at) => s.drop_source(at)
         .FlipInside { source, name } => s.flip_inside(source, name)
-        .Fold(at) => s.projects[at].folded = !s.projects[at].folded
+        // Letting go of a project that was dragged isn't a click on it.
+        .Fold(at) => if s.moving is .None { s.projects[at].folded = !s.projects[at].folded }
         .ToggleSteps { thread, item } => {
             s.opened_part = true
             if s.threads[thread].items[item] is .Steps { steps, took, open } {
@@ -643,7 +660,23 @@ pub fn update(mut s: State, move msg: Msg) {
             s.query = ""
             s.over = if s.over == .Search { .None } else { .Search }
         }
-        .CloseOver => if s.over == .None && s.pick is .Some(_) { s.pick = .None } else if s.how_open is .Some(_) { s.how_open = .None } else { s.over = .None }
+        .ShowList => s.over = if s.over == .List { .None } else { .List }
+        .SortBy(how) => {
+            // It starts from what someone sees, unless they had an order before.
+            if how == .Own && s.settings.list.order.is_empty() { s.settings.list.order = [s.projects[p].key() for p in s.project_order()] }
+            s.settings.list.sort = how
+        }
+        .SortThreads(how) => s.settings.list.threads = how
+        .FilterState(x) => flip_in(mut s.settings.list.filter.states, x)
+        .FilterAgent(a) => flip_in(mut s.settings.list.filter.agents, a)
+        .FilterComputer(c) => flip_in(mut s.settings.list.filter.computers, c)
+        .Landed => {
+            s.landed = false
+            let had = std.mem.take(mut s.moving)
+            if had is .Some(m) && s.project_keyed(m.key) is .Some(_) { s.put_project(m.key, m.before) }
+        }
+        .ShowAll => s.settings.list.filter = gush.core.ListFilter {}
+        .CloseOver => if s.moving is .Some(_) { s.moving = .None } else if s.over == .None && s.pick is .Some(_) { s.pick = .None } else if s.how_open is .Some(_) { s.how_open = .None } else { s.over = .None }
         .ShowAccounts => {
             s.over = if s.over == .Accounts { .None } else { .Accounts }
             if s.over == .Accounts { for a in s.menu_agents() { s.asks.push(.Account { ask: .Look { agent: a } }) } }
@@ -747,7 +780,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .SetOpens(o) => s.settings.opens = o
         .SetUpdates(u) => s.settings.updates = u
         .LookForUpdate => s.look_for_update()
-        .NotNow => { s.updates.said = .None; s.updates.asked = false }
+        .CloseToast(key) => s.close_toast(key)
         .GetUpdate => { s.updates.said = .None; s.updates.asked = true; s.updates.failed = ""; s.swap.now = true; s.get_update() }
         .SwitchNow => { s.swap.now = true; s.swap.again_ms = 0 }
         .GoBack => s.go_back()
@@ -1133,3 +1166,6 @@ priv fn State.flip(mut s: State, what: EnvSwitch) {
     }
     s.projects[s.site_of].site.environments[at] = move e
 }
+
+/// Puts something in a list, or takes it out again.
+priv fn flip_in<T: Eq + Clone>(mut all: Vec<T>, one: T) { if all.contains(one) { all.retain({ x => x != one }) } else { all.push(one.clone()) } }

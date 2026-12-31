@@ -4,14 +4,14 @@ namespace gush
 @derive(Copy, Eq)
 pub enum Shade { Ink, Quiet, Faint, OnInk }
 
-pub const ICONS: [str; 70] = [
+pub const ICONS: [str; 71] = [
     "search", "plus", "terminal", "git-branch", "file-diff", "chevron-right", "chevron-down", "chevrons-up-down", "arrow-up",
     "check", "x", "monitor", "laptop", "server", "shield", "gauge", "file-text", "pencil", "globe",
     "external-link", "download", "upload", "database", "folder", "paperclip", "clock", "undo-2", "sun", "moon", "panel-right", "arrow-left",
     "settings", "bot", "network", "bell", "keyboard", "minus", "type", "copy", "arrow-down",
     "agent-claude", "agent-codex", "agent-opencode", "agent-omp", "agent-pi", "agent-antigravity",
     "os-windows", "os-apple", "os-ubuntu", "os-debian", "os-fedora", "os-arch", "os-mint", "os-suse", "os-redhat", "os-nixos", "os-raspberrypi", "os-linux",
-    "pc-desk", "pc-tower", "pc-all-in-one", "pc-mini", "pc-rack", "pc-storage", "cloud", "gamepad", "house", "briefcase", "cpu", "rocket",
+    "pc-desk", "pc-tower", "pc-all-in-one", "pc-mini", "pc-rack", "pc-storage", "cloud", "gamepad", "house", "briefcase", "cpu", "rocket", "list-filter",
 ]
 
 pub const ICON_PT: f32 = 16.0

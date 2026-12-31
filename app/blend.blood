@@ -81,7 +81,7 @@ pub fn State.beat(mut s: State, host: u64) -> Option<u64> needs { ui.WindowHost,
         s.system_dark = system_dark()
     }
     if !s.has_beat() { return .None }
-    let rest = if s.live && (s.any_working() || s.choosing || !s.trouble.is_empty()) { NEWS_MS } else { REST_MS }
+    let rest = if s.live && (s.any_working() || s.choosing || !s.trouble.is_empty() || !s.toasts.is_empty()) { NEWS_MS } else { REST_MS }
     let used = being_used(host)
     // Someone who works in another window still glances at who's busy here.
     let busy = s.any_working() && !wants_calm() && (used || being_seen(host))

@@ -1,0 +1,77 @@
+namespace gush
+
+priv fn three() -> State {
+    let desk = gush.core.Desk {
+        projects: [gush.core.KeptProject { name: "tide", folder: "/code/tide" }, gush.core.KeptProject { name: "Boat", folder: "/code/boat" }, gush.core.KeptProject { name: "ferry", folder: "/code/ferry" }]
+        threads: [gush.core.KeptThread { id: "a", title: "One", folder: "/code/tide", agent: .Claude }, gush.core.KeptThread { id: "b", title: "Two", folder: "/code/boat", agent: .Codex }, gush.core.KeptThread { id: "c", title: "Three", folder: "/code/boat", agent: .Codex }, gush.core.KeptThread { id: "d", title: "Four", folder: "/code/ferry", agent: .Claude }]
+        shown: ["a"]
+    }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "Here", system: .Linux, here: true })
+    s.now_ms = 1_000_000
+    s
+}
+
+priv fn order_said(s: State) -> Vec<str> { [s.projects[p].name.clone() for p in s.listed_projects()] }
+
+test "projects can be sorted in every way" {
+    let s = three()
+    assert order_said(s) == ["tide", "Boat", "ferry"]
+    update(mut s, .SortBy(.Name))
+    assert order_said(s) == ["Boat", "ferry", "tide"]
+    update(mut s, .SortBy(.Most))
+    assert order_said(s)[0] == "Boat"
+    update(mut s, .SortBy(.Newest))
+    assert order_said(s) == ["ferry", "Boat", "tide"]
+    s.threads[3].at_ms = 900
+    s.threads[0].at_ms = 500
+    update(mut s, .SortBy(.Recent))
+    assert order_said(s) == ["ferry", "tide", "Boat"]
+    s.threads[2].status = .NeedsYou
+    update(mut s, .SortBy(.Needs))
+    assert order_said(s)[0] == "Boat"
+}
+
+test "a dragged project stays where it's put, and the rest keeps the order it was seen in" {
+    let s = three()
+    update(mut s, .SortBy(.Name))
+    s.put_project("/code/tide", .Some("/code/ferry"))
+    assert s.settings.list.sort == .Own && order_said(s) == ["Boat", "tide", "ferry"]
+    s.put_project("/code/boat", .None)
+    assert order_said(s) == ["tide", "ferry", "Boat"]
+    s.step_project(1, true)
+    assert order_said(s) == ["tide", "Boat", "ferry"]
+    s.step_project(0, false)
+    assert order_said(s) == ["Boat", "tide", "ferry"]
+    // Another order for a while doesn't lose it.
+    update(mut s, .SortBy(.Name))
+    update(mut s, .SortBy(.Own))
+    assert order_said(s) == ["Boat", "tide", "ferry"]
+}
+
+test "where a dragged project lands depends on the middle of the others" {
+    let others: Vec<(u64, f32, f32)> = [(4, 100.0, 50.0), (7, 150.0, 200.0)]
+    assert lands_before(110.0, others) == .Some(4) && lands_before(130.0, others) == .Some(7) && lands_before(240.0, others) == .Some(7) && lands_before(260.0, others) is .None
+}
+
+test "letting go of a project doesn't fold it, and Escape puts it back" {
+    let s = three()
+    s.moving = .Some(Moving { key: "/code/tide", before: .None, y: 0.0, held: 0.0, full: 54.0 })
+    let was = s.projects[0].folded
+    update(mut s, .Fold(0))
+    assert s.projects[0].folded == was
+    update(mut s, .CloseOver)
+    assert s.moving is .None && order_said(s) == ["tide", "Boat", "ferry"]
+}
+
+test "a filter leaves projects out that have nothing to show" {
+    let s = three()
+    s.threads[1].status = .Working
+    update(mut s, .FilterState(.Working))
+    assert order_said(s) == ["Boat"] && s.listed_in(1).len() == 1
+    update(mut s, .FilterAgent(.Claude))
+    assert order_said(s).is_empty()
+    update(mut s, .FilterAgent(.Claude))
+    assert order_said(s) == ["Boat"]
+    update(mut s, .ShowAll)
+    assert order_said(s).len() == 3
+}

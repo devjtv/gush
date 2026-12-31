@@ -361,3 +361,20 @@ keychain on a Mac, locked for the account on Windows, and in a file only the use
 - It isn't a wall: an agent with full access runs as the user, and could ask as well.
 - `python tools/keys_check.py out/gush.exe` tries it all with made-up passwords.
 
+## Messages in the corner
+
+`State.toast(Toast { key, title, … })` in `app/toast.blood` is the one way to say something briefly. The same `key` replaces what was
+there. With `stays_ms` it goes by itself, but its time only runs once someone has used the window since, so nothing is missed while
+nobody is there. What must be answered has buttons and no `stays_ms`.
+
+## Starting things on a Mac
+
+macOS keeps an app's icon in the Dock, dimmed, for as long as anything the app started is still there. So the engine and the window
+that takes over are started by launchd (`engine/apart.blood`), and belong to nobody. The job has to say `Interactive`: without it
+macOS holds back what it starts, and answers come in many times slower. Over ssh nothing changes, since nothing there is part of an app.
+The checks over ssh therefore don't use it. To try it there: `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY out/gush-standin check …`.
+
+## A press on something that goes away
+
+Blood forgets which button is held when what was pressed isn't drawn any more. Dragging a project (`app/listing.blood`) takes its row
+out of the list, so the window's loop looks for the button coming up itself.

@@ -1,0 +1,63 @@
+/// The order of the list at the left, and which threads are in it.
+namespace gush.core
+
+/// The order of the projects. In `Own` they stay where someone put them.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Sort { Own, Recent, Needs, Name, Most, Newest }
+
+pub const SORTS: [Sort; 6] = [.Own, .Recent, .Needs, .Name, .Most, .Newest]
+
+pub fn Sort.title(s: Sort) -> str {
+    match s { .Own => "My own order", .Recent => "Last used", .Needs => "Needs you first", .Name => "Name", .Most => "Most threads", .Newest => "Newest first" }
+}
+
+/// The order of the threads in a project.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum ThreadSort { Started, Recent, Needs }
+
+pub const THREAD_SORTS: [ThreadSort; 3] = [.Started, .Recent, .Needs]
+
+pub fn ThreadSort.title(s: ThreadSort) -> str { match s { .Started => "Started", .Recent => "Last used", .Needs => "Needs you" } }
+
+/// What a thread can be filtered by. Finished stands for an answer nobody has looked at.
+pub const SHOWN: [Status; 3] = [.Working, .NeedsYou, .Finished]
+
+pub fn shown_title(s: Status) -> str { match s { .Working => "Working", .NeedsYou | .Failed => "Needs you", .Finished => "New answer", .Idle => "Quiet" } }
+
+/// Which threads are in the list. Within one kind any of them will do, and an empty kind leaves nothing out.
+@derive(Eq, std.Show, std.Json)
+pub struct ListFilter { pub states: Vec<Status> = [], pub agents: Vec<Agent> = [], pub computers: Vec<str> = [] }
+
+pub fn ListFilter.is_on(f: ListFilter) -> bool { !f.states.is_empty() || !f.agents.is_empty() || !f.computers.is_empty() }
+
+pub fn ListFilter.takes(f: ListFilter, status: Status, agent: Agent, computer: str) -> bool {
+    // One that failed waits for someone just as much.
+    let state: Status = if status == .Failed { .NeedsYou } else { status }
+    (f.states.is_empty() || f.states.contains(state)) && (f.agents.is_empty() || f.agents.contains(agent)) && (f.computers.is_empty() || f.computers.contains(computer))
+}
+
+/// How much something wants to be looked at. Less comes first.
+pub fn need(s: Status) -> u64 { match s { .NeedsYou => 0, .Failed => 1, .Finished => 2, .Working => 3, .Idle => 4 } }
+
+@derive(Eq, std.Show, std.Json)
+pub struct Listing {
+    pub sort: Sort = .Own
+    pub threads: ThreadSort = .Started
+    pub filter: ListFilter = ListFilter {}
+    /// Projects in someone's own order, by `Project.key`. One that isn't in it comes after those that are.
+    pub order: Vec<str> = []
+}
+
+/// What a project is called in an order that's kept. Names change, folders hardly ever do.
+pub fn Project.key(p: Project) -> str { if !p.folder.is_empty() { return p.folder.clone() }; if p.places.is_empty() { p.name.clone() } else { "${p.places[0].on}:${p.places[0].folder}" } }
+
+/// `keys` with `moved` right before `before`, or at the end without one.
+pub fn moved_to(keys: Vec<str>, moved: str, before: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys {
+        if before == .Some(k.clone()) && k != moved { out.push(moved.clone()) }
+        if k != moved { out.push(k.clone()) }
+    }
+    if !out.contains(moved) { out.push(moved.clone()) }
+    out
+}

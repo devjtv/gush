@@ -104,7 +104,7 @@ pub struct Swap {
 
 pub fn settings_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("preferences").child("body").child("part") }
 
-pub fn list_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("side").child("lists").child("list") }
+pub fn list_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("side").child("over").child("lists").child("list") }
 
 /// Nothing is open or half done that a new window couldn't carry on with.
 pub fn State.is_settled(s: State) -> bool {

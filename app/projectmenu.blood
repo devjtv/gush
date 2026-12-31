@@ -28,6 +28,11 @@ fn State.project_lines(s: State, at: u64) -> Vec<MenuLine> {
     if s.chooses || !s.live { out.push(MenuLine { does: .ProjectDo(.Picture), icon: "upload", says: "Choose a picture" }) }
     if !p.picture.is_empty() { out.push(MenuLine { does: .ProjectDo(.Found), icon: "undo-2", says: "Use the logo in its folder" }) }
     if p.picture != gush.core.ITS_LETTERS { out.push(MenuLine { does: .ProjectDo(.Letters), icon: "type", says: "Use its letters, ${gush.core.letters(p.name)}" }) }
+    let rows = s.listed_projects()
+    if rows.find_index({ r => r == at }) is .Some(i) {
+        if i > 0 { out.push(MenuLine { does: .ProjectDo(.Up), icon: "arrow-up", says: "Move up" }) }
+        if i + 1 < rows.len() { out.push(MenuLine { does: .ProjectDo(.Down), icon: "arrow-down", says: "Move down" }) }
+    }
     if p.awake && !s.has_open(at) { out.push(MenuLine { does: .ProjectDo(.Sleep), icon: "moon", says: "Put to sleep" }) }
     // One with threads stays: its chats belong to it.
     if !s.threads.any({ t => t.project == at }) { out.push(MenuLine { does: .ProjectDo(.TakeOut), icon: "x", says: if s.menu.sure { "Click again to take it out" } else { "Take out of the list" }, bad: s.menu.sure }) }
@@ -46,6 +51,8 @@ pub fn State.project_do(mut s: State, what: ProjectDo) {
         .Letters => s.projects[at].picture = gush.core.ITS_LETTERS.clone()
         .Found => s.projects[at].picture = ""
         .Sleep => s.projects[at].awake = false
+        .Up => s.step_project(at, true)
+        .Down => s.step_project(at, false)
         .TakeOut => {
             if s.threads.any({ t => t.project == at }) { return }
             if !s.menu.sure { s.menu.sure = true; return }

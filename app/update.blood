@@ -7,7 +7,7 @@ priv const LOOK_EVERY_MS: u64 = 15 * 60_000
 /// How far down the settings the rows about it are.
 pub const UPDATES_AT: f32 = 700.0
 /// How long it says that something happened.
-priv const TOLD_MS: u64 = 9000
+priv const TOLD_MS: u64 = 10_000
 /// A question stays until it's answered.
 priv const ASKS_MS: u64 = 31_536_000_000
 
@@ -35,8 +35,6 @@ pub struct Updating {
     pub said: Option<Told> = .None
     /// Someone said yes to this update, so the card shows how it goes.
     pub asked: bool = false
-    /// What the card last showed, while it fades away.
-    pub last: Card = .Asks
 }
 
 /// Said in the corner.
@@ -57,7 +55,6 @@ priv fn State.is_placed(s: State) -> bool { !s.swap.placed.is_empty() && s.swap.
 
 /// Called whenever the window has a moment.
 pub fn State.look_after_updates(mut s: State) {
-    if s.card() is .Some(c) { s.updates.last = c }
     if s.updates.off || !s.live || s.swap.arriving is .Some(_) { return }
     if s.updates.next_ms == 0 { s.updates.next_ms = s.now_ms + FIRST_LOOK_MS }
     if s.updates.doing != .Nothing { return }
@@ -138,7 +135,7 @@ pub fn State.update_ran(mut s: State, words: Vec<str>, good: bool, said: str) {
 pub fn State.say_updated(mut s: State, from: str) {
     if from == gush.core.VERSION { return }
     s.updates.asked = false
-    s.updates.said = .Some(Told { version: gush.core.VERSION, done: true, until_ms: s.now_ms + TOLD_MS })
+    s.updates.said = .Some(Told { version: gush.core.VERSION, done: true, until_ms: s.now_ms + ASKS_MS })
     // So what's new is there when someone asks for it.
     s.updates.next_ms = s.now_ms
 }
@@ -196,7 +193,7 @@ pub enum Card { Asks, Works, Done, Failed }
 
 pub fn State.card(s: State) -> Option<Card> {
     let u = s.updates
-    if u.said is .Some(t) && t.done && s.now_ms < t.until_ms { return .Some(Card.Done) }
+    if u.said is .Some(t) && t.done { return .Some(Card.Done) }
     if u.asked {
         if u.doing == .Getting || s.is_placed() { return .Some(Card.Works) }
         if !u.trouble.is_empty() { return .Some(Card.Failed) }
@@ -205,93 +202,22 @@ pub fn State.card(s: State) -> Option<Card> {
     .None
 }
 
-const NOTE_W: f32 = 336.0
-priv const NOTE_PAD: f32 = 14.0
-priv const NOTE_ICON: f32 = 40.0
-priv const NOTE_LINE: f32 = 18.0
-
-/// At most two lines of it, the second cut off when there's more.
-priv fn two_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> Vec<str> {
-    let first = ""
-    let words = text.split(" ")
-    for i in 0..words.len() {
-        let next = if first.is_empty() { words[i].clone() } else { "$first ${words[i]}" }
-        if !first.is_empty() && v.measure_text(next, font) > room { return [first, fit(mut v, std.text.join(words[i..words.len()].to_vec(), " "), font, room)] }
-        first = next
-    }
-    [first]
-}
-
-/// How far up the card starts, so it never lies on a message box.
-priv fn State.card_up(s: State, mut v: ui.View<Msg>, w: f32) -> f32 {
-    let lay = s.layout(w)
-    if s.page != .Threads || lay.panel > 0.0 || lay.count == 0 { return 16.0 }
-    let read = read_w(lay.each)
-    if (lay.each - read) / 2.0 >= NOTE_W + 24.0 { return 16.0 }
-    let side = lay.first + lay.count - 1
-    16.0 + line_h(s, mut v, s.threads[s.panes[side]], side, read) + 40.0
-}
-
-/// A new version: asking about it, getting it, and that it's there. In the lower right corner, out of the way of what's read.
-pub fn update_card(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let l = s.look
-    let now = s.card()
-    let seen = std.f32.clamp(v.spring("update-seen", if now is .Some(_) { 1.0 } else { 0.0 }, MOVE), 0.0, 1.0)
-    if seen < 0.01 { return }
-    let kind = now ?? s.updates.last
-    let back = l.tint(l.raised, if l.dark { 0.06 } else { 0.0 })
-    let small = ui.Font.sized(12.5, TEXT)
-    let version = if kind == .Done { gush.core.VERSION } else { s.updates.newest.clone() }
-    let title = match kind { .Asks => "Gush $version is out", .Works => "Updating to $version", .Done => "Updated to $version", .Failed => "Gush couldn't update" }
+/// What the card says, and what can be done about it.
+pub fn State.update_toast(s: State, kind: Card) -> Toast {
     let news: Vec<str> = if kind == .Done { s.updates.mine.clone() } else { gush.core.all_lines(s.updates.news) }
-    let about = match kind { .Asks | .Done => if news.is_empty() { "" } else { news[0].clone() }, .Works => "Everything stays open, and your agents carry on.", .Failed => s.updates.trouble.clone() }
-    let room = NOTE_W - 2.0 * NOTE_PAD - NOTE_ICON - 12.0
-    let lines: Vec<str> = if about.is_empty() { [] } else { two_lines(mut v, about, small, room) }
-    let up = v.spring("update-up", s.card_up(mut v, w), MOVE)
-    let whole = v.style(ui.Style { overlay: true, opacity: seen, blocks_input: false })
-    let box = v.style(ui.Style { bg: .Some(back), radius: 14.0, border_w: 1.0, border: .Some(l.tint(back, 0.10)), overlay: true, blocks_input: now is .Some(_), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 } })
-    let name = v.style(ui.Style { font: ui.Font.sized(14.0, TEXT_BOLD), color: .Some(l.ink), overlay: true })
-    let quiet = v.style(ui.Style { font: small, color: .Some(if kind == .Failed { l.failed } else { l.quiet }), overlay: true })
-    let buttons = kind != .Works && !(kind == .Done && news.is_empty())
-    let tall = 2.0 * NOTE_PAD + std.num.max(NOTE_ICON, 22.0 + lines.len().to_f32() * NOTE_LINE) + (if buttons { 32.0 + 12.0 } else if kind == .Works { 3.0 + 14.0 } else { 0.0 })
-    v.col("update-card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets { left: w - NOTE_W - 16.0 + 24.0 * (1.0 - seen), top: h - tall - up, right: 0.0, bottom: 0.0 }, style: whole }) { mut v =>
-        v.col("box", ui.Box { w: .Fixed { pt: NOTE_W }, h: .Fixed { pt: tall }, pad: ui.Insets.all(NOTE_PAD), style: box }) { mut v =>
-            v.row("top", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-                let at = s.icon_at()
-                if at < s.art.apps.len() { v.image_styled("moon", ui.Size { w: NOTE_ICON, h: NOTE_ICON }, s.art.apps[at], v.style(ui.Style { overlay: true })); v.decorative() }
-                else { v.spacer("moon", .Fixed { pt: NOTE_ICON }, .Fixed { pt: 1.0 }) }
-                v.col("words", ui.Box { w: .Fill }) { mut v =>
-                    v.row("title", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v => v.text_box("t", title, .Hug, .Hug, name) }
-                    for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed { pt: NOTE_LINE }, align: .Center }) { mut v => v.text_box("l", lines[i], .Hug, .Hug, quiet) } }
-                }
-            }
-            if buttons {
-                v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: BUTTON_GAP }) { mut v =>
-                    v.space()
-                    match kind {
-                        .Asks => {
-                            button(l, mut v, "no", "Not now", false, back, .NotNow)
-                            if !news.is_empty() { button(l, mut v, "news", "What's new", false, back, .ShowNews) }
-                            button(l, mut v, "get", "Update now", true, back, .GetUpdate)
-                        }
-                        .Done => button(l, mut v, "news", "What's new", false, back, .ShowNews)
-                        _ => {
-                            button(l, mut v, "no", "Close", false, back, .NotNow)
-                            button(l, mut v, "get", "Try again", true, back, .GetUpdate)
-                        }
-                    }
-                }
-            } else if kind == .Works {
-                // There's no telling how far it is, so a light goes back and forth.
-                let wide = NOTE_W - 2.0 * NOTE_PAD
-                let part = wide * 0.3
-                let x = (wide - part) * (0.5 - 0.5 * std.f32.cos(s.clock / (RUN_S * 1.6) * 6.2831853))
-                v.stack("bar", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { bg: .Some(l.tint(back, 0.10)), radius: 1.5, overlay: true, clip_children: true }) }) { mut v =>
-                    v.row("run", ui.Box { h: .Fixed { pt: 3.0 }, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
-                        v.rect("p", ui.Box { w: .Fixed { pt: part }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { bg: .Some(l.of(.Working)), radius: 1.5, overlay: true }) })
-                    }
-                }
-            }
+    let more: Vec<ToastButton> = if news.is_empty() { [] } else { [ToastButton { says: "What's new", does: .ShowNews }] }
+    let first = if news.is_empty() { "" } else { news[0].clone() }
+    let close = ToastButton { says: if kind == .Asks { "Not now" } else { "Close" }, does: .CloseToast("update") }
+    let newest = s.updates.newest.clone()
+    match kind {
+        .Asks => {
+            let all: Vec<ToastButton> = [close]
+            for b in more { all.push(b.clone()) }
+            all.push(ToastButton { says: "Update now", does: .GetUpdate, strong: true })
+            Toast { key: "update", title: "Gush $newest is out", about: first, buttons: all }
         }
+        .Works => Toast { key: "update", title: "Updating to $newest", about: "Everything stays open, and your agents carry on.", busy: true }
+        .Failed => Toast { key: "update", title: "Gush couldn't update", about: s.updates.trouble.clone(), bad: true, buttons: [close, ToastButton { says: "Try again", does: .GetUpdate, strong: true }] }
+        .Done => Toast { key: "update", title: "Gush is now ${gush.core.VERSION}", about: if first.is_empty() { "It's up to date." } else { first }, buttons: more, stays_ms: TOLD_MS }
     }
 }

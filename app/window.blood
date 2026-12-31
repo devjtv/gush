@@ -5,6 +5,9 @@ namespace gush
 /// What a chat looked like at the last frame.
 struct Talk { id: ui.Id, thread: str, most: f32 }
 
+/// What the window's system says when a mouse button comes up.
+priv const BUTTON_UP: u32 = 5
+
 /// Nearer to the end than this counts as being there.
 priv const AT_END: f32 = 24.0
 
@@ -17,6 +20,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
     let was_sized = s.sized
     let on_link = false
     let was_at: (f32, f32) = (-1.0, -1.0)
+    let pressed: Option<(f32, f32)> = .None
     while sh.is_open() && !s.swap.over {
         // On a Mac no time passes for a window that isn't shown, so its beats come from here. Older ones don't count any more.
         if std.os.target() is .MacOs && s.swap.arriving is .Some(a) && a.step != .Unseen { s.beats += 1; ui.dispatch_with(mut w, mut s, .Beat(s.beats), draw, on) }
@@ -53,6 +57,10 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         if (w.eph.pointer_x, w.eph.pointer_y) != was_at || !(w.eph.press.is_none()) { s.swap.used_ms = std.num.max(s.swap.used_ms, s.now_ms) }
         if (w.eph.pointer_x, w.eph.pointer_y) != was_at { was_at = (w.eph.pointer_x, w.eph.pointer_y); if mark_pointed(w, mut s) { w.invalidate() } }
         if follow_pick(mut w, mut s, sh.host_handle()) { w.invalidate() }
+        let let_go = false
+        for i in 0..32 { if events.get(i).kind == BUTTON_UP { let_go = true } }
+        if follow_move(mut w, mut s, mut pressed, let_go) { w.invalidate() }
+        if s.landed { ui.dispatch_with(mut w, mut s, .Landed, draw, on) }
         if s.live && follow_drag(w, mut s, sh.host_handle()) { w.invalidate() }
         // Linux may have hidden the window by itself.
         for i in 0..32 { if events.get(i).kind == ui.EV_HIDDEN && ui.WindowHost.set_visible(sh.host_handle(), 1) == 1 { w.invalidate(); break } }

@@ -8,6 +8,7 @@
         --chat --empty                                                      just the window with no projects
         --chat --projects FOLDER...                                         real folders in the list, and what looking at them costs
         --chat --folders                                                    project folders, closing threads, and the system's folder window
+        --chat --list                                                       dragging projects to another place, and sorting them
         --chat --menu                                                       a project's own menu: name, picture and letters
         --chat --models                                                     choosing from 450 models, by hand and by typing
         --chat --writing                                                    a message of many lines, and messages that wait
@@ -103,6 +104,10 @@ def work():
         # Real folders, awake and folded: only looked at, and only in this check's own list.
         them = [os.path.abspath(p) for p in sys.argv[sys.argv.index("--projects") + 1:]]
         json.dump({"projects": [{"name": os.path.basename(p), "folder": p, "awake": True, "folded": True} for p in them]}, open(os.path.join(data, "desk.json"), "w"))
+    if "--list" in sys.argv:
+        them = [os.path.join(data, "code", n) for n in ("ferry", "boat", "tide", "pier")]
+        for p in them: os.makedirs(p)
+        json.dump({"projects": [{"name": os.path.basename(p), "folder": p, "awake": True, "folded": True} for p in them]}, open(os.path.join(data, "desk.json"), "w"))
     if "--old" in sys.argv and not chats: print("the old engine:", subprocess.run([os.path.abspath(sys.argv[sys.argv.index("--old") + 1]), "start"], capture_output=True, text=True).stdout.strip())
     u.SetProcessDpiAwarenessContext(c.c_void_p(-4))
     name = "gush-check-%d" % os.getpid(); desk = u.CreateDesktopW(name, None, None, 0, 0x10000000, None)
@@ -168,6 +173,7 @@ def work():
             elif "--looks" in sys.argv: looks(hwnd, shot, click, text, key)
             elif "--find" in sys.argv: finding(hwnd, shot, click, text, key)
             elif "--empty" in sys.argv: shot("e%d-no-projects" % len(chats)); chats.append(1)
+            elif "--list" in sys.argv: the_list(hwnd, shot, click, drag, key)
             elif "--projects" in sys.argv:
                 if not chats: chats.append(1); time.sleep(9); shot("j1-projects"); cost(shot)
             elif "--size" in sys.argv: sizes(hwnd, shot, click)
@@ -226,6 +232,21 @@ def steps(shot, click, hover, text, key, drag):
 chats = []
 DESK = []
 data_folder = lambda: os.environ["GUSH_DATA"]
+def the_list(hwnd, shot, click, drag, key):
+    """Drags projects to other places, and sorts them. Each folded project is 55 points high, the first one's middle is at 74."""
+    chats.append(1); at = os.path.join(os.environ["GUSH_DATA"], "settings.json")
+    def kept(): time.sleep(0.5); return json.load(open(at, encoding="utf-8")).get("list", {})
+    def order(want, what): got = [os.path.basename(p) for p in kept().get("order", [])]; got == want or fails.append("%s: the order is %s" % (what, got))
+    shot("q0-list"); drag(150, 74, 152, 190); shot("q1-first-dragged-down"); order(["boat", "tide", "ferry", "pier"], "down")
+    drag(150, 239, 150, 60); shot("q2-last-dragged-up"); order(["pier", "boat", "tide", "ferry"], "up")
+    drag(150, 74, 150, 420); order(["boat", "tide", "ferry", "pier"], "to the end")
+    p = lambda x, y: (int(y * SC[0]) << 16) | int(x * SC[0])
+    u.PostMessageW(hwnd, 0x200, 0, p(150, 74)); time.sleep(0.1); u.PostMessageW(hwnd, 0x201, 1, p(150, 74)); time.sleep(0.05)
+    for y in range(80, 180, 10): u.PostMessageW(hwnd, 0x200, 1, p(150, y)); time.sleep(0.03)
+    time.sleep(0.3); shot("q3-in-the-air"); key(0x1B); u.PostMessageW(hwnd, 0x202, 0, p(150, 170)); time.sleep(0.4); shot("q4-escaped"); order(["boat", "tide", "ferry", "pier"], "Escape")
+    a = shot("q5-before-a-click"); click(150, 74, 0.7); a == shot("q6-opened") and fails.append("a click doesn't open a project any more"); click(150, 74, 0.7)
+    click(198, 22, 0.6); shot("q7-menu"); click(80, 188, 0.6); key(0x1B, 0.6); shot("q8-by-name"); kept().get("sort") == "Name" or fails.append("it's sorted by %s" % kept().get("sort"))
+
 real = sys.argv[sys.argv.index("--real") + 1] if "--real" in sys.argv else ""
 def really(shot, click, text, key):
     """A short talk with a real agent: it asks before running a command, gets a yes, and says how it went."""

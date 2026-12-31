@@ -290,7 +290,7 @@ priv fn sites_page(s: State, mut v: ui.View<Msg>, room: f32) {
 priv fn alerts(s: State, mut v: ui.View<Msg>, room: f32) {
     let l = s.look
     let a = s.settings
-    title(l, mut v, "Alerts", "Tell you when you're using another window and an agent…")
+    title(l, mut v, "Alerts", "A message in the corner when an agent you aren't looking at…")
     flip_row(s, mut v, "needs", "Needs you", "", a.tell_needs, room, .FlipAlert(.NeedsYou))
     flip_row(s, mut v, "finished", "Finishes", "", a.tell_finished, room, .FlipAlert(.Finished))
     flip_row(s, mut v, "failed", "Stops with an error", "", a.tell_failed, room, .FlipAlert(.Failed))

@@ -155,6 +155,7 @@ pub struct Settings {
     /// Projects without open threads wait behind one line.
     pub hide_sleeping: bool = true
     pub rows: Rows = Rows {}
+    pub list: Listing = Listing {}
     pub own_copy: bool = true
     pub branch_start: str = "gush/"
     pub push_after_commit: bool = false

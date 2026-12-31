@@ -1,0 +1,80 @@
+namespace gush
+
+priv fn ferry_window() -> State {
+    let desk = gush.core.Desk {
+        projects: [gush.core.KeptProject { name: "ferry", folder: "/code/ferry" }]
+        threads: [gush.core.KeptThread { id: "a", title: "One", folder: "/code/ferry", agent: .Claude }, gush.core.KeptThread { id: "b", title: "Two", folder: "/code/ferry", agent: .Codex }]
+        shown: ["a"]
+    }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "Here", system: .Linux, here: true })
+    s.now_ms = 1_000_000
+    s.list_ready = true
+    s.look_after_toasts()
+    s
+}
+
+test "an agent that's done elsewhere says so, until it's looked at" {
+    let s = ferry_window()
+    s.threads[1].status = .Working
+    s.look_after_toasts()
+    assert s.toasts.is_empty()
+    s.threads[1].status = .Finished
+    s.look_after_toasts()
+    assert s.toasts.len() == 1 && s.toasts[0].title == "Two" && s.toasts[0].about == "Done in ferry"
+    // The one on screen doesn't have to.
+    s.threads[0].status = .Failed
+    s.look_after_toasts()
+    assert s.toasts.len() == 1
+    update(mut s, .Open(1))
+    s.look_after_toasts()
+    assert s.toasts.is_empty()
+}
+
+test "nobody is told what they didn't want to hear, or what was so already" {
+    let s = ferry_window()
+    s.settings.tell_finished = false
+    s.threads[1].status = .Working
+    s.look_after_toasts()
+    s.threads[1].status = .Finished
+    s.look_after_toasts()
+    assert s.toasts.is_empty()
+    let t = ferry_window()
+    t.last_states = []
+    t.threads[1].status = .Failed
+    t.look_after_toasts()
+    assert t.toasts.is_empty()
+}
+
+test "a message's time runs once someone is there to see it" {
+    let s = ferry_window()
+    s.toast(Toast { key: "x", title: "Hello", stays_ms: 5000 })
+    s.now_ms += 3_600_000
+    s.look_after_toasts()
+    assert s.toasts.len() == 1
+    s.swap.used_ms = s.now_ms
+    s.look_after_toasts()
+    s.now_ms += 4000
+    s.look_after_toasts()
+    assert s.toasts.len() == 1
+    s.now_ms += 1500
+    s.look_after_toasts()
+    assert s.toasts.is_empty()
+}
+
+test "after an update there's a message with what's new" {
+    let s = ferry_window()
+    s.updates.mine = ["Boats are blue"]
+    s.say_updated("0.1.0")
+    s.look_after_toasts()
+    assert s.toasts.len() == 1 && s.toasts[0].title.contains(gush.core.VERSION) && s.toasts[0].about == "Boats are blue" && s.toasts[0].buttons.len() == 1
+}
+
+test "trouble stays until it's closed" {
+    let s = ferry_window()
+    s.trouble = "The engine is gone."
+    s.look_after_toasts()
+    assert s.toasts.len() == 1 && s.toasts[0].bad
+    update(mut s, .CloseToast("trouble"))
+    s.look_after_toasts()
+    assert s.toasts.is_empty() && s.trouble.is_empty()
+}

@@ -223,6 +223,7 @@ pub fn State.settle(mut s: State) {
     for i in 0..s.threads.len() {
         if s.threads[i].turn_ms > 0 && s.threads[i].status == .Working { s.threads[i].ran = gush.core.span(s.now_ms - std.num.min(s.now_ms, s.threads[i].turn_ms)) }
     }
+    s.look_after_toasts()
     s.fit_computer()
     s.look_after_projects()
     s.look_after_accounts()
