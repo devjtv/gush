@@ -149,7 +149,12 @@ fn project(s: State, mut v: ui.View<Msg>, at: u64) {
                 v.row("one", ui.Box { h: .Fixed { pt: SMALL_TOOL }, align: .Center, gap: TOOL_GAP }) { mut v =>
                     v.text_box("name", said, .Hug, .Hug, v.style(ui.Style { font, color: .Some(l.ink) }))
                     // The logo stays where it is. Beside the name there's nothing the arrow could push away.
-                    if r.logo { v.row("turn", ui.Box { w: .Fixed { pt: FOLD_W }, h: .Fixed { pt: FOLD_W }, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: if over || p.folded { 1.0 } else { 0.0 }, animate: true, transition: .Curve(TOUCH.enter) }) }) { mut v => arrow(s, mut v, "fold", !p.folded) } }
+                    if r.logo { v.row("turn", ui.Box { w: .Fixed { pt: FOLD_W }, h: .Fixed { pt: FOLD_W }, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: if over || p.folded { 1.0 } else { 0.0 }, animate: true, transition: .Curve(TOUCH.enter) }) }) { mut v =>
+                        // The row brings a project's tabs back. This only folds it.
+                        v.on_click(.Fold(at))
+                        v.describe_label(if p.folded { "Show the threads of ${p.name}" } else { "Fold ${p.name}" })
+                        arrow(s, mut v, "fold", !p.folded)
+                    } }
                 }
                 if under { place_line(s, mut v, at, room) }
             }

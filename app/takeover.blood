@@ -20,6 +20,8 @@ const PLACE_FULL: i32 = 8
 /// How long the window has to be left alone first, how long the new one may take, and how long until it's tried again.
 priv const ALONE_MS: u64 = 4000
 priv const STILL_MS: u64 = 700
+/// After this long nobody is coming back to a menu or to words they selected.
+const LEFT_MS: u64 = 600_000
 priv const LOAD_MS: u64 = 25_000
 priv const WAIT_MS: u64 = 600_000
 priv const SHOW_MS: u64 = 6000
@@ -134,7 +136,16 @@ pub fn State.is_settled(s: State) -> bool {
 priv fn State.is_adding(s: State) -> bool { !s.joining.host.trim().is_empty() || !s.joining.placing.is_empty() || !s.joining.leaving.is_empty() || !s.joining.busy.is_empty() }
 
 /// Whether nobody has touched the window for this long. Someone who asked for the new one doesn't mind that a menu closes.
-pub fn State.is_alone(s: State, ms: u64) -> bool { (if s.swap.now { s.in_the_way().is_empty() } else { s.is_settled() }) && s.now_ms >= s.swap.used_ms + ms }
+pub fn State.is_alone(s: State, ms: u64) -> bool {
+    let free = if s.swap.now { s.in_the_way().is_empty() } else { s.is_settled() || s.now_ms >= s.swap.used_ms + LEFT_MS && !s.is_half_typed() }
+    free && s.now_ms >= s.swap.used_ms + ms
+}
+
+/// Something would be lost with the window. A menu that's open or words that are selected wouldn't be missed.
+priv fn State.is_half_typed(s: State) -> bool {
+    !s.in_the_way().is_empty() || s.naming_thread is .Some(_) || s.renaming is .Some(_) || s.look_of is .Some(_) || s.page == .SiteSettings
+        || s.page == .AddProject && !s.adding.trim().is_empty() || s.page == .Computers && s.is_adding() || s.terms.any({ t => t.leaving })
+}
 
 priv fn cents(x: f32) -> i64 { (x * 100.0).to_i64() }
 

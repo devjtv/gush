@@ -63,7 +63,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
         if !sh.poll_inputs_with(16, mut into, mut w, mut s, ui.OutlineText {}, draw, on) { return }
         // Whoever holds a button down is busy with the window, also without moving.
-        if (w.eph.pointer_x, w.eph.pointer_y) != was_at || !(w.eph.press.is_none()) { s.swap.used_ms = std.num.max(s.swap.used_ms, s.now_ms) }
+        if (w.eph.pointer_x, w.eph.pointer_y) != was_at || !(w.eph.press.is_none()) && std.sys.Clock.now() - used_at < 60_000_000_000 { s.swap.used_ms = std.num.max(s.swap.used_ms, s.now_ms) }
         if (w.eph.pointer_x, w.eph.pointer_y) != was_at { was_at = (w.eph.pointer_x, w.eph.pointer_y); if mark_pointed(w, mut s) { w.invalidate() } }
         if follow_pick(mut w, mut s, sh.host_handle()) { w.invalidate() }
         for i in 0..32 { let k = events.get(i).kind; if k != 0 && k != ui.engine.EV_TICK { used_at = std.sys.Clock.now(); break } }

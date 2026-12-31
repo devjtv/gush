@@ -147,3 +147,20 @@ test "a version someone went back from stays away" {
     s.look_after_updates()
     assert s.commands.is_empty()
 }
+
+test "what was left open for a long time doesn't hold an update back, half-typed names do" {
+    let s = sample(Look.graphite())
+    s.swap.used_ms = s.now_ms - LEFT_MS + 1000
+    s.over = .Search
+    assert !s.is_alone(4000)
+    s.swap.used_ms = s.now_ms - LEFT_MS
+    assert s.is_alone(4000)
+    s.over = .None
+    s.page = .AddProject
+    assert s.is_alone(4000)
+    s.adding = "C:\\Sites"
+    assert !s.is_alone(4000)
+    s.page = .Threads
+    s.naming_thread = .Some((s.threads[0].id.clone(), "Low"))
+    assert !s.is_alone(4000)
+}
