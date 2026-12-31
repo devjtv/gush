@@ -476,7 +476,7 @@ fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) nee
             h.say(conn, .Status { status })
         },
         .Models { agent } => h.tell_models(conn, agent, std.sys.Clock.now()),
-        .Projects { folders, open } => h.want_projects(conn, folders, open),
+        .Projects { folders, open, faces } => h.want_projects(conn, ProjectWant { conn, folders: folders.clone(), open: open.clone(), faces: faces.clone() }),
         .Past { folder } => h.want_past<T>(folder),
         .Files { folder } => h.want_files(conn, folder),
         .Find { name, address } => h.want_project(conn, .Find { name: name.clone(), address: address.clone(), near: h.near_projects() }),

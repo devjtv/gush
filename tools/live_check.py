@@ -1029,6 +1029,8 @@ def folders(desk, hwnd, shot, click, hover, text, key):
         if box: u.PostMessageW(box[0], 0x10, 0, 0); time.sleep(1.5)
         else: fails.append("the folder window didn't open a second time")
         shot("p3b-closed-it"); has(["alpha", "beta", "elsewhere", "gamma"], "after closing the folder window")
+        # Projects that are in the list already have their logos on this page too.
+        click(800, 173, 0.3); text("a"); time.sleep(0.4); shot("p3e-known"); key(0x08, 0.6)
         click(100, 99, 0.8)
     # A folder that holds many: it asks, and takes them all as one line.
     for n in ("one", "two", "three"): os.makedirs(os.path.join(home, "sites", n, ".git"))

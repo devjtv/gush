@@ -85,9 +85,13 @@ pub fn add_project(s: State, mut v: ui.View<Msg>, width: f32) {
                     // The arrows and the pointer move the same mark, so only one is ever lit.
                     let on = s.marked && i == s.page_at()
                     let lit = v.style(ui.Style { radius: 9.0, bg: if on { .Some(l.tint(l.sheet, 0.06)) } else { .None } })
-                    v.row_ix(i, ui.Box { h: .Fixed { pt: FOUND_H }, align: .Center, gap: 11.0, pad: ui.Insets { left: 17.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: lit }) { mut v =>
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: FOUND_H }, align: .Center, gap: 9.0, pad: ui.Insets { left: 15.0, top: 0.0, right: 10.0, bottom: 0.0 }, style: lit }) { mut v =>
                         v.on_click(.AddFound(i))
-                        icon(s, mut v, "i", "folder", .Quiet)
+                        // As wide as the icons above it, so all names begin at one line. A logo is larger, and has the same middle.
+                        v.row("face", ui.Box { w: .Fixed { pt: FACE_W }, align: .Center, justify: .Center }) { mut v =>
+                            if c.known is .Some(p) { logo(s, mut v, "i", p, FACE_W) }
+                            else if !folder_logo(s, mut v, "i", c.path, FACE_W) { icon(s, mut v, "i", "folder", .Quiet) }
+                        }
                         v.col("w", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                             v.text("n", c.name, name)
                             v.text("p", if c.known is .Some(_) { "Already in your list" } else { fit_end(mut v, c.path, ui.Font.sized(12.5, TEXT), read - 140.0) }, path)

@@ -104,7 +104,9 @@ pub struct State {
     /// Long messages of yours that show all of themselves, by thread and place.
     pub opened: Vec<(u64, u64)> = []
     /// The projects the engine was last asked to look at, and the one whose page was open. None when it has to be asked anew.
-    pub looked_after: Option<(Vec<str>, str)> = .None
+    pub looked_after: Option<(Vec<str>, Vec<str>)> = .None
+    /// Folders that can be added and whose logo was asked for, while the page for that is open.
+    pub faces: Vec<str> = []
     /// Logos that came in and aren't drawn yet, and a page or folder to open outside Gush.
     pub new_logos: Vec<gush.core.Logo> = []
     pub open_link: str = ""

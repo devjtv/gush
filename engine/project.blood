@@ -38,11 +38,14 @@ struct Watched {
     busy: Vec<Visit> = []
 }
 
+/// What a window asked for: the folders, the one whose page is open, and those it only wants the logo of.
+@derive(Eq)
+struct ProjectWant { conn: u64, folders: Vec<str>, open: str = "", faces: Vec<str> = [] }
+
 @derive(Eq)
 struct Projects {
     seen: Vec<Watched> = []
-    /// What every window asked for: its connection, the folders, and the one whose page is open.
-    wants: Vec<(u64, Vec<str>, str)> = []
+    wants: Vec<ProjectWant> = []
     heads_ns: u64 = 0
     heads_busy: bool = false
     slow: u64 = 0
@@ -248,26 +251,29 @@ pub fn logos_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
 
 // The engine's side
 
-fn Hub.want_projects(mut h: Hub, conn: u64, folders: Vec<str>, open: str) {
+fn Hub.want_projects(mut h: Hub, conn: u64, want: ProjectWant) {
     let had: Vec<str> = []
-    for w in h.projects.wants { if w.0 == conn { had = w.1.clone() } }
-    h.projects.wants = [(w.0, w.1.clone(), w.2.clone()) for w in h.projects.wants if w.0 != conn && h.conns[w.0].is_open()]
-    h.projects.wants.push((conn, folders.clone(), open.clone()))
-    for f in folders {
+    for w in h.projects.wants { if w.conn == conn { had = w.folders.clone(); for f in w.faces { if !want.folders.contains(f) { had.push(f.clone()) } } } }
+    h.projects.wants = [w.clone() for w in h.projects.wants if w.conn != conn && h.conns[w.conn].is_open()]
+    h.projects.wants.push(want.clone())
+    let all = want.folders.clone()
+    for f in want.faces { if !all.contains(f) { all.push(f.clone()) } }
+    for f in all {
         if h.projects.seen.any({ s => s.look.folder == f }) {
             if had.contains(f) { continue }
             for s in h.projects.seen.clone() {
                 if s.look.folder != f { continue }
-                h.say(conn, .Project { look: s.look.clone() })
+                if want.folders.contains(f) { h.say(conn, .Project { look: s.look.clone() }) }
                 if s.logo is .Some(l) { h.say(conn, .Logo { logo: l.clone() }) }
             }
-        } else {
-            h.projects.seen.push(Watched { look: gush.core.ProjectLook { folder: f.clone() } })
-            h.projects.heads_ns = 0
-        }
+        } else { h.projects.seen.push(Watched { look: gush.core.ProjectLook { folder: f.clone() } }) }
+        if want.folders.contains(f) { h.projects.heads_ns = 0 }
     }
-    h.projects.seen.retain({ s => h.projects.wants.any({ w => w.1.contains(s.look.folder) }) })
+    h.projects.seen.retain({ s => h.projects.wants.any({ w => w.folders.contains(s.look.folder) || w.faces.contains(s.look.folder) }) })
 }
+
+/// Nobody asked for more than its logo.
+priv fn Hub.only_face(h: Hub, folder: str) -> bool { !h.projects.wants.any({ w => w.folders.contains(folder) }) }
 
 /// Someone chose another picture for it.
 fn Hub.picture_changed(mut h: Hub, folder: str) { for s in mut h.projects.seen { if gush.core.same_folder(s.look.folder, folder) { s.logo = .None } } }
@@ -280,11 +286,13 @@ fn Hub.something_changed(mut h: Hub, folder: str, pushed: bool) {
     for s in mut h.projects.seen { if s.look.folder == folder { s.counts_ns = 0; if pushed { s.pulls_ns = 0 } } }
 }
 
-priv fn Hub.is_page_open(h: Hub, folder: str) -> bool { h.projects.wants.any({ w => w.2 == folder }) }
+priv fn Hub.is_page_open(h: Hub, folder: str) -> bool { h.projects.wants.any({ w => w.open == folder }) }
 
 /// When a slow look at a folder is due, by kind.
 priv fn Hub.due_of(h: Hub, s: Watched, what: Visit) -> Option<u64> {
     if s.busy.contains(what) { return .None }
+    // Of a folder that may be added its logo is enough, and once.
+    if h.only_face(s.look.folder) { return if what == .Logo && s.logo is .None { .Some(0) } else { .None } }
     let page = h.is_page_open(s.look.folder)
     match what {
         .Logo => .Some(if s.logo is .None || s.logo_ns == 0 { 0 } else { s.logo_ns + LOGO_NS }),
@@ -298,7 +306,7 @@ fn Hub.next_visit(mut h: Hub, now: u64) -> Option<ProjectJob> {
     if h.stopping || !h.watched() || h.projects.seen.is_empty() { return .None }
     if !h.projects.heads_busy && (h.projects.heads_ns == 0 || now >= h.projects.heads_ns + HEADS_NS) {
         h.projects.heads_busy = true
-        return .Some(ProjectJob { what: .Heads, folders: [s.look.folder.clone() for s in h.projects.seen], env: [] })
+        return .Some(ProjectJob { what: .Heads, folders: [s.look.folder.clone() for s in h.projects.seen if !h.only_face(s.look.folder)], env: [] })
     }
     if h.projects.slow >= SLOW { return .None }
     for what in [Visit.Logo, .Counts, .Pulls] {

@@ -190,7 +190,8 @@ pub fn State.hear(mut s: State, news: Vec<gush.link.FromEngine>) {
             }
             .Models { list } => s.take_models(list)
             .Project { look } => for p in mut s.projects { if p.folder == look.folder { p.look = look.clone(); s.met = true } }
-            .Logo { logo } => s.new_logos.push(logo.clone())
+            // One that was asked for on a page that's closed by now would only take up room.
+            .Logo { logo } => if s.faces.contains(logo.folder) || s.projects.any({ p => p.folder == logo.folder }) { s.new_logos.push(logo.clone()) }
             .Past { list } => s.take_past(list)
             .Files { list } => s.take_files("", list)
             .Machine { about } => s.machines.insert(s.computers[0].name.clone(), about.clone())
@@ -251,8 +252,9 @@ pub fn State.settle(mut s: State) {
 /// Tells the engine which projects to keep an eye on: the ones that aren't asleep.
 fn State.look_after_projects(mut s: State) {
     if s.engine_old { return }
-    let want: (Vec<str>, str) = ([s.projects[p].folder.clone() for p in 0..s.projects.len() if !s.is_asleep(p) && !s.projects[p].folder.is_empty()], "")
+    s.want_faces()
+    let want: (Vec<str>, Vec<str>) = ([s.projects[p].folder.clone() for p in 0..s.projects.len() if !s.is_asleep(p) && !s.projects[p].folder.is_empty()], s.faces.clone())
     if s.looked_after is .Some(had) && had == want { return }
-    s.asks.push(.Projects { folders: want.0.clone(), open: want.1.clone() })
+    s.asks.push(.Projects { folders: want.0.clone(), faces: want.1.clone() })
     s.looked_after = .Some(want)
 }

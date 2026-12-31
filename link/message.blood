@@ -34,8 +34,8 @@ pub enum ToEngine {
     /// Every window gets a list whenever it changes.
     Models { agent: Option<gush.core.Agent> }
     /// The folders this window wants to know about, all of them each time. `open` is the one whose page is open, so
-    /// everything about it is looked at now.
-    Projects { folders: Vec<str>, open: str = "" }
+    /// everything about it is looked at now. `faces` are folders of which it only wants the logo, such as ones that can be added.
+    Projects { folders: Vec<str>, open: str = "", faces: Vec<str> = [] }
     /// Asks for the chats agents had in this folder before, also outside Gush. Each agent's list comes by itself.
     Past { folder: str }
     /// Asks for the files in a folder, for naming one in a message.

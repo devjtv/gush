@@ -149,6 +149,21 @@ pub fn State.candidates(s: State) -> Vec<Candidate> {
     [all[o.1].1.clone() for o in order]
 }
 
+/// The most folders whose logo is asked for. There's room for only so many.
+priv const FACES: u64 = 40
+
+/// Which folders the page for adding shows and aren't projects yet. They add up while it's open, so no logo is looked for twice.
+fn State.want_faces(mut s: State) {
+    if s.page != .AddProject {
+        for f in std.mem.take(mut s.faces) { if !s.projects.any({ p => p.folder == f }) { s.art.logos.drop(f) } }
+        return
+    }
+    for c in s.candidates() {
+        if s.faces.len() >= FACES { return }
+        if c.known is .None && !s.faces.contains(c.path) { s.faces.push(c.path.clone()) }
+    }
+}
+
 /// Whether what's typed is a place rather than part of a name.
 pub fn is_path(text: str) -> bool { text.contains("/") || text.contains("\\") || text.starts_with("~") || (text.len() > 1 && text.byte(1) == ':') }
 

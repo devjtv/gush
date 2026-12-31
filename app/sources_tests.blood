@@ -285,3 +285,20 @@ test "a folder without any git is taken whole, and one with git only when asked"
     update(mut s, .FlipEvery(1))
     assert names(s) == "ferry shop blog rush"
 }
+
+test "logos are asked for of folders that can be added, once, and make room again" {
+    let s = sample(Look.graphite())
+    s.live = true
+    s.page = .AddProject
+    s.found = [("boat", "/code/boat"), ("tide", "/code/tide")]
+    s.look_after_projects()
+    let asked = s.asks.len()
+    assert s.asks[asked - 1] is .Projects { faces, folders, .. } && faces == ["/code/boat", "/code/tide"] && !folders.contains("/code/boat")
+    // Typing asks for nothing twice.
+    s.adding = "boat"
+    s.look_after_projects()
+    assert s.asks.len() == asked
+    s.page = .Threads
+    s.look_after_projects()
+    assert s.faces.is_empty() && s.asks[s.asks.len() - 1] is .Projects { faces, .. } && faces.is_empty()
+}
