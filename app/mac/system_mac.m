@@ -33,6 +33,47 @@ uint32_t gush_mac_used(uint64_t host) {
     }
 }
 
+// The top strip. The system moves a window by everything up there, also by a tab that's being dragged. So the window can
+// only be moved while the pointer is over an empty part of the strip.
+enum { SPOTS = 256 };
+static struct { float at[SPOTS * 4]; uint32_t n; double wide, high; } strip;
+static __weak NSWindow *stripped = nil;
+
+static void hold_still(NSPoint at) {
+    NSWindow *window = stripped;
+    if (window == nil || strip.wide <= 0.0) return;
+    NSSize all = window.contentView.frame.size;
+    double k = all.width / strip.wide;
+    if (k <= 0.0) return;
+    double x = at.x / k, y = (all.height - at.y) / k;
+    BOOL moves = y < strip.high;
+    for (uint32_t i = 0; moves && i < strip.n; i++) {
+        const float *b = &strip.at[i * 4];
+        if (x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3]) moves = NO;
+    }
+    if (window.movable != moves) window.movable = moves;
+}
+
+void gush_mac_strip(uint64_t host, float wide, float high, const float *buttons, uint32_t count) {
+    @autoreleasepool {
+        NSWindow *window = (__bridge NSWindow *)blood_mac_nswindow(host);
+        if (window == nil) return;
+        strip.n = count < SPOTS ? count : SPOTS;
+        if (strip.n > 0) memcpy(strip.at, buttons, strip.n * 4 * sizeof(float));
+        strip.wide = wide;
+        strip.high = high;
+        stripped = window;
+        static id ears = nil;
+        // It has to be settled before a press, and nothing may be drawn between a move and that.
+        if (ears == nil) ears = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *e) {
+            if (e.window == stripped && e.window != nil) hold_still(e.locationInWindow);
+            return e;
+        }];
+        // A tab can also turn up under a pointer that's at rest. What was begun with a button down goes on as it is.
+        if ((NSEvent.pressedMouseButtons & 1u) == 0) hold_still(window.mouseLocationOutsideOfEventStream);
+    }
+}
+
 enum { NOTHING, OPEN, CHOSEN, CLOSED };
 static int state = NOTHING;
 static NSString *chosen = nil;

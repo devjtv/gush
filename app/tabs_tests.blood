@@ -149,3 +149,19 @@ test "an update leaves the tabs as they were" {
     update(mut t, .CloseTab(.None))
     assert t.panes == [1, 2] && t.focus == s.focus
 }
+
+test "no part of a tab moves the window, and the empty strip beside them does" {
+    let s = two_projects()
+    update(mut s, .OpenInTab(1))
+    update(mut s, .OpenInTab(2))
+    s.win_w = 1500.0
+    let parts = strip_buttons(s, 1500.0)
+    let empty: u64 = 0
+    for i in 0..1500 {
+        let x = i.to_f32()
+        let held = false
+        for k in 0..parts.len() / 4 { if x >= parts[k * 4] && x < parts[k * 4] + parts[k * 4 + 2] { held = true } }
+        if s.tab_under(x) is .Some(_) { assert held } else if !held { empty += 1 }
+    }
+    assert empty > 200
+}

@@ -328,7 +328,7 @@ pub fn State.strip_presses(s: State, w: f32, side: f32) -> [(f32, f32); 2] {
 }
 
 /// Which tab is at `x`, and how wide each is.
-priv fn State.tab_under(s: State, x: f32) -> Option<(u64, f32)> {
+fn State.tab_under(s: State, x: f32) -> Option<(u64, f32)> {
     let all = s.strip_tabs()
     let side = s.layout(s.win_w).panel
     let (_, each) = s.strip_size(s.win_w, side, all.len())

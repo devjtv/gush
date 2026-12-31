@@ -1,5 +1,5 @@
-/// Windows: our own top strip in place of the system's title bar. Empty parts of it drag the window, and
-/// the parts with buttons don't. Other systems handle this themselves.
+/// Our own top strip in place of the system's title bar. Empty parts of it drag the window, and the parts with buttons
+/// and tabs don't: Windows and the Mac are told where those are.
 namespace gush
 
 @derive(Copy)
@@ -11,6 +11,9 @@ pub extern service TitleBar {
     fn handle(host: u64) -> Option<WinHandle> = "blood_win_hwnd_for_host"
     @target(os: "windows")
     fn set(hwnd: Option<WinHandle>, height: f32, flags: u32, @ptr buttons: Option<[f32]>, count: u32) -> u32 = "blood_win_set_titlebar"
+    /// The buttons as x, y, width and height, in a window that's `w` wide. Nothing below `height` moves the window either.
+    @target(os: "macos")
+    fn mac_set(host: u64, w: f32, height: f32, @ptr buttons: [f32], count: u32) = "gush_mac_strip"
 }
 
 /// How far from its right edge the list's buttons begin: as many as `sidebar` puts there.
@@ -20,18 +23,20 @@ priv const LIST_TOOLS_W: f32 = 3.0 * 34.0 + 10.0
 pub fn strip_buttons(s: State, w: f32) -> Vec<f32> {
     // The one that collapses it, and then Sort and filter, Search, and New thread.
     let tight = s.is_tight() && s.side_out > 0.4
-    let out: Vec<f32> = [14.0, 0.0, if tight { 68.0 } else { 36.0 }, TOP_H]
+    // A Mac's own three buttons come first there, and in the narrow strip the button is below them.
+    let left: f32 = if std.os.target() is .MacOs && s.side_out > 0.4 { 14.0 + 56.0 + TOOL_GAP } else { 14.0 }
+    let out: Vec<f32> = [left, 0.0, if tight { 68.0 } else { 36.0 }, TOP_H]
     let right = if tight { LIST_TOOLS_W - 34.0 } else { LIST_TOOLS_W }
     if s.side_out > 0.4 { for n in [s.side_w() - right, 0.0, right, TOP_H] { out.push(n) } }
     if s.over != .None { return [0.0, 0.0, w, TOP_H] }
-    if s.page == .Computers { for n in [w - CAPTION_W - 170.0, 0.0, 170.0, TOP_H] { out.push(n) } }
-    if s.page == .SiteSettings || s.page == .Settings { for n in [w - CAPTION_W - 50.0, 0.0, 50.0, TOP_H] { out.push(n) } }
+    if s.page == .Computers { for n in [w - caption_w() - 170.0, 0.0, 170.0, TOP_H] { out.push(n) } }
+    if s.page == .SiteSettings || s.page == .Settings { for n in [w - caption_w() - 50.0, 0.0, 50.0, TOP_H] { out.push(n) } }
     if s.strip_on() { for (x, wide) in s.strip_presses(w, s.layout(w).panel) { if wide > 0.0 { for n in [x, 0.0, wide, TOP_H] { out.push(n) } } } }
     if !s.shows_chats() { return out }
     let lay = s.layout(w)
     for p in lay.places {
         if p.y > 0.0 || p.pane >= s.panes.len() { continue }
-        let end = p.x + p.w - (if p.x + p.w > w - 1.0 { CAPTION_W + TOGGLE_W } else { 0.0 })
+        let end = p.x + p.w - (if p.x + p.w > w - 1.0 { caption_w() + TOGGLE_W } else { 0.0 })
         for n in [end - 220.0, 0.0, 220.0, TOP_H] { out.push(n) }
         // A thread's name is a button too, and a text box while it's being changed.
         let t = s.threads[s.panes[p.pane]]
@@ -41,12 +46,18 @@ pub fn strip_buttons(s: State, w: f32) -> Vec<f32> {
         for n in [start, 0.0, std.num.max(0.0, std.num.min(wide, end - 220.0 - start)), TOP_H] { out.push(n) }
     }
     if lay.panel > 0.0 { for n in [w - lay.panel, 0.0, 240.0, TOP_H] { out.push(n) } }
-    for n in [w - CAPTION_W - 40.0, 0.0, 40.0, TOP_H] { out.push(n) }
+    for n in [w - caption_w() - 40.0, 0.0, 40.0, TOP_H] { out.push(n) }
     out
 }
 
 pub fn sync_titlebar(host: u64, s: State, w: f32) needs { TitleBar } {
-    if !(std.os.target() is .Windows) || host == 0 { return }
+    if host == 0 { return }
+    if std.os.target() is .MacOs {
+        let buttons = strip_buttons(s, w)
+        TitleBar.mac_set(host, w, TOP_H, buttons.view_of(), (buttons.len() / 4).to_u32())
+        return
+    }
+    if !(std.os.target() is .Windows) { return }
     let hwnd = TitleBar.handle(host)
     if hwnd is .None { return }
     let buttons = strip_buttons(s, w)
