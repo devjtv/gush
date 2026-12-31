@@ -9,7 +9,7 @@ and which words may never be in a release. It stays out of the repo:
     {"private": ["my name"], "builders": {"gush-mac-arm64": {"build": ["ssh", "mac", "bash ~/pack.sh"], "take": ["ssh", "mac", "cat ~/x.tar.gz"]}}}
 
 `build` gets the source as a tar on its standard input, tests and packs it. `take` writes the package to its standard output."""
-import datetime, hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, threading
+import datetime, hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, threading, time
 
 REPO = "devjtv/gush"; PAGE = "https://github.com/%s/releases" % REPO
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); os.chdir(HERE)
@@ -129,7 +129,13 @@ def main():
     # A draft is seen by nobody, so no Gush can find half a release.
     files = [os.path.join(OUT, f) for f in os.listdir(OUT) if f != "notes.md"]
     run(["gh", "release", "create", "v" + new, *files, "-R", REPO, "--draft", "--target", commit, "--title", "Gush " + new, "--notes-file", os.path.join(OUT, "notes.md")], "uploading")
-    run(["gh", "release", "edit", "v" + new, "-R", REPO, "--draft=false", "--latest"], "showing it"); print("It's out: %s/tag/v%s" % (PAGE, new))
+    show = ["gh", "release", "edit", "v" + new, "-R", REPO, "--draft=false", "--latest"]
+    # Everything is there by now, so it's worth more than one try.
+    for wait in (5, 15, 30):
+        if subprocess.run(show, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **quiet).returncode == 0: break
+        time.sleep(wait)
+    else: run(show, "showing it. The draft is complete, so this can be done again by hand: " + " ".join(show) + ". It")
+    print("It's out: %s/tag/v%s" % (PAGE, new))
 
 
 main()
