@@ -220,6 +220,10 @@ pub struct State {
     pub list_sent: Vec<(str, u64)> = []
     pub list_count: u64 = 0
     pub sent: u64 = 0
+    /// See `elsewhere.blood`. `met` says that some project's address may be new.
+    pub seeks: Vec<Seeking> = []
+    pub placing: Option<Placing> = .None
+    pub met: bool = false
     /// A folder to look at, and what was wrong with the last one.
     pub checking: str = ""
     pub add_said: str = ""
@@ -457,6 +461,10 @@ pub enum Msg {
     ChooseComputer
     UsePermission(u64)
     UseComputer(u64)
+    /// Where the project goes on that computer.
+    PlaceIn(str)
+    PlaceNow
+    DontPlace
     Star(str)
     MakeDefault(str)
     PickIn { side: u64, what: Choice }
@@ -672,7 +680,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .AllPast => s.past_all = true
         .BringBack(at) => { let rows = s.past_rows(); if at < rows.len() { s.bring_back(rows[at]) }; s.past_find = .None }
         .ChooseComputer => { update(mut s, .PickIn { side: 0, what: .Model }); update(mut s, .OpenHow(.Computer)) }
-        .OpenHow(p) => { s.how_open = if s.how_open == .Some(p) { .None } else { .Some(p) }; s.how_last = p }
+        .OpenHow(p) => { s.how_open = if s.how_open == .Some(p) { .None } else { .Some(p) }; s.how_last = p; if s.how_open == .Some(HowPart.Computer) { s.seek_project() } }
         .Onward => if s.step + 1 < s.welcome_steps() { s.step += 1 } else { s.page = .New; s.to_field = true }
         .BackAStep => if s.step > 0 { s.step -= 1 }
         .UseTheme(at) => s.settings.theme = theme(at).name
@@ -701,7 +709,10 @@ pub fn update(mut s: State, move msg: Msg) {
         .DropAttached { side, at } => { let o = s.owner_of(side); let left = s.files_of(o); let _ = left.remove(at) ?? ""; s.set_files(o, move left) }
         .UseAgent(at) => { let on = s.agents(); if s.page == .New && at < on.len() { s.start_with(on[at]); s.open_models(); s.to_field = true } }
         .UsePermission(at) => s.change_setup({ mut t => t.permission = PERMISSIONS[at].0.clone() })
-        .UseComputer(at) => if s.page == .New { let on = s.known_computers(); if at < on.len() && (!s.live || !s.folder_on(s.fresh.project, on[at]).is_empty()) { s.move_fresh(on[at]) } }
+        .UseComputer(at) => if s.page == .New { let on = s.known_computers(); if at < on.len() { s.choose_computer(on[at]); s.how_open = .None; if s.placing is .Some(_) { s.over = .None } } }
+        .PlaceIn(text) => if s.placing is .Some(p) { let q = p.clone(); q.folder = move text; q.why = ""; s.placing = .Some(q) }
+        .PlaceNow => s.place_it()
+        .DontPlace => { s.placing = .None; s.to_field = true }
         .Star(id) => s.star(id)
         .MakeDefault(id) => s.make_default(id)
         .PickIn { side, what } => { if s.page != .New { s.focus = side }; s.over = .Pick; s.picking = what; s.menu_query = ""; s.at = 0; if what == .Model { s.open_models() } }
@@ -796,6 +807,7 @@ pub fn update(mut s: State, move msg: Msg) {
     // What's open over a page has a mark of its own, and leaves the page's where it was.
     if was_over == .None && s.over != .None { s.under_at = was_at }
     if was_over != .None && s.over == .None && s.page == was_page { s.at = s.under_at }
+    if s.page != .New || s.fresh.project != fresh_in && s.placing is .Some(p) && p.name != s.projects[s.fresh.project].name { s.placing = .None }
     if s.page != .New || s.fresh.project != fresh_in { s.past_find = .None; s.past_all = false }
     s.fit_find()
     // Doing anything else keeps the name as it is by then.

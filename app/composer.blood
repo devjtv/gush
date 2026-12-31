@@ -311,10 +311,10 @@ pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32) {
         v.spacer("s1", .Fill, .Fixed { pt: 18.0 })
         composer(s, mut v, s.fresh, 0, read)
         v.spacer("s2", .Fill, .Fixed { pt: 10.0 })
-        v.row("under", ui.Box { w: .Fixed { pt: read }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
-            let places = [c for c in s.known_computers() if !s.folder_on(s.fresh.project, c).is_empty()]
+        if s.placing is .Some(p) { ask_place(s, mut v, p, read) }
+        else { v.row("under", ui.Box { w: .Fixed { pt: read }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
             let c = s.computers[s.fresh.computer]
-            if s.live && places.len() > 1 {
+            if s.live && s.known_computers().len() > 1 {
                 // It opens the list in the model menu, which is where the choice lives.
                 let open = s.over == .Pick && s.how_open == .Some(HowPart.Computer)
                 let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.06)), bg: if open { .Some(l.tint(l.sheet, 0.08)) } else { .None } })
@@ -331,11 +331,11 @@ pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32) {
                 v.text_box("bt", if s.live { "Works in ${s.folder_on(s.fresh.project, s.fresh.computer)}${if s.fresh.computer > 0 { " on ${s.computers[s.fresh.computer].name}" } else { "" }}" } else if s.settings.own_copy { "Works on its own copy, from ${s.fresh.branch}" } else { "Works in the project's folder, on ${s.fresh.branch}" }, .Hug, .Hug, small)
             }
             v.space()
-        }
+        } }
         v.spacer("s3", .Fill, .Fixed { pt: 20.0 })
         let line = line_h(s, mut v, s.fresh, 0, read)
         let h = v.height()
-        past_list(s, mut v, read, h - fresh_top(h) - line - 58.0 - 14.0)
+        past_list(s, mut v, read, h - fresh_top(h) - line - (if s.placing is .Some(_) { 92.0 } else { 58.0 }) - 14.0)
     }
 }
 

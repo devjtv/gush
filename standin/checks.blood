@@ -16,10 +16,10 @@ const SECOND: u64 = 1_000_000_000
 
 bundle Everything = { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio }
 
-const NAMES: [str; 38] = [
+const NAMES: [str; 39] = [
     "one engine", "a turn", "text is gathered", "window gone and back", "two windows", "stalled window", "repeated message", "wrong key",
     "broken lines", "agent dies", "everything ends on close", "engine killed", "half a line", "noisy agent", "clean environment",
-    "scripts", "can't start", "stop", "speed and size", "new choices", "changes", "models", "terminal", "shell", "projects", "waiting", "past chats", "accounts", "waiting for a limit", "one list", "another computer", "helpers", "helper limits", "helper questions", "sent now", "files", "engine replaced", "looked at while starting",
+    "scripts", "can't start", "stop", "speed and size", "new choices", "changes", "models", "terminal", "shell", "projects", "waiting", "past chats", "accounts", "waiting for a limit", "one list", "another computer", "helpers", "helper limits", "helper questions", "sent now", "files", "engine replaced", "looked at while starting", "finding a project",
 ]
 
 /// These measure how fast something is, so nothing else may run beside them.
@@ -127,6 +127,7 @@ priv fn run_one(at: u64, folder: str) -> str needs { Everything } fails { Wrong 
             35 => files(p)?,
             36 => replaced(p)?,
             37 => looked_at(p)?,
+            38 => seeking(p)?,
             _ => speed(p)?,
         }
     }

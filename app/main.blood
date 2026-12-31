@@ -154,6 +154,21 @@ priv fn pose(mut s: State, screen: str) {
         "limit-wait" => { pose(mut s, "limit"); update(mut s, .WaitForLimit(3)) }
         "effort" => { s.page = .New; update(mut s, .Pick(.Model)); update(mut s, .OpenHow(.Effort)) }
         "may" => { update(mut s, .Pick(.Model)); update(mut s, .OpenHow(.May)) }
+        "placing" | "placing-failed" => {
+            s.page = .New
+            s.projects[s.fresh.project].look.address = "git@example.com:team/ferry.git"
+            s.placing = .Some(Placing { computer: 1, name: s.projects[s.fresh.project].name.clone(), folder: "/home/me/projects/ferry", why: if screen == "placing" { "" } else { "Git on that computer isn't allowed to get it. Sign in there first, then try again." } })
+        }
+        "found" => {
+            s.page = .New
+            update(mut s, .Pick(.Model))
+            update(mut s, .OpenHow(.Computer))
+            s.live = true
+            for i in 1..s.computers.len() { s.far[i - 1].ready = true; s.far[i - 1].level = 99; s.computers[i].away = "" }
+            let called = s.projects[s.fresh.project].name.clone()
+            s.projects[s.fresh.project].places = []
+            s.seeks = [Seeking { computer: 1, name: called.clone(), asked_ms: 0, done: true, places: [gush.core.FoundFolder { folder: "/home/me/projects/team/$called", sure: true }] }, Seeking { computer: 2, name: called, asked_ms: 0, done: true }]
+        }
         "runs-on" => { s.page = .New; update(mut s, .Pick(.Model)); update(mut s, .OpenHow(.Computer)) }
         "free" => { s.panes = [1]; s.threads[1].permission = "Full access"; s.threads[1].items.push(.Ask { title: "Change jobs/refunds.py?", command: "", why: "", id: "x" }) }
         "project" => { s.page = .New; s.over = .Pick; s.picking = .Project }
@@ -397,6 +412,7 @@ pub fn main() -> u8 {
                                 // Which account to use has to be known before a message that should go out with it.
                                 send_all(mut s, orders, far, commands)
                                 while news.try_recv() is .Ok(n) { s.take_news(n) }
+                                if s.met { s.met = false; s.join_same() }
                                 s.settle()
                                 send_all(mut s, orders, far, commands)
                                 let wanted = s.wanted()

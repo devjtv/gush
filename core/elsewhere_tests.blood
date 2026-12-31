@@ -1,0 +1,24 @@
+namespace gush.core
+
+test "every way to write a repository's address means the same one" {
+    for a in ["git@github.com:me/ferry.git", "https://github.com/me/Ferry", "https://me:secret@github.com/me/ferry.git/", "ssh://git@github.com:22/me/ferry.git", "ssh://git@ssh.github.com/me/ferry", "https://www.github.com/me/ferry.git"] {
+        assert address_key(a) == "github.com/me/ferry"
+    }
+    assert same_address("git@ssh.bitbucket.org:team/x.git", "https://bitbucket.org/team/x") && !same_address("git@github.com:me/ferry.git", "git@github.com:you/ferry.git")
+}
+
+test "a folder or nothing is no address" {
+    for a in ["", "/srv/git/x.git", "C:\\git\\x", "C:/git/x", "../x", "file:///srv/x.git", "https://github.com"] { assert address_key(a) == "" }
+    assert !same_address("", "") && !same_address("/a", "/a")
+}
+
+test "the address comes from origin, and never with a sign-in" {
+    let config = "[core]\n\tbare = false\n[remote \"old\"]\n\turl = git@old:me/x.git\n[remote \"origin\"]\n\tfetch = +refs/*\n\turl = https://me:se@cret@host.com/me/x.git\n[branch \"main\"]\n\tremote = origin\n"
+    assert origin_in(config) == "https://host.com/me/x.git"
+    assert origin_in("[remote \"origin\"]\n\turlish = 1\n") == "" && origin_in("") == "" && origin_in("[remote \"origin\"]\n url=git@h:a/b=c") == "git@h:a/b=c"
+}
+
+test "the same address counts more than the same name, and what's least deep comes first" {
+    let all = best_first([FoundFolder { folder: "/a/x/old/ferry", sure: true }, FoundFolder { folder: "/a/ferry" }, FoundFolder { folder: "/a/other", sure: true }, FoundFolder { folder: "/a/b/ferry", sure: true }], "Ferry")
+    assert [f.folder.clone() for f in all] == ["/a/b/ferry", "/a/x/old/ferry", "/a/other"]
+}

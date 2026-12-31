@@ -24,6 +24,8 @@ pub struct ProjectLook {
     pub folder: str
     pub git: bool = false
     pub branch: str = ""
+    /// Where its repository comes from, without anyone's sign-in. Empty for a folder inside one.
+    pub address: str = ""
     /// Only counted while someone has the project's page open.
     pub counted: bool = false
     pub changed: u64 = 0

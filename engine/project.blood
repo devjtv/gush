@@ -68,7 +68,7 @@ priv fn head_of(folder: str) -> gush.core.ProjectLook needs { std.sys.Fs } {
     let at = folder.clone()
     for _ in 0..12 {
         let git = gush.link.join(at, ".git")
-        if small_text(gush.link.join(git, "HEAD")) is .Some(t) { return gush.core.ProjectLook { folder: folder.clone(), git: true, branch: gush.core.read_head(t) } }
+        if small_text(gush.link.join(git, "HEAD")) is .Some(t) { return gush.core.ProjectLook { folder: folder.clone(), git: true, branch: gush.core.read_head(t), address: if at == folder { address_of(at) } else { "" } } }
         if small_text(git) is .Some(t) && t.starts_with("gitdir:") {
             let real = t[7..t.len()].trim().clone()
             if !std.path.is_abs_in(std.path.host_flavor(), real) { real = gush.link.join(at, real) }

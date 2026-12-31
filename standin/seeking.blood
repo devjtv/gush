@@ -1,0 +1,56 @@
+namespace gush.standin
+
+/// Finds a project by its address and by its name in someone's home folder, and clones one that isn't there.
+fn seeking(p: Place) -> str needs { Everything } fails { Wrong } {
+    let home = gush.link.join(p.work, "home")
+    let made = gush.link.join(home, "projects/team/boat")
+    let own = gush.link.join(p.work, "repo")
+    try {
+        for f in ["projects/team/boat/.git", "projects/team/ferry/.git", "code/node_modules/ferry/.git", "projects/a/b/c/ferry/.git", "code/plain"] { std.sys.Fs.make_dir_all(gush.link.join(home, f))? }
+        std.sys.write_text(gush.link.join(made, ".git/config"), "[remote \"origin\"]\n\turl = https://me:secret@example.com/team/ferry.git\n")?
+        std.sys.write_text(gush.link.join(home, "projects/team/ferry/.git/config"), "[remote \"origin\"]\n\turl = git@example.com:other/ferry.git\n")?
+        std.sys.Fs.make_dir_all(own)?
+    } catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write the folders" } }
+    end_engine(p)
+    let _ = run_own(p, "start", ["USERPROFILE=$home", "HOME=$home", "GIT_CONFIG_GLOBAL=${gush.link.join(p.work, "none")}"])?
+    let w = window(p, "", 0)?
+    defer w.close()
+    w.ready()?
+    let sure = w.finds("ferry", "git@example.com:team/ferry.git")?
+    make_sure(sure.0.len() == 1 && sure.0[0].sure && sure.0[0].folder.replace("\\", "/").ends_with("projects/team/boat"), "by its address it found ${sure.0}")?
+    make_sure(sure.1.replace("\\", "/").ends_with("home/projects/ferry"), "it would go in ${sure.1}")?
+    let named = w.finds("Plain", "")?
+    make_sure(named.0.len() == 1 && !named.0[0].sure && named.0[0].folder.ends_with("plain"), "by its name it found ${named.0}")?
+    let none = w.finds("ferry", "git@example.com:nobody/ferry.git")?
+    make_sure(none.0.is_empty(), "another project of the same name counted: ${none.0}")?
+    // A folder that's there is used as it is, and one that isn't needs an address.
+    make_sure(w.fetches("plain", "", "~/code/plain")?.1.contains("no git address"), "an empty folder was taken for a project")?
+    make_sure(w.fetches("boat", "", "~/projects/team/boat")?.0.ends_with("boat"), "it didn't use the folder that's there")?
+    make_sure(!w.fetches("boat", "", "somewhere")?.1.is_empty(), "it took half a path")?
+    let steps: Vec<Vec<str>> = [["init", "-q"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "x"]]
+    for words in steps {
+        let git = std.sys.command("git")
+        git.args = [x.clone() for x in words]
+        git.cwd = own.clone()
+        if !((try std.sys.run_bytes(git, 65536)) is .Ok(o) && o.status is .Code { code } && code == 0) { return "no git here" }
+    }
+    let got = w.fetches("new one", own, "~/projects/new one")?
+    make_sure(std.sys.Fs.exists(gush.link.join(gush.link.join(home, "projects/new one"), ".git/HEAD")) ?? false, "it wasn't cloned: ${got.1}")?
+    make_sure(got.0.ends_with("new one") && got.1.is_empty(), "it said $got")?
+    make_sure(!w.fetches("x", gush.link.join(p.work, "nowhere"), "~/projects/x")?.1.is_empty(), "a clone of nothing went well")?
+    ""
+}
+
+priv fn Window.finds(mut w: Window, name: str, address: str) -> (Vec<gush.core.FoundFolder>, str) needs { Everything } fails { Wrong } {
+    w.client.ask(.Find { name: name.clone(), address: address.clone() })
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while std.sys.Clock.now() < until { for m in w.client.wait(SECOND / 20) { if m is .Found { places, into, .. } { return ([p.clone() for p in places], into.clone()) } } }
+    fail Wrong { what: "it never said whether it found $name" }
+}
+
+priv fn Window.fetches(mut w: Window, name: str, address: str, folder: str) -> (str, str) needs { Everything } fails { Wrong } {
+    w.client.ask(.Fetch { name: name.clone(), address: address.clone(), folder: folder.clone() })
+    let until = std.sys.Clock.now() + 30 * SECOND
+    while std.sys.Clock.now() < until { for m in w.client.wait(SECOND / 20) { if m is .Fetched { folder: at, why, .. } { return (at.clone(), why.clone()) } } }
+    fail Wrong { what: "it never said how getting $name went" }
+}

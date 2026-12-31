@@ -1,0 +1,72 @@
+/// Knowing a project again on another computer: by the git address it comes from, or by its name when it has none.
+namespace gush.core
+
+/// A folder that is the project, there. `sure` when its address is the same, and not only its name.
+@derive(Eq, std.Show, std.Json)
+pub struct FoundFolder { pub folder: str, pub sure: bool = false }
+
+/// The folders in someone's home folder that people keep projects in.
+pub const CODE_FOLDERS: [str; 18] = ["projects", "Projects", "Sites", "code", "Code", "dev", "work", "workspace", "repos", "git", "github", "src", "www", "Herd", "Developer", "source/repos", "srv", "Documents/GitHub"]
+
+/// How many are worth telling about.
+pub const MOST_FOUND: u64 = 5
+
+/// The address of `origin` in a repository's own settings, without anyone's sign-in in it. Empty when there's none.
+pub fn origin_in(config: str) -> str {
+    let there = false
+    for raw in config.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") { there = line == "[remote \"origin\"]"; continue }
+        if !there || !line.starts_with("url") { continue }
+        let parts = line.split("=")
+        if parts.len() < 2 || parts[0].trim() != "url" { continue }
+        return without_sign_in(line[(line.find("=") ?? 0) + 1..line.len()].trim())
+    }
+    ""
+}
+
+/// `https://me:secret@host/x` without what's before the `@`. The name in `git@host:x` and `ssh://git@host/x` has to stay.
+pub fn without_sign_in(url: str) -> str {
+    for scheme in ["https://", "http://"] {
+        if !url.starts_with(scheme) { continue }
+        let rest = url[scheme.len()..url.len()]
+        let host_end = rest.find("/") ?? rest.len()
+        let at: u64 = 0
+        for i in 0..host_end { if rest.byte(i) == '@' { at = i + 1 } }
+        return "$scheme${rest[at..rest.len()]}"
+    }
+    url.clone()
+}
+
+/// What two addresses of the same repository have in common, or empty for one that's only a folder.
+pub fn address_key(url: str) -> str {
+    let u = without_sign_in(url.trim()).lower()
+    let had_scheme = false
+    if (try u.find("://")) is .Ok(i) { if u.starts_with("file") { return "" }; u = u[i + 3..u.len()].clone(); had_scheme = true }
+    let first = u.find("/") ?? u.len()
+    if (try u[0..first].find("@")) is .Ok(i) { u = u[i + 1..u.len()].clone(); first = u.find("/") ?? u.len() }
+    if (try u[0..first].find(":")) is .Ok(i) {
+        // After the host comes a port, or right away the path.
+        if i < 2 { return "" }
+        let rest = u[i + 1..u.len()].clone()
+        let host = u[0..i].clone()
+        if had_scheme { let slash = rest.find("/") ?? return ""; rest = rest[slash + 1..rest.len()].clone() }
+        while rest.starts_with("/") { rest = rest[1..rest.len()].clone() }
+        u = "$host/$rest"
+    } else if !had_scheme { return "" }
+    for front in ["ssh.", "www."] { if u.starts_with(front) { u = u[front.len()..u.len()].clone() } }
+    while u.ends_with("/") { u = u[0..u.len() - 1].clone() }
+    if u.ends_with(".git") { u = u[0..u.len() - 4].clone() }
+    if u.contains("/") { u } else { "" }
+}
+
+pub fn same_address(a: str, b: str) -> bool { let k = address_key(a); !k.is_empty() && k == address_key(b) }
+
+/// The best first: the same address, then the same name, then the one that's least deep.
+pub fn best_first(found: Vec<FoundFolder>, name: str) -> Vec<FoundFolder> {
+    let any_sure = found.any({ f => f.sure })
+    let out = [f.clone() for f in found if f.sure || !any_sure]
+    out.sort_by_key({ f => (folder_name(f.folder.replace("\\", "/")).lower() != name.lower(), f.folder.replace("\\", "/").split("/").len(), f.folder.clone()) })
+    if out.len() > MOST_FOUND { out.truncate(MOST_FOUND) }
+    out
+}

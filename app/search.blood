@@ -190,7 +190,7 @@ priv fn State.foot(s: State) -> Vec<Foot> {
     let may: Vec<(str, str)> = [(PERMISSIONS[i].0.clone(), PERMISSIONS[i].1.clone()) for i in 0..PERMISSIONS.len]
     out.push(Foot { part: .May, about: "What it may do", icon: "shield", now: t.permission.clone(), at: may.find_index({ m => m.0 == t.permission }), all: may })
     if s.page == .New && s.known_computers().len() > 1 {
-        out.push(Foot { part: .Computer, about: "Runs on", icon: computer_icon(s.computers[t.computer]), now: s.computers[t.computer].name.clone(), all: [(s.computers[c].name.clone(), if s.live && s.folder_on(s.fresh.project, c).is_empty() { "${s.projects[s.fresh.project].name} isn't there" } else { s.computers[c].away.clone() }) for c in s.known_computers()], at: s.known_computers().find_index({ c => c == t.computer }) })
+        out.push(Foot { part: .Computer, about: "Runs on", icon: computer_icon(s.computers[t.computer]), now: s.computers[t.computer].name.clone(), all: [(s.computers[c].name.clone(), s.where_note(c)) for c in s.known_computers()], at: s.known_computers().find_index({ c => c == t.computer }) })
     }
     out
 }

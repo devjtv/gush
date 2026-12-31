@@ -478,6 +478,8 @@ fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) nee
         .Projects { folders, open } => h.want_projects(conn, folders, open),
         .Past { folder } => h.want_past<T>(folder),
         .Files { folder } => h.want_files(conn, folder),
+        .Find { name, address } => h.want_project(conn, .Find { name: name.clone(), address: address.clone(), near: h.near_projects() }),
+        .Fetch { name, address, folder } => h.want_project(conn, .Fetch { name: name.clone(), address: address.clone(), folder: folder.clone() }),
         .Skills { agent, folder } => h.want_skills<T>(conn, agent, folder),
         .List { ask, change } => h.ask_list(conn, ask, change),
         .Picture { thread, name } => {

@@ -321,6 +321,14 @@ project's own files (`core/project.blood` says which file wins). A new window in
   so all of it can be selected. Only `https` addresses become links. `live_check.py … --chat --reading` clicks through it.
 - `python tools/live_check.py out\gush-window.exe out\names --chat --names` goes through all of it.
 
+## The same project on another computer
+
+- Two are the same project when `core/elsewhere.blood` says their git addresses are, or when they have the same name and nothing says
+  otherwise. Two copies on one computer stay two projects.
+- Opening the list of computers asks each one that doesn't have the project to look (`engine/seek.blood`): in the folders where people
+  keep code, and next to projects it knows. A computer that doesn't have it can use a folder or clone into one.
+- An address never has someone's sign-in in it, and cloning uses the git sign-in of the computer it happens on.
+
 ## Updating itself
 
 - `core/version.blood` has the one version number, `core/release.blood` what a release says about itself, and `terminal/update.blood` does

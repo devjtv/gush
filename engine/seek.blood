@@ -1,0 +1,122 @@
+/// Finding a project that another computer has, and putting it here when it isn't.
+namespace gush.engine
+
+enum Seek {
+    Find { name: str, address: str, near: Vec<str> }
+    Fetch { name: str, address: str, folder: str }
+}
+
+/// Looking may take this long and see this many folders, no deeper than this under where people keep projects.
+const SEEK_NS: u64 = 3_000_000_000
+const SEEK_FOLDERS: u64 = 5000
+const SEEK_DEEP: u64 = 3
+const CLONE_NS: u64 = 900_000_000_000
+
+struct Search { name: str, address: str, until: u64, seen: Map<str, bool> = [], found: Vec<gush.core.FoundFolder> = [] }
+
+fn find_project(j: FilesJob, name: str, address: str, near: Vec<str>) -> gush.link.FromEngine needs { std.sys.Fs, std.sys.Clock } {
+    let home = home_in(j.env)
+    let s = Search { name: name.clone(), address: address.clone(), until: std.sys.Clock.now() + SEEK_NS }
+    let into = ""
+    let roots: Vec<str> = []
+    if !home.is_empty() {
+        for place in gush.core.CODE_FOLDERS {
+            // A Mac would ask whether Gush may look into Documents.
+            if std.os.target() is .MacOs && place.starts_with("Documents") { continue }
+            let at = std.sys.Fs.resolve(gush.link.join(home, place)) ?? continue
+            if !(std.sys.Fs.exists(at) ?? false) { continue }
+            if into.is_empty() { into = at.clone() }
+            if !roots.any({ r => is_same(r, at) }) { roots.push(at) }
+        }
+        if into.is_empty() { into = gush.link.join(home, "projects") }
+    }
+    for folder in near { if !roots.any({ r => is_same(r, folder) }) { roots.push(folder.clone()) } }
+    for at in roots { s.look_in(at, 0) }
+    .Found { name: name.clone(), address: address.clone(), places: gush.core.best_first(s.found, name), into: if into.is_empty() { "" } else { gush.link.join(into, plain_name(name)) } }
+}
+
+/// Only Linux tells `Projects` and `projects` apart.
+priv fn is_same(a: str, b: str) -> bool { if std.os.target() is .Linux { a == b } else { a.lower() == b.lower() } }
+
+priv fn home_in(env: Vec<str>) -> str { env_value(env, if on_windows() { "USERPROFILE" } else { "HOME" }) }
+
+/// A folder's name from a project's, which can be anything someone typed.
+priv fn plain_name(name: str) -> str {
+    let out = name.clone()
+    for bad in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "\n", "\t"] { out = out.replace(bad, "-") }
+    while out.starts_with(".") || out.starts_with("-") { out = out[1..out.len()].clone() }
+    if out.trim().is_empty() { "project" } else { out.trim().clone() }
+}
+
+priv fn Search.look_in(mut s: Search, folder: str, deep: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if s.seen.len() >= SEEK_FOLDERS || std.sys.Clock.now() > s.until || s.seen.contains_str(folder) { return }
+    s.seen.insert(folder.clone(), true)
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if e.kind != .Dir || e.hidden || e.name.starts_with(".") || e.name.starts_with("$$") || MADE.any({ m => m == e.name }) { continue }
+        let at = gush.link.join(folder, e.name)
+        if s.found.any({ f => is_same(f.folder, at) }) { continue }
+        let named = e.name.lower() == s.name.lower()
+        if std.sys.Fs.exists(gush.link.join(at, ".git")) ?? false {
+            let its = address_of(at)
+            if gush.core.same_address(its, s.address) { s.found.push(gush.core.FoundFolder { folder: at, sure: true }) }
+            // With two addresses that differ it's another project that happens to have the name.
+            else if named && (gush.core.address_key(its).is_empty() || gush.core.address_key(s.address).is_empty()) { s.found.push(gush.core.FoundFolder { folder: at }) }
+            continue
+        }
+        if named && gush.core.address_key(s.address).is_empty() { s.found.push(gush.core.FoundFolder { folder: at.clone() }) }
+        if deep + 1 < SEEK_DEEP { s.look_in(at, deep + 1) }
+    }
+}
+
+/// Where the repository in this folder comes from. An extra working copy keeps that with the first one.
+fn address_of(folder: str) -> str needs { std.sys.Fs } { gush.core.origin_in(config_text(gush.link.join(gush.link.join(folder, ".git"), "config"))) }
+
+priv fn config_text(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 262_144) ?? return ""
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// Uses the folder when it's there already, and otherwise clones the project into it.
+fn fetch_project(j: FilesJob, name: str, address: str, folder: str) -> gush.link.FromEngine needs { std.sys.Process, std.sys.Fs } {
+    let home = home_in(j.env)
+    let typed = folder.trim()
+    let to = if typed == "~" || typed.starts_with("~/") || typed.starts_with("~\\") { gush.link.join(home, if typed.len() > 2 { typed[2..typed.len()].clone() } else { "" }) } else { typed.clone() }
+    if !std.path.is_abs_in(std.path.host_flavor(), to) { return refused(name, "Write the whole path, such as ~/projects/$name.") }
+    if (std.sys.Fs.exists(to) ?? false) && (try std.sys.Fs.resolve(to)) is .Ok(real) {
+        let inside = std.sys.Fs.list(real) ?? return refused(name, "$typed isn't a folder.")
+        if !inside.is_empty() { return .Fetched { name: name.clone(), folder: real, why: "" } }
+    }
+    if address.is_empty() { return refused(name, "There's no folder at $typed, and this project has no git address to get it from.") }
+    let up = gush.link.parent(to)
+    std.sys.Fs.make_dir_all(up) catch { std.sys.IoError { .. } => return refused(name, "The folder $up couldn't be made.") }
+    let r = RepoJob { thread: 0, folder: up, ask: .Look, env: j.env.clone(), data: j.data.clone(), number: 0 }
+    // Nobody is there to answer ssh's questions.
+    if !r.env.any({ e => sets(e, "GIT_SSH_COMMAND") }) { r.env.push("GIT_SSH_COMMAND=ssh -o BatchMode=yes") }
+    let said = git(r, ["clone", "-q", "--", address.clone(), to.clone()], CLONE_NS)
+    if !said.ok { return refused(name, clone_trouble(said.err, address)) }
+    .Fetched { name: name.clone(), folder: std.sys.Fs.resolve(to) ?? to, why: "" }
+}
+
+priv fn refused(name: str, why: str) -> gush.link.FromEngine { .Fetched { name: name.clone(), folder: "", why: why.clone() } }
+
+/// The one thing to know from what git said.
+fn clone_trouble(err: str, address: str) -> str {
+    let e = err.lower()
+    if e.contains("host key verification failed") { return "This computer has never connected to where the project is kept. Run this there once: git ls-remote $address" }
+    if e.contains("permission denied") || e.contains("could not read username") || e.contains("authentication failed") || e.contains("not found") || e.contains("access denied") { return "Git on that computer isn't allowed to get it. Sign in there first, then try again." }
+    if e.contains("could not resolve") || e.contains("timed out") { return "That computer couldn't reach where the project is kept." }
+    let lines = [l.trim().clone() for l in err.lines() if !l.trim().is_empty()]
+    if lines.is_empty() { "Getting it took too long, or git stopped." } else { lines[lines.len() - 1].clone() }
+}
+
+fn Hub.want_project(mut h: Hub, conn: u64, seek: Seek) {
+    if h.finds.any({ f => f.conn == conn && f.seek is .Some(_) }) && seek is .Fetch { .. } { return }
+    h.finds.push(FilesJob { folder: "", conn, env: h.env.clone(), data: h.data.clone(), seek: .Some(seek.clone()) })
+}
+
+/// Next to where this computer's projects already are, there may be more.
+fn Hub.near_projects(h: Hub) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in h.lists.list.projects { let up = gush.link.parent(p.folder); if !up.is_empty() && !out.contains(up) { out.push(up) } }
+    out
+}

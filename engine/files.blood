@@ -2,11 +2,13 @@
 namespace gush.engine
 
 /// With `ask` it's an agent's commands that are wanted.
-struct FilesJob { folder: str, conn: u64, env: Vec<str>, data: str, ask: Option<(gush.core.Agent, str, gush.harness.Question)> = .None }
+struct FilesJob { folder: str, conn: u64, env: Vec<str>, data: str, ask: Option<(gush.core.Agent, str, gush.harness.Question)> = .None, seek: Option<Seek> = .None }
 
 enum FilesDone {
     Files { conn: u64, list: gush.core.FileList }
     Skills { list: gush.core.SkillList }
+    /// About a project someone looks for.
+    Project { conn: u64, says: gush.link.FromEngine }
 }
 
 /// Without git a folder is walked through, for no longer than this and no deeper.
@@ -17,6 +19,12 @@ const MADE: [str; 7] = ["node_modules", "target", "dist", "build", "vendor", "__
 
 fn files_task(jobs: std.sync.Channel<FilesJob>, done: std.sync.Channel<FilesDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let .Ok(j) = jobs.try_recv() else { return }
+    if j.seek is .Some(s) {
+        let says = match s { .Find { name, address, near } => find_project(j, name, address, near), .Fetch { name, address, folder } => fetch_project(j, name, address, folder) }
+        let _ = done.send(.Project { conn: j.conn, says })
+        waker.wake()
+        return
+    }
     let _ = done.send(match j.ask {
         .Some((agent, account, q)) => {
             let env = account_env(j.data, j.env, agent, account) catch { Trouble { .. } => j.env.clone() }
@@ -60,7 +68,7 @@ priv fn walk(root: str, at: str, deep: u64, until: u64, mut files: Vec<str>) -> 
 }
 
 fn Hub.want_files(mut h: Hub, conn: u64, folder: str) {
-    if folder.is_empty() || h.finds.any({ f => f.conn == conn && f.folder == folder && f.ask is .None }) { return }
+    if folder.is_empty() || h.finds.any({ f => f.conn == conn && f.folder == folder && f.ask is .None && f.seek is .None }) { return }
     h.finds.push(FilesJob { folder: folder.clone(), conn, env: h.env.clone(), data: h.data.clone() })
 }
 
@@ -74,6 +82,7 @@ fn Hub.find_done(mut h: Hub, move d: FilesDone) needs { std.sys.Fs } {
     h.finding -= 1
     match move d {
         .Files { conn, list } => if conn < h.conns.len_linear() && h.conns[conn].is_open() { h.say(conn, .Files { list }) },
+        .Project { conn, says } => if conn < h.conns.len_linear() && h.conns[conn].is_open() { h.say(conn, says) },
         // Nothing means it couldn't be asked, and then what's known still counts.
         .Skills { list } => if !list.all.is_empty() { h.keep_skills(list) },
     }

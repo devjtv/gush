@@ -204,3 +204,77 @@ test "a new name counts too when it was given while the window was closed" {
     s.send_far()
     assert s.projects[0].name == "ferry" && s.projects[1].name == "Another"
 }
+
+/// The new-thread page for ferry, whose address is known, with the list of computers open.
+priv fn choosing() -> State {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false, level: 99 })
+    s.live = true
+    s.projects[0].look = gush.core.ProjectLook { folder: "/work/ferry", address: "git@github.com:me/ferry.git" }
+    s.page = .New
+    s.fresh.project = 0
+    s.far[0].asks = []
+    update(mut s, .Pick(.Model))
+    update(mut s, .OpenHow(.Computer))
+    s
+}
+
+priv fn hub_found(mut s: State, places: Vec<gush.core.FoundFolder>) { s.take_far("hub", .Heard(.Found { name: "ferry", places: places.clone(), into: "/home/me/projects/ferry" })) }
+
+test "opening the computers looks for the project, and what's found is used with one click" {
+    let s = choosing()
+    assert s.far[0].asks.any({ x => x is .Find { name, address } && name == "ferry" && address == "git@github.com:me/ferry.git" })
+    assert s.where_note(1).starts_with("Looking for ferry")
+    hub_found(mut s, [gush.core.FoundFolder { folder: "/home/me/code/boat", sure: true }])
+    assert s.where_note(1) == "Found in /home/me/code/boat"
+    update(mut s, .UseComputer(1))
+    assert s.fresh.computer == 1 && s.placing is .None && s.folder_on(0, 1) == "/home/me/code/boat"
+    assert s.far[0].asks.any({ x => x is .List { ask, .. } && ask is .Project { project } && project.folder == "/home/me/code/boat" && project.name == "ferry" })
+}
+
+test "a computer that doesn't have it gets it where someone says" {
+    let s = choosing()
+    // Picked before the look was over.
+    update(mut s, .UseComputer(1))
+    assert s.fresh.computer == 0 && s.placing is .Some(p) && p.waits
+    update(mut s, .PlaceNow)
+    hub_found(mut s, [])
+    assert s.placing is .Some(q) && !q.waits && q.folder == "/home/me/projects/ferry" && s.where_note(1).starts_with("Not there yet")
+    update(mut s, .PlaceIn("~/work/ferry"))
+    s.far[0].asks = []
+    update(mut s, .PlaceNow)
+    update(mut s, .PlaceNow)
+    assert s.far[0].asks.len() == 1 && s.far[0].asks[0] is .Fetch { folder, address, .. } && folder == "~/work/ferry" && !address.is_empty()
+    s.take_far("hub", .Heard(.Fetched { name: "ferry", why: "It's full." }))
+    assert s.placing is .Some(r) && !r.busy && r.why == "It's full." && s.fresh.computer == 0
+    update(mut s, .PlaceNow)
+    s.take_far("hub", .Heard(.Fetched { name: "ferry", folder: "/home/me/work/ferry" }))
+    assert s.placing is .None && s.fresh.computer == 1 && s.folder_on(0, 1) == "/home/me/work/ferry"
+}
+
+test "a computer with an older Gush says so" {
+    let s = choosing()
+    s.far[0].level = 18
+    assert s.where_note(1) == "Needs a newer Gush first"
+    update(mut s, .UseComputer(1))
+    assert s.fresh.computer == 0 && s.placing is .None
+}
+
+test "two projects from the same address on two computers become one, and two copies on one computer don't" {
+    let s = with_hub()
+    s.take_far("hub", .Ready { old: false })
+    from_hub(mut s, gush.core.ListNews { whole: true, projects: [gush.core.ListedProject { folder: "/home/me/boat", name: "boat" }], threads: [there("a", "/home/me/boat")] })
+    assert s.projects.len() == 2
+    s.projects[0].look = gush.core.ProjectLook { folder: "/work/ferry", address: "git@github.com:me/ferry.git" }
+    s.take_far("hub", .Heard(.Project { look: gush.core.ProjectLook { folder: "/home/me/boat", address: "https://github.com/me/ferry" } }))
+    assert s.met
+    s.join_same()
+    assert s.projects.len() == 1 && s.projects[0].name == "ferry" && s.folder_on(0, 1) == "/home/me/boat" && s.threads[s.thread_called("a") ?? 99].project == 0
+    // Nothing is renamed there because of it.
+    s.far[0].asks = []
+    s.send_far()
+    assert !s.far[0].asks.any({ x => x is .List { ask, .. } && ask is .Project { .. } })
+    s.projects.push(gush.core.Project { name: "ferry-2", folder: "/work/ferry-2", look: gush.core.ProjectLook { folder: "/work/ferry-2", address: "git@github.com:me/ferry.git" } })
+    s.join_same()
+    assert s.projects.len() == 2
+}

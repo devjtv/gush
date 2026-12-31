@@ -1,0 +1,201 @@
+/// Starting on a computer that doesn't have the project in its list yet. Gush looks whether it's there, and otherwise offers to put
+/// it there, right under the message box.
+namespace gush
+
+/// A look for a project on one computer.
+@derive(Eq, std.Show)
+pub struct Seeking { pub computer: u64, pub name: str, pub asked_ms: u64, pub done: bool = false, pub places: Vec<gush.core.FoundFolder> = [], pub into: str = "" }
+
+/// The line that asks where it should go.
+@derive(Eq, std.Show)
+pub struct Placing {
+    pub computer: u64
+    pub name: str
+    pub folder: str = ""
+    /// Someone chose the computer before the look was over.
+    pub waits: bool = false
+    pub busy: bool = false
+    pub why: str = ""
+}
+
+/// From which level on an engine can look for projects.
+const SEEKS_FROM: u64 = 19
+/// Folders come and go, so opening the list again looks again after this long.
+priv const STALE_MS: u64 = 20_000
+
+/// Where the project's repository comes from, as far as any computer said.
+pub fn State.address_of(s: State, project: u64) -> str {
+    let p = s.projects[project]
+    if !p.look.address.is_empty() { return p.look.address.clone() }
+    for x in p.places { if !x.look.address.is_empty() { return x.look.address.clone() } }
+    ""
+}
+
+priv fn State.can_seek(s: State, c: u64) -> bool { if c == 0 { !s.engine_old } else { s.far[c - 1].ready && s.far[c - 1].level >= SEEKS_FROM } }
+
+priv fn State.seek_at(s: State, c: u64, name: str) -> Option<u64> { s.seeks.find_index({ x => x.computer == c && x.name == name }) }
+
+/// The list of computers is open: looks on each one that doesn't have the project.
+pub fn State.seek_project(mut s: State) {
+    if !s.live || s.page != .New || s.projects.is_empty() { return }
+    let name = s.projects[s.fresh.project].name.clone()
+    let address = s.address_of(s.fresh.project)
+    for c in s.known_computers() {
+        if !s.folder_on(s.fresh.project, c).is_empty() || !s.can_seek(c) { continue }
+        if s.seek_at(c, name) is .Some(i) {
+            // What was found stays on screen while it looks again.
+            if s.now_ms < s.seeks[i].asked_ms + STALE_MS { continue }
+            s.seeks[i].asked_ms = s.now_ms
+        } else { s.seeks.push(Seeking { computer: c, name: name.clone(), asked_ms: s.now_ms }) }
+        s.ask_on(c, .Find { name: name.clone(), address: address.clone() })
+    }
+}
+
+/// A few words on each computer in the list.
+pub fn State.where_note(s: State, c: u64) -> str {
+    if !s.live { return s.computers[c].away.clone() }
+    let folder = s.folder_on(s.fresh.project, c)
+    if !s.computers[c].away.is_empty() { return s.computers[c].away.clone() }
+    if !folder.is_empty() { return short_path(folder) }
+    if !s.can_seek(c) { return "Needs a newer Gush first" }
+    let name = s.projects[s.fresh.project].name.clone()
+    let .Some(i) = s.seek_at(c, name) else { return "Looking for $name…" }
+    let k = s.seeks[i]
+    if !k.places.is_empty() { "Found in ${short_path(k.places[0].folder)}" } else if k.done { "Not there yet. Put it there" } else { "Looking for $name…" }
+}
+
+/// The end of a path says most.
+fn short_path(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    if path.len() <= 42 || parts.len() <= 4 { return path.clone() }
+    "…/${std.text.join(parts[parts.len() - 3..parts.len()].to_vec(), "/")}"
+}
+
+/// Someone picked a computer for the new thread.
+pub fn State.choose_computer(mut s: State, c: u64) {
+    s.placing = .None
+    if !s.live || !s.folder_on(s.fresh.project, c).is_empty() { s.move_fresh(c); return }
+    if !s.can_seek(c) { return }
+    s.to_field = false
+    let name = s.projects[s.fresh.project].name.clone()
+    if s.seek_at(c, name) is .None { s.seek_project() }
+    let .Some(i) = s.seek_at(c, name) else { return }
+    if !s.seeks[i].places.is_empty() { let folder = s.seeks[i].places[0].folder.clone(); s.place_there(c, folder); return }
+    s.placing = .Some(Placing { computer: c, name, folder: s.seeks[i].into.clone(), waits: !s.seeks[i].done })
+}
+
+/// The project is in this folder there. That computer's own list gets it too.
+priv fn State.place_there(mut s: State, c: u64, folder: str) {
+    let p = s.fresh.project
+    s.placing = .None
+    s.seeks = [x.clone() for x in s.seeks if !(x.computer == c && x.name == s.projects[p].name)]
+    if c == 0 { s.projects[p].folder = folder.clone(); s.projects[p].awake = true; s.move_fresh(0); return }
+    // It may be in the list under another name. Then the two were the same all along.
+    let had = s.projects.find_index({ x => x.places.any({ y => y.on == s.computers[c].name && y.folder == folder }) })
+    if had is .Some(q) && q != p { s.join(p, q) }
+    if s.folder_on(s.fresh.project, c).is_empty() {
+        let name = s.projects[s.fresh.project].name.clone()
+        s.projects[s.fresh.project].places.push(gush.core.FarPlace { on: s.computers[c].name.clone(), folder: folder.clone(), here: name.clone(), there: name.clone() })
+        let project = gush.core.ListedProject { folder: folder.clone(), name, awake: true }
+        s.far[c - 1].projects = [x.clone() for x in s.far[c - 1].projects if x.folder != folder]
+        s.far[c - 1].projects.push(project.clone())
+        s.far[c - 1].count += 1
+        let count = s.far[c - 1].count
+        s.far[c - 1].sent = [(y.0.clone(), y.1) for y in s.far[c - 1].sent if y.0 != folder]
+        s.far[c - 1].sent.push((folder.clone(), count))
+        s.ask_on(c, .List { ask: .Project { project }, change: count })
+    }
+    s.move_fresh(c)
+}
+
+pub fn State.found_project(mut s: State, c: u64, name: str, places: Vec<gush.core.FoundFolder>, into: str) {
+    let .Some(i) = s.seek_at(c, name) else { return }
+    s.seeks[i].done = true
+    s.seeks[i].places = [p.clone() for p in places]
+    s.seeks[i].into = into.clone()
+    let .Some(p) = s.placing else { return }
+    if p.computer != c || p.name != name || !p.waits { return }
+    if !places.is_empty() && s.page == .New && s.projects[s.fresh.project].name == name { s.place_there(c, places[0].folder); return }
+    s.placing = .Some(Placing { computer: c, name: name.clone(), folder: into.clone() })
+}
+
+pub fn State.fetched_project(mut s: State, c: u64, name: str, folder: str, why: str) {
+    let .Some(p) = s.placing else { return }
+    if p.computer != c || p.name != name { return }
+    if folder.is_empty() { let q = p.clone(); q.busy = false; q.why = why.clone(); s.placing = .Some(q); return }
+    if s.projects[s.fresh.project].name == name { s.place_there(c, folder) } else { s.placing = .None }
+}
+
+pub fn State.place_it(mut s: State) {
+    let .Some(now) = s.placing else { return }
+    let p = now.clone()
+    if p.busy || p.waits || p.folder.trim().is_empty() || s.projects[s.fresh.project].name != p.name { return }
+    p.busy = true
+    p.why = ""
+    let address = s.address_of(s.fresh.project)
+    s.ask_on(p.computer, .Fetch { name: p.name.clone(), address, folder: p.folder.trim().clone() })
+    s.placing = .Some(p)
+}
+
+/// Two projects that come from the same address, on different computers, are one. The names didn't show that.
+pub fn State.join_same(mut s: State) {
+    for a in 0..s.projects.len() {
+        let mine = s.address_of(a)
+        if gush.core.address_key(mine).is_empty() { continue }
+        for b in a + 1..s.projects.len() {
+            if !gush.core.same_address(mine, s.address_of(b)) || s.meet(a, b) { continue }
+            // The one that's on this computer keeps its place and name.
+            if s.projects[a].folder.is_empty() && !s.projects[b].folder.is_empty() { s.join(b, a) } else { s.join(a, b) }
+            return
+        }
+    }
+}
+
+/// Whether one computer has both. Then they're two copies, and stay apart.
+priv fn State.meet(s: State, a: u64, b: u64) -> bool {
+    let x = s.projects[a]
+    let y = s.projects[b]
+    if !x.folder.is_empty() && !y.folder.is_empty() { return true }
+    x.places.any({ p => y.places.any({ q => q.on == p.on }) })
+}
+
+/// Everything of `from` becomes part of `to`.
+priv fn State.join(mut s: State, to: u64, from: u64) {
+    let name = s.projects[to].name.clone()
+    for x in s.projects[from].places.clone() {
+        if s.projects[to].places.any({ y => y.on == x.on }) { continue }
+        // Each computer goes on calling it what it did.
+        s.projects[to].places.push(gush.core.FarPlace { on: x.on.clone(), folder: x.folder.clone(), look: x.look.clone(), here: name.clone(), there: x.there.clone() })
+    }
+    for t in mut s.threads { if t.project == from { t.project = to } }
+    if s.fresh.project == from { s.fresh.project = to }
+    if s.projects[from].awake { s.projects[to].awake = true }
+    s.drop_project(from)
+}
+
+/// The line under the message box while a project has no place on the chosen computer.
+fn ask_place(s: State, mut v: ui.View<Msg>, p: Placing, read: f32) {
+    let l = s.look
+    let on = s.computers[p.computer].name.clone()
+    let has_address = !s.address_of(s.fresh.project).is_empty()
+    let quiet = v.style(ink(13.0, TEXT_MEDIUM, l.quiet))
+    let small = v.style(ink(12.5, TEXT, if p.why.is_empty() { l.faint } else { l.failed }))
+    v.col("place", ui.Box { w: .Fixed { pt: read }, gap: 6.0, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 9.0 }) { mut v =>
+            icon(s, mut v, "i", computer_icon(s.computers[p.computer]), .Quiet)
+            if p.waits { v.text_box("t", "Looking for ${p.name} on $on…", .Hug, .Hug, quiet); v.space() }
+            else {
+                v.text_box("t", if p.computer == 0 { "Not on this computer yet. Put it in" } else { "Not on $on yet. Put it in" }, .Hug, .Hug, quiet)
+                let box = v.style(ui.Style { bg: .Some(l.raised), radius: 8.0, border_w: 1.0, border: .Some(l.line) })
+                v.row("box", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: box }) { mut v =>
+                    v.field("folder", "~/projects/${p.name}", p.folder, ui.FieldSpec { h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if p.folder.is_empty() { l.faint } else { l.ink }), bg: .Some(l.raised) }) }) { move text => .PlaceIn(move text) }
+                }
+                button(l, mut v, "go", if p.busy { if has_address { "Cloning…" } else { "Adding…" } } else if has_address { "Clone it there" } else { "Use this folder" }, true, l.sheet, .PlaceNow)
+                v.key(.Enter, ui.Mods {}, .PlaceNow)
+            }
+            quiet_button(l, mut v, "no", "Cancel", .DontPlace)
+        }
+        let said = if !p.why.is_empty() { p.why.clone() } else if p.waits { "" } else if has_address { "A folder that's there already is used as it is." } else { "This project has no git address, so it has to be there already." }
+        if !said.is_empty() { v.text("why", said, small) }
+    }
+}

@@ -186,10 +186,12 @@ pub fn State.hear(mut s: State, news: Vec<gush.link.FromEngine>) {
                 else if known.last > s.threads[at].seen && s.threads[at].status == .Idle { s.threads[at].status = .Finished }
             }
             .Models { list } => s.take_models(list)
-            .Project { look } => for p in mut s.projects { if p.folder == look.folder { p.look = look.clone() } }
+            .Project { look } => for p in mut s.projects { if p.folder == look.folder { p.look = look.clone(); s.met = true } }
             .Logo { logo } => s.new_logos.push(logo.clone())
             .Past { list } => s.take_past(list)
             .Files { list } => s.take_files("", list)
+            .Found { name, places, into, .. } => s.found_project(0, name, places, into)
+            .Fetched { name, folder, why } => s.fetched_project(0, name, folder, why)
             .Skills { list } => s.take_skills("", list)
             .Computer { look } => s.take_computer_look(0, look)
             .Account { look } => s.take_account(look)

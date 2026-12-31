@@ -1,0 +1,11 @@
+namespace gush.engine
+
+test "what git says becomes one thing to do" {
+    assert clone_trouble("fatal: x\nHost key verification failed.\n", "git@h:a/b").contains("git ls-remote git@h:a/b")
+    assert clone_trouble("git@h: Permission denied (publickey).", "a").contains("Sign in there first")
+    assert clone_trouble("warning: a\nfatal: odd thing\n\n", "a") == "fatal: odd thing" && clone_trouble("", "a").contains("too long")
+}
+
+test "any project name makes a folder name" {
+    assert plain_name("My: site/2") == "My- site-2" && plain_name("..") == "project" && plain_name("ferry") == "ferry"
+}

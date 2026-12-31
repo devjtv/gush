@@ -32,7 +32,7 @@ fn repo_task(jobs: std.sync.Channel<RepoJob>, done: std.sync.Channel<RepoDone>, 
     waker.wake()
 }
 
-priv fn git(j: RepoJob, args: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process, std.sys.Fs } {
+fn git(j: RepoJob, args: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process, std.sys.Fs } {
     let no = GitSaid { ok: false, out: "", err: "Git isn't installed, or Gush can't find it." }
     // Names are taken as they are: a file called "*.txt" is only that file.
     let all: Vec<str> = ["--literal-pathspecs", "-c", "core.quotepath=off", "-c", "color.ui=false"]

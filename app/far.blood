@@ -10,6 +10,7 @@ pub struct FarEngine {
     pub old: bool = false
     /// Which Gush it is, or empty from before they said so.
     pub version: str = ""
+    pub level: u64 = 0
     pub lists: Vec<gush.core.ModelList> = []
     /// The threads as that engine and this window agree on, and what was changed here and it hasn't said back.
     pub agreed: Vec<gush.core.ListedThread> = []
@@ -23,7 +24,7 @@ pub struct FarEngine {
 /// What comes from another computer.
 pub enum FarNews {
     Heard(gush.link.FromEngine)
-    Ready { old: bool, version: str = "" }
+    Ready { old: bool, version: str = "", level: u64 = 0 }
     /// Why it can't be reached.
     Away(str)
 }
@@ -126,7 +127,8 @@ pub fn State.take_far(mut s: State, on: str, news: FarNews) {
     for i in 1..s.computers.len() { if s.computers[i].name == on && !s.computers[i].gone { at = i } }
     if at == 0 { return }
     match news {
-        .Ready { old, version } => {
+        .Ready { old, version, level } => {
+            s.far[at - 1].level = level
             s.far[at - 1].version = version.clone()
             s.computers[at].away = ""
             s.computers[at].old = old
@@ -150,11 +152,13 @@ pub fn State.take_far(mut s: State, on: str, news: FarNews) {
                 if s.page == .New && s.fresh.computer == at && s.fresh.agent == list.agent && (s.fresh.model.is_empty() || s.fresh.model == gush.core.OWN_MODEL) { let (m, _) = s.start_model(list.agent); s.fresh.model = m }
                 if s.choosing_model() && s.now_on() == at && s.model_agent() == list.agent && s.menu_query.is_empty() { s.at = s.model_at() }
             }
-            .Project { look } => for p in mut s.projects { for x in mut p.places { if x.on == on && x.folder == look.folder { x.look = look.clone(); if p.folder.is_empty() { p.look = look.clone() } } } }
+            .Project { look } => for p in mut s.projects { for x in mut p.places { if x.on == on && x.folder == look.folder { x.look = look.clone(); if p.folder.is_empty() { p.look = look.clone() }; s.met = true } } }
             // Two computers can have the same folder, so the name goes in front.
             .Logo { logo } => { let mine = logo.clone(); mine.folder = "$on:${logo.folder}"; s.new_logos.push(mine) }
             .Past { list } => { let mine = list.clone(); mine.folder = "$on:${list.folder}"; s.take_past(mine) }
             .Files { list } => s.take_files(on, list)
+            .Found { name, places, into, .. } => s.found_project(at, name, places, into)
+            .Fetched { name, folder, why } => s.fetched_project(at, name, folder, why)
             .Skills { list } => s.take_skills(on, list)
             .Computer { look } => s.take_computer_look(at, look)
             // Accounts are only looked after on this computer.
