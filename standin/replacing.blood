@@ -24,7 +24,7 @@ fn replaced(p: Place) -> str needs { Everything } fails { Wrong } {
     shell.say("t1", "s", "session")
     shell.ended(1, 10)?
     shell.term(.Shell, .Open { rows: 30, cols: 90, ink: 0xffffff, paper: 0 })
-    shell.sees(if std.os.target() is .Windows { ">" } else { "$" }, 20)?
+    shell.sees("work ü", 20)?
     shell.term(.Shell, .Type { text: "echo before-all\r" })
     shell.sees("before-all", 10)?
     let until = std.sys.Clock.now() + 10 * SECOND
