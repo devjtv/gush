@@ -246,7 +246,7 @@ fn loudest(all: Vec<gush.core.Status>) -> gush.core.Status {
 
 /// How wide the row is and each tab in it, in a window of `w` with `side` of the right side showing.
 priv fn State.strip_size(s: State, w: f32, side: f32, count: u64) -> (f32, f32) {
-    let room = w - SIDE_W - side - std.num.max(0.0, caption_w() + TOGGLE_W - side)
+    let room = w - s.side_w() - side - std.num.max(0.0, caption_w() + TOGGLE_W - side)
     let tabs = room - STRIP_LEFT - PLUS_W - (if s.tools_in_strip() { TOOLS_W } else { 0.0 })
     (room, std.f32.floor(std.f32.clamp(tabs / std.num.max(1, count).to_f32(), 12.0, TAB_W)))
 }
@@ -261,7 +261,7 @@ pub fn strip(s: State, mut v: ui.View<Msg>, w: f32, side: f32) {
     let (room, each) = s.strip_size(w, side, all.len())
     // The right side covers all of it in a small window.
     if room < 60.0 { return }
-    v.row("strip", ui.Box { w: .Fixed { pt: SIDE_W + room }, h: .Fixed { pt: TOP_H }, pad: ui.Insets { left: SIDE_W, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    v.row("strip", ui.Box { w: .Fixed { pt: s.side_w() + room }, h: .Fixed { pt: TOP_H }, pad: ui.Insets { left: s.side_w(), top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         v.stack("tabs", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: TOP_H } }) { mut v =>
             // The one in your hand is drawn last, over the others.
             for held in [false, true] {
@@ -323,8 +323,8 @@ priv fn tab(s: State, mut v: ui.View<Msg>, t: StripTab, wide: f32, held: bool) {
 pub fn State.strip_presses(s: State, w: f32, side: f32) -> [(f32, f32); 2] {
     let n = s.strip_tabs().len()
     let (room, each) = s.strip_size(w, side, n)
-    if room < 60.0 { return [(SIDE_W, 0.0), (SIDE_W, 0.0)] }
-    [(SIDE_W, STRIP_LEFT + n.to_f32() * each + PLUS_W), if s.tools_in_strip() { (SIDE_W + room - TOOLS_W, TOOLS_W) } else { (SIDE_W, 0.0) }]
+    if room < 60.0 { return [(s.side_w(), 0.0), (s.side_w(), 0.0)] }
+    [(s.side_w(), STRIP_LEFT + n.to_f32() * each + PLUS_W), if s.tools_in_strip() { (s.side_w() + room - TOOLS_W, TOOLS_W) } else { (s.side_w(), 0.0) }]
 }
 
 /// Which tab is at `x`, and how wide each is.
@@ -332,7 +332,7 @@ priv fn State.tab_under(s: State, x: f32) -> Option<(u64, f32)> {
     let all = s.strip_tabs()
     let side = s.layout(s.win_w).panel
     let (_, each) = s.strip_size(s.win_w, side, all.len())
-    let k = (x - SIDE_W - STRIP_LEFT) / each
+    let k = (x - s.side_w() - STRIP_LEFT) / each
     if k < 0.0 || k >= all.len().to_f32() { return .None }
     if all[k.to_u64()].at is .Some(at) { .Some((at, each)) } else { .None }
 }
@@ -357,7 +357,7 @@ pub fn follow_tab(w: ui.Scene<Msg>, mut s: State, pressed: Option<(f32, f32)>, l
     }
     let next = TabHeld { at: h.at, from: h.from, x }
     let i = s.board_at(s.board_key()) ?? { s.tab_held = .None; return true }
-    let .Some((_, each)) = s.tab_under(SIDE_W + STRIP_LEFT + 1.0) else { s.tab_held = .None; return true }
+    let .Some((_, each)) = s.tab_under(s.side_w() + STRIP_LEFT + 1.0) else { s.tab_held = .None; return true }
     let n = s.boards[i].tabs.len()
     // Past the middle of its neighbour it takes that place.
     let by = std.f32.round((x - h.from) / each)

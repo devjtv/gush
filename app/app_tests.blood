@@ -625,7 +625,7 @@ test "every scene keeps moving, however long the window stays open" {
             let was: Vec<u8> = []
             for t in [0.0f32, 3.0, 20_000.0, 400_000.0] {
                 let now: Vec<u8> = []
-                stage.at(t, mut now)
+                stage.at(Columns { from: 0, seen: w }, t, mut now)
                 assert now.len() == w * h * 4
                 assert now != was
                 was = move now

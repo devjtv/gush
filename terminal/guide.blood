@@ -99,6 +99,7 @@ Its threads are called hub/t3, and such a name needs no --on:
 
 - Without --project, a new thread goes to the project there with the same name as the one you're in.
 - Files for --file have to be on that computer already.
+- --on takes the name it was added with, or what it's called in Gush's window: --on \"Studio tower\".
 - An agent there goes on when the link drops. Ask again later.
 
 Adding one takes ssh that works without a password:

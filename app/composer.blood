@@ -139,7 +139,7 @@ priv const DROP_W: f32 = 190.0
 priv fn drop_here(s: State, mut v: ui.View<Msg>, t: gush.core.Thread) {
     let l = s.look
     let can = s.can_attach(t)
-    let says = if !can { "Files can't go to ${s.computers[t.computer].name} yet" } else if s.drop_n > 1 { "Drop ${s.drop_n} files here" } else { "Drop it here" }
+    let says = if !can { "Files can't go to ${s.computers[t.computer].called()} yet" } else if s.drop_n > 1 { "Drop ${s.drop_n} files here" } else { "Drop it here" }
     let st = v.style(arrives(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(l.tint(l.raised, 0.24)), bg: .Some(l.tint(l.raised, 0.07)) }))
     v.row("drop", ui.Box { w: .Fill, h: .Fixed { pt: FILE_H }, align: .Center, justify: .Center, gap: 8.0, style: st }) { mut v =>
         icon(s, mut v, "i", if can { "paperclip" } else { "x" }, .Quiet)
@@ -331,15 +331,15 @@ pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32, high: f32) {
                 let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.06)), bg: if open { .Some(l.tint(l.sheet, 0.08)) } else { .None } })
                 v.row("where", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
                     v.on_click(.ChooseComputer)
-                    v.describe_label("Runs on ${c.name}")
+                    v.describe_label("Runs on ${c.called()}")
                     icon(s, mut v, "i", computer_icon(c), .Quiet)
-                    v.text_box("n", "On ${if c.here { "this${c.name[4..c.name.len()]}" } else { c.name }}", .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
+                    v.text_box("n", "On ${if c.here && c.look.name.is_empty() { "this${c.name[4..c.name.len()]}" } else { c.called() }}", .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
                     icon(s, mut v, "o", "chevron-down", .Faint)
                 }
                 v.text_box("bt", fit(mut v, if c.away.is_empty() { "in ${s.folder_on(s.fresh.project, s.fresh.computer)}" } else { "is away. It starts once it's back." }, ui.Font.sized(13.0, TEXT), read - 230.0), .Hug, .Hug, small)
             } else {
                 icon(s, mut v, "b", "git-branch", .Faint)
-                v.text_box("bt", if s.live { "Works in ${s.folder_on(s.fresh.project, s.fresh.computer)}${if s.fresh.computer > 0 { " on ${s.computers[s.fresh.computer].name}" } else { "" }}" } else if s.settings.own_copy { "Works on its own copy, from ${s.fresh.branch}" } else { "Works in the project's folder, on ${s.fresh.branch}" }, .Hug, .Hug, small)
+                v.text_box("bt", if s.live { "Works in ${s.folder_on(s.fresh.project, s.fresh.computer)}${if s.fresh.computer > 0 { " on ${s.computers[s.fresh.computer].called()}" } else { "" }}" } else if s.settings.own_copy { "Works on its own copy, from ${s.fresh.branch}" } else { "Works in the project's folder, on ${s.fresh.branch}" }, .Hug, .Hug, small)
             }
             v.space()
         } }

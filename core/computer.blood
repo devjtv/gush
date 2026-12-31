@@ -5,6 +5,8 @@ namespace gush.core
 pub struct ComputerLook {
     /// "windows", "mac", or which Linux it is: "ubuntu", "debian" and so on, and "linux" for one that Gush doesn't know.
     pub system: str = ""
+    /// What someone calls it. Empty for the name it was added with, which stays what everything else goes by.
+    pub name: str = ""
     /// One of `COMPUTER_ICONS`, `OWN_PICTURE`, or empty for its system's logo.
     pub icon: str = ""
     /// The picture someone chose, a small PNG in base64.
@@ -18,7 +20,33 @@ pub enum ComputerAsk {
     /// Empty puts the system's logo back.
     Icon { name: str }
     Picture { data: str }
+    /// Empty takes the name away again.
+    Name { name: str }
 }
+
+/// How a computer is called on screen.
+pub fn Computer.called(c: Computer) -> str { if c.look.name.is_empty() { c.name.clone() } else { c.look.name.clone() } }
+
+/// The longest name one can have.
+pub const COMPUTER_NAME: u64 = 40
+
+/// What someone typed, as a name: one line without anything that can't be seen, and not too long.
+pub fn computer_name_from(text: str) -> str {
+    let out = ""
+    for w in text.split_whitespace() {
+        let word = ""
+        for c in w.chars() { if c >= 32 && c != 127 { word.push(one_letter(c)) } }
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    let short = ""
+    let n: u64 = 0
+    for c in out.chars() { if n == COMPUTER_NAME { break }; short.push(one_letter(c)); n += 1 }
+    short.trim().clone()
+}
+
+priv fn one_letter(c: u32) -> str { let s = ""; std.text.push_scalar(mut s, c); s }
 
 pub const OWN_PICTURE: str = "picture"
 

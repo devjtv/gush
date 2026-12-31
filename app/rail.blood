@@ -1,0 +1,226 @@
+/// The sidebar's width: resizing it, and the narrow strip it becomes when it's collapsed.
+namespace gush
+
+/// The narrowest and the widest it can be while it's open.
+pub const SIDE_MIN: f32 = 232.0
+pub const SIDE_MOST: f32 = 440.0
+/// Dragged to less than this, it collapses.
+priv const SIDE_SHUT: f32 = 150.0
+/// What a conversation gets first.
+priv const SIDE_LEAVES: f32 = 500.0
+/// The narrow strip shows its scene this large, and that far down, so the moon is whole and below the window's own buttons.
+pub const RAIL_ZOOM: f32 = 0.52
+pub const RAIL_DROP: f32 = 41.0
+/// Where what scrolls in it begins.
+pub const RAIL_LIST: f32 = 180.0
+priv const RAIL_TILE: f32 = 44.0
+priv const RAIL_CARD_W: f32 = 292.0
+/// A card stays this long after you've left it, so a crooked way from the logo to it is fine.
+priv const CARD_NS: u64 = 220_000_000
+priv const SLIDE_NS: f32 = 240_000_000.0
+
+/// A Mac has its own three buttons at the top.
+pub fn rail_w() -> f32 { if std.os.target() is .MacOs { 84.0 } else { 64.0 } }
+
+@derive(Copy)
+pub struct RailCard { pub project: u64, pub y: f32, pub left_ns: u64 = 0 }
+
+pub fn State.is_narrow(s: State) -> bool { s.settings.side.narrow }
+
+/// How wide it is when it's open. In a small window it gives way, and gets its own width back later.
+pub fn State.side_full(s: State) -> f32 {
+    let own = s.side_drag ?? s.settings.side.width.to_f32()
+    let most = if s.win_w < 1.0 { SIDE_MOST } else { std.num.min(SIDE_MOST, s.win_w - SIDE_LEAVES) }
+    std.f32.round(std.num.max(SIDE_MIN, std.num.min(own, most)))
+}
+
+/// Too narrow for all its buttons at the right.
+pub fn State.is_tight(s: State) -> bool { s.side_full() < 284.0 }
+
+/// How wide it is right now. Everything beside it goes by this.
+pub fn State.side_w(s: State) -> f32 { std.f32.round(rail_w() + (s.side_full() - rail_w()) * s.side_out) }
+
+pub fn State.widen_side(mut s: State, to: f32) {
+    s.settings.side.narrow = to < SIDE_SHUT
+    s.side_drag = .Some(std.f32.clamp(to, SIDE_MIN, SIDE_MOST))
+    s.rail_at = .None
+}
+
+/// Its edge is taken or let go. Twice in a row gives it its usual width.
+pub fn State.hold_side(mut s: State, on: bool) {
+    if on {
+        s.side_drag = .Some(s.side_full())
+        if s.now_ms < s.side_last + 400 { s.settings.side = gush.core.Sidebar {}; s.side_drag = .Some(SIDE_W); s.side_last = 0 } else { s.side_last = s.now_ms }
+        return
+    }
+    if s.side_drag is .Some(w) && !s.is_narrow() { s.settings.side.width = std.f32.round(w).to_u32() }
+    s.side_drag = .None
+}
+
+/// As it should be, without sliding there.
+pub fn State.settle_side(mut s: State) {
+    s.side_goal = if s.is_narrow() { 0.0 } else { 1.0 }
+    s.side_out = s.side_goal
+    s.side_slide = .None
+}
+
+/// One step of sliding, and the scene for it. True when something changed.
+fn State.slide_side(mut s: State, host: u64) -> bool needs { ui.WindowHost, std.sys.Fs, Watch } {
+    let goal: f32 = if s.is_narrow() { 0.0 } else { 1.0 }
+    let now = ui.WindowHost.now_ns()
+    let changed = false
+    if goal != s.side_goal { s.side_goal = goal; s.side_slide = if wants_calm() { .None } else { .Some((s.side_out, now)) }; if s.side_slide is .None { s.side_out = goal }; changed = true }
+    if s.side_slide is .Some((from, began)) {
+        let t = std.f32.min((now - began).to_f32() / SLIDE_NS, 1.0)
+        // Quick at first and gentle at the end, like everything else that slides.
+        let left = 1.0 - t
+        s.side_out = from + (goal - from) * (1.0 - left * left * left)
+        if t >= 1.0 { s.side_out = goal; s.side_slide = .None }
+        changed = true
+    }
+    if s.fit_scene() {
+        s.art.paint(host, s.moment, if s.blend is .Some(b) { b.at } else { 1.0 })
+        changed = true
+    }
+    changed
+}
+
+/// Makes the scene as large as the sidebar needs it now. True when it has to be painted for that.
+pub fn State.fit_scene(mut s: State) -> bool {
+    let now: SideNow = if s.side_slide is .Some(_) || s.side_drag is .Some(_) || s.side_out > 0.0 && s.side_out < 1.0 { .Moves } else if s.is_narrow() { .Narrow } else { .Open }
+    s.art.fit(now, if s.is_narrow() { rail_w() } else { s.side_full() })
+}
+
+pub fn side_grip_id() -> ui.Id { ui.Id.root().child("window").child("side-grip").child("edge") }
+
+pub fn side_grip(s: State, mut v: ui.View<Msg>, h: f32) {
+    let hot = v.style(ui.Style { hover_bg: .Some(s.look.tint(s.look.sheet, 0.16)), radius: 3.0 })
+    v.row("side-grip", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: s.side_w() - 3.0, top: TOP_H, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("edge", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: h - TOP_H }, style: hot }) { mut v =>
+            v.describe_label("Drag to resize the sidebar. Twice gives it its usual width")
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { match ev.kind { .Start => .Some(.HoldSide(true)), .Move => .Some(.WidenSide(ev.x)), _ => .Some(.HoldSide(false)) } })
+        }
+    }
+}
+
+/// What a project is up to, in one sign: what needs you comes first.
+fn State.sign_of(s: State, project: u64) -> gush.core.Status {
+    for want in [gush.core.Status.NeedsYou, .Failed, .Working, .Finished] { if s.threads.any({ t => t.project == project && !t.closed && t.status == want }) { return want } }
+    .Idle
+}
+
+/// The project whose thread or page is in front.
+priv fn State.project_here(s: State) -> Option<u64> {
+    if s.page == .New { return .Some(s.fresh.project) }
+    if s.page != .Threads || s.focus >= s.panes.len() { return .None }
+    .Some(s.threads[s.panes[s.focus]].project)
+}
+
+pub fn rail_list_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("side").child("rail").child("lists").child("list") }
+
+fn rail_tile_id(p: u64) -> ui.Id { rail_list_id().child("p$p") }
+
+priv fn open_tool(s: State, mut v: ui.View<Msg>) { tool(s, mut v, "open", "panel-left", "Open the sidebar", false, s.look.ground, .NarrowSide(false)) }
+
+fn narrow_side(s: State, mut v: ui.View<Msg>, seen: f32) {
+    let l = s.look
+    let mac = std.os.target() is .MacOs
+    v.col("rail", ui.Box { w: .Fixed { pt: rail_w() }, h: .Fill, align: .Center, style: v.style(ui.Style { opacity: seen }) }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, justify: .Center }) { mut v => if !mac { open_tool(s, mut v) } }
+        // Room for the moon.
+        v.spacer("room", .Fill, .Fixed { pt: (RAIL_LIST - TOP_H - 68.0) * s.room / SCENE_ROOM })
+        if mac { open_tool(s, mut v) }
+        tool(s, mut v, "find", "search", "Search", s.over == .Search, l.ground, .ToggleSearch)
+        v.spacer("g", .Fill, .Fixed { pt: TOOL_GAP })
+        tool(s, mut v, "new", "plus", "New thread", s.page == .New, l.ground, .ShowPage(.New))
+        v.spacer("g2", .Fill, .Fixed { pt: 8.0 })
+        v.stack("lists", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("list", ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: (rail_w() - RAIL_TILE) / 2.0, top: 4.0, right: 0.0, bottom: 16.0 } }) { mut v => for p in s.listed_projects() { rail_tile(s, mut v, p) } }
+            if s.room == SCENE_ROOM && s.side_out <= 0.0 { hood(s, mut v, rail_w()) }
+            fade(mut v, l.ground)
+        }
+        if s.asks_update() && s.updates.said is .None { tool(s, mut v, "update", "download", "Gush ${s.updates.newest} is out", true, l.ground, .ShowNews); v.spacer("g3", .Fill, .Fixed { pt: TOOL_GAP }) }
+        tool(s, mut v, "computers", "monitor", gush.core.counted(s.known_computers().len(), "computer"), s.page == .Computers, l.ground, .ShowPage(.Computers))
+        v.spacer("g4", .Fill, .Fixed { pt: TOOL_GAP })
+        tool(s, mut v, "settings", "settings", "Settings", s.page == .Settings, l.ground, .ShowSettings(.General))
+        v.spacer("end", .Fill, .Fixed { pt: 12.0 })
+    }
+}
+
+priv fn sign_said(x: gush.core.Status) -> str { match x { .Idle => "", .NeedsYou => "needs you", .Working => "working", .Finished => "finished", .Failed => "failed" } }
+
+priv fn rail_tile(s: State, mut v: ui.View<Msg>, p: u64) {
+    let l = s.look
+    let here = s.project_here() == .Some(p)
+    let shown = s.rail_at is .Some(c) && c.project == p
+    let st = v.style(ui.Style { radius: 11.0, bg: .Some(l.picked(l.ground, here || shown)), hover_bg: .Some(l.glass(l.ground, if here { 0.12 } else { 0.07 })), pressed_bg: .Some(l.glass(l.ground, 0.14)) })
+    v.stack("p$p", ui.Box { w: .Fixed { pt: RAIL_TILE }, h: .Fixed { pt: RAIL_TILE }, style: st }) { mut v =>
+        v.on_click(.GoProject(p))
+        v.on_right_click(.ShowProject(p))
+        let sign = s.sign_of(p)
+        v.describe_label("${s.projects[p].name}${if sign == .Idle { "" } else { ": ${sign_said(sign)}" }}")
+        v.row("at", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => logo(s, mut v, "logo", p, 30.0) }
+        // On a piece of the sidebar's own colour, so it can be read on any logo.
+        if sign != .Idle {
+            v.row("sign", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                v.row("on", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.ground), radius: 9.0 }) }) { mut v => mark(s, mut v, "m", sign, 18.0) }
+            }
+        }
+    }
+}
+
+priv fn rail_card_id() -> ui.Id { ui.Id.root().child("window").child("rail-card").child("card") }
+
+priv fn within(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+/// The card goes with the pointer: it shows for the logo you point at, and stays while you're on it. True when it changed.
+fn State.follow_rail(mut s: State, w: ui.Scene<Msg>) -> bool {
+    if s.rail_at is .None && !s.is_narrow() { return false }
+    if !s.is_narrow() || s.side_slide is .Some(_) || s.side_drag is .Some(_) || s.over != .None { let had = s.rail_at is .Some(_); s.rail_at = .None; return had }
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    if w.rect_of(rail_list_id()) is .Some(list) && within(list, x, y) {
+        for p in s.listed_projects() {
+            let .Some(r) = w.rect_of(rail_tile_id(p)) else { continue }
+            if y < r.y || y >= r.y + r.h { continue }
+            if s.rail_at is .Some(c) && c.project == p && c.y == r.y && c.left_ns == 0 { return false }
+            s.rail_at = .Some(RailCard { project: p, y: r.y })
+            return true
+        }
+    }
+    let .Some(c) = s.rail_at else { return false }
+    let on = w.rect_of(rail_card_id()) is .Some(r) && within(ui.Rect.new(rail_w() - 12.0, r.y, r.w + 18.0, r.h), x, y)
+    if on { if c.left_ns != 0 { s.rail_at = .Some(RailCard { left_ns: 0, ..c }) }; return false }
+    if c.left_ns == 0 { s.rail_at = .Some(RailCard { left_ns: std.num.max(1, w.now_ns), ..c }); return false }
+    if w.now_ns < c.left_ns + CARD_NS { return false }
+    s.rail_at = .None
+    true
+}
+
+/// A project's name and threads, beside its logo.
+pub fn rail_card(s: State, mut v: ui.View<Msg>, h: f32) {
+    let .Some(c) = s.rail_at else { return }
+    if c.project >= s.projects.len() { return }
+    let l = s.look
+    let p = s.projects[c.project]
+    let rows = s.nested(s.listed_in(c.project))
+    let list = std.num.min(std.num.max(1, rows.len()).to_f32() * 33.0, h - 120.0)
+    let tall = 44.0 + list + 8.0
+    let top = std.f32.clamp(c.y - 2.0, 8.0, std.num.max(8.0, h - tall - 8.0))
+    let st = v.style(arrives(ui.Style { bg: .Some(l.raised), radius: 12.0, border_w: 1.0, border: .Some(l.line), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 }, clip_children: true }))
+    v.row("rail-card", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: rail_w() + 6.0, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed { pt: RAIL_CARD_W }, h: .Fixed { pt: tall }, pad: ui.Insets { left: 6.0, top: 4.0, right: 6.0, bottom: 4.0 }, style: st }) { mut v =>
+            // A press beside a row does nothing, and doesn't reach the chat behind it.
+            v.on_click(.Nothing)
+            v.row("head", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                v.text_box("name", fit(mut v, p.name, ui.Font.sized(13.5, TEXT_BOLD), RAIL_CARD_W - 76.0), .Hug, .Hug, v.style(ink(13.5, TEXT_BOLD, l.ink)))
+                v.space()
+                tool(s, mut v, "add", "plus", "New thread in ${p.name}", false, l.raised, .NewIn(c.project))
+            }
+            if rows.is_empty() {
+                v.row("none", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text_box("t", "No open threads", .Hug, .Hug, v.style(ink(13.0, TEXT, l.faint))) }
+            } else {
+                v.scroll("rows", ui.Box { h: .Fixed { pt: list }, gap: 1.0 }) { mut v => for (i, deep) in rows { thread_row(s, mut v, "t$i", i, deep.to_f32() * 16.0, RAIL_CARD_W - 12.0) } }
+            }
+        }
+    }
+}

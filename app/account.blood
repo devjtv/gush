@@ -196,7 +196,7 @@ pub fn usage_block(s: State, mut v: ui.View<Msg>) {
         let on = s.usage_on()
         // Accounts are changed on the computer they're on, so for another one this only shows.
         let here = on == 0
-        let name = if here { s.account_name(look.agent, look.account) } else { s.computers[on].name.clone() }
+        let name = if here { s.account_name(look.agent, look.account) } else { s.computers[on].called() }
         // One button for all of it: what's more to know or to change is in the menu it opens.
         let st = if !here { v.style(ui.Style {}) } else { v.style(ui.Style { radius: 9.0, hover_bg: .Some(l.glass(l.ground, 0.06)), pressed_bg: .Some(l.glass(l.ground, 0.10)), bg: if open { .Some(l.glass(l.ground, 0.10)) } else { .None } }) }
         let tall = v.spring("tall", if folded { 0.0 } else { bars }, MOVE)
@@ -221,7 +221,7 @@ pub fn usage_block(s: State, mut v: ui.View<Msg>) {
                         let bad = account_word(look)
                         let ago = if !bad.is_empty() { bad } else if old { "${gush.core.ago(s.now_ms - look.at_ms)} ago" } else { "" }
                         // Without the edges, both icons and the gaps.
-                        let room = SIDE_W - 16.0 - 18.0 - ICON_PT * 2.0 - 27.0 - (if ago.is_empty() { 0.0 } else { v.measure_text(ago, ui.Font.sized(12.0, TEXT)) + 9.0 })
+                        let room = s.side_full() - 16.0 - 18.0 - ICON_PT * 2.0 - 27.0 - (if ago.is_empty() { 0.0 } else { v.measure_text(ago, ui.Font.sized(12.0, TEXT)) + 9.0 })
                         v.text_box("n", fit(mut v, name, font, room), .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
                         v.space()
                         if !ago.is_empty() { v.text_box("a", ago, .Hug, .Hug, v.style(if account_word(look).is_empty() { ink(12.0, TEXT, l.faint) } else { ink(12.0, TEXT_MEDIUM, l.needs) })) }
@@ -247,7 +247,7 @@ priv const LIMIT_LEFT: f32 = 52.0
 /// One limit: its bar, how much is used, and how long until it starts again.
 priv fn limit_row(s: State, mut v: ui.View<Msg>, i: u64, x: gush.core.Limit) {
     let l = s.look
-    let room = SIDE_W - 34.0 - LIMIT_WORD - LIMIT_USED - LIMIT_LEFT
+    let room = s.side_full() - 34.0 - LIMIT_WORD - LIMIT_USED - LIMIT_LEFT
     let heat = x.heat(s.now_ms)
     let used = x.at(s.now_ms)
     let left = if x.resets_ms > s.now_ms { gush.core.left_said(s.now_ms, x.resets_ms) } else { "" }
@@ -582,7 +582,7 @@ priv fn unusable_box(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, why: Un
     let thread = s.thread_called(t.id) ?? s.shown()
     let used = s.settings.account_in_use(t.agent)
     let others = s.others_for(t)
-    let far = if t.computer > 0 { s.computers[t.computer].name.clone() } else { "" }
+    let far = if t.computer > 0 { s.computers[t.computer].called() } else { "" }
     let out = why == .SignedOut
     let signing = s.signing is .Some(x) && x.agent == t.agent && x.account == used
     let failed = if signing && s.signing is .Some(x) { x.why.clone() } else { "" }

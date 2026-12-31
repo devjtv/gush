@@ -180,7 +180,7 @@ priv fn State.join(mut s: State, to: u64, from: u64) {
 /// The line under the message box while a project has no place on the chosen computer.
 fn ask_place(s: State, mut v: ui.View<Msg>, p: Placing, read: f32) {
     let l = s.look
-    let on = s.computers[p.computer].name.clone()
+    let on = s.computers[p.computer].called()
     let has_address = !s.address_of(s.fresh.project).is_empty()
     let quiet = v.style(ink(13.0, TEXT_MEDIUM, l.quiet))
     let small = v.style(ink(12.5, TEXT, if p.why.is_empty() { l.faint } else { l.failed }))

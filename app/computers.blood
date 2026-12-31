@@ -54,12 +54,30 @@ priv fn computer(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
             let open = s.look_of == .Some(c.name.clone())
             let face = v.style(ui.Style { radius: 11.0, bg: .Some(l.tint(l.raised, if open { 0.14 } else { 0.06 })), hover_bg: if can { .Some(l.tint(l.raised, 0.12)) } else { .None } })
             v.row("face", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: face }) { mut v =>
-                if can { v.on_click(.ShowLooks(c.name.clone())); v.describe_label("Change the icon of ${c.name}") }
+                if can { v.on_click(.ShowLooks(c.name.clone())); v.describe_label("Change the icon of ${c.called()}") }
                 s.art.icon(mut v, "i", computer_icon(c), if away { .Faint } else { .Ink }, 22.0)
             }
             v.col("words", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                 v.row("one", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center, gap: 9.0 }) { mut v =>
-                    v.text_box("n", fit(mut v, c.name, ui.Font.sized(16.0, TEXT_BOLD), room - 380.0), .Hug, .Hug, v.style(ink(16.0, TEXT_BOLD, if away { l.quiet } else { l.ink })))
+                    let font = ui.Font.sized(16.0, TEXT_BOLD)
+                    if s.naming_computer is .Some((id, text)) && id == c.name {
+                        let under = l.tint(l.raised, 0.08)
+                        let typing = v.style(ui.Style { font, color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(under), radius: 7.0, pad: ui.Insets.xy(8.0, 0.0) })
+                        v.field("name", c.name, text, ui.FieldSpec { h: .Fixed { pt: 28.0 }, w: .Fixed { pt: std.num.min(280.0, room - 400.0) }, style: typing }) { move typed => .ComputerCalled(move typed) }
+                        v.on_key(.Enter, ui.Mods {}, .ComputerNamed(true))
+                        v.on_key(.Escape, ui.Mods {}, .ComputerNamed(false))
+                        words_button(l, mut v, "save", "Save", l.ink, l.raised, .ComputerNamed(true))
+                        if !s.name_note.is_empty() { v.text_box("note", s.name_note, .Hug, .Hug, v.style(ink(12.5, TEXT, l.failed))) }
+                        return
+                    }
+                    let id = v.scope_id().child("called")
+                    let over = can && v.hover_within(id)
+                    v.row("called", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, gap: 7.0 }) { mut v =>
+                        if can { v.on_click(.NameComputer(c.name.clone())); v.describe_label("Rename ${c.called()}") }
+                        v.text_box("n", fit(mut v, c.called(), font, room - 400.0), .Hug, .Hug, v.style(ink(16.0, TEXT_BOLD, if away { l.quiet } else { l.ink })))
+                        // Always there, so nothing moves when you point at it.
+                        if can { v.row("pen", ui.Box { w: .Hug, style: v.style(ui.Style { opacity: if over { 1.0 } else { 0.45 }, animate: true, transition: .Curve(TOUCH.enter) }) }) { mut v => s.art.icon(mut v, "i", "pencil", .Faint, 13.0) } }
+                    }
                     if c.here { v.text_box("h", "You're here", .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
                 }
                 let state = if away { c.away.clone() } else { doing(s, at) }
@@ -184,7 +202,7 @@ priv fn add_there(s: State, mut v: ui.View<Msg>, c: gush.core.Computer, width: f
     let text = s.joining.folder
     let back = l.tint(l.raised, 0.05)
     v.col("place", ui.Box { gap: 6.0 }) { mut v =>
-        v.text_box("what", fit(mut v, "Pick a project that's on ${c.name}. It shows up in your list, and its agents work over there. Nothing is copied.", ui.Font.sized(13.0, TEXT), width), .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+        v.text_box("what", fit(mut v, "Pick a project that's on ${c.called()}. It shows up in your list, and its agents work over there. Nothing is copied.", ui.Font.sized(13.0, TEXT), width), .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
         v.row("line", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 5.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(back), radius: 9.0 }) }) { mut v =>
             let field = v.style(ui.Style { font: ui.Font.sized(13.5, TEXT), color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(back), pad: ui.Insets.xy(1.0, 0.0) })
             v.field("folder", "Search, or type its folder there", text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move typed => .PlaceFolder(move typed) }
@@ -226,7 +244,7 @@ priv fn its_projects(s: State, mut v: ui.View<Msg>, c: gush.core.Computer, width
             } }
             n += 2
         }
-        let more = if !s.joining.near_known { "Looking for projects on ${c.name}…" }
+        let more = if !s.joining.near_known { "Looking for projects on ${c.called()}…" }
             else if all.len() > some { "And ${all.len() - some} more. Type a few letters to find one." }
             else if !all.is_empty() { "" }
             else if s.joining.near.is_empty() { "No projects found there. Type the folder of yours, such as ~/code/ferry." }

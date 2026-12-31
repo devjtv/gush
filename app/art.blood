@@ -4,10 +4,10 @@ namespace gush
 @derive(Copy, Eq)
 pub enum Shade { Ink, Quiet, Faint, OnInk }
 
-pub const ICONS: [str; 73] = [
+pub const ICONS: [str; 74] = [
     "search", "plus", "terminal", "git-branch", "file-diff", "columns-2", "rows-2", "chevron-right", "chevron-down", "chevrons-up-down", "arrow-up",
     "check", "x", "monitor", "laptop", "server", "shield", "gauge", "file-text", "pencil", "globe",
-    "external-link", "download", "upload", "database", "folder", "paperclip", "clock", "undo-2", "sun", "moon", "panel-right", "arrow-left",
+    "external-link", "download", "upload", "database", "folder", "paperclip", "clock", "undo-2", "sun", "moon", "panel-right", "panel-left", "arrow-left",
     "settings", "bot", "network", "bell", "keyboard", "minus", "type", "copy", "arrow-down",
     "agent-claude", "agent-codex", "agent-opencode", "agent-omp", "agent-pi", "agent-antigravity",
     "os-windows", "os-apple", "os-ubuntu", "os-debian", "os-fedora", "os-arch", "os-mint", "os-suse", "os-redhat", "os-nixos", "os-raspberrypi", "os-linux",
@@ -37,10 +37,22 @@ pub struct Art {
     ready: u64 = 0
     fade: f32 = 0.0
     stage: Option<Stage> = .None
+    /// The sky above it, read when it's first needed.
+    sky: Vec<u8> = []
     /// Which scene that is, to load it again for a screen with other dots.
     drawn: Option<(Scene, bool)> = .None
     /// The scene as it was last painted, and as it was when a change of theme began.
     frame: Vec<u8> = []
+    /// How much of the scene is painted, how large it's shown, and what's in the middle. With `air` there's sky added above it, for
+    /// where it's pulled down.
+    across: f32 = SIDE_W
+    zoom: f32 = 1.0
+    heart: f32 = SIDE_MID
+    air: f32 = 0.0
+    /// The picture as it was painted last: the first point of the scene in it, and its size.
+    pub scene_from: f32 = 0.0
+    pub scene_w: f32 = SIDE_W
+    pub scene_h: f32 = SCENE_H
     before: Vec<u8> = []
     /// The scene, and the strip of it that rows disappear under.
     pub scene: ui.ImageId = ui.ImageId.none()
@@ -129,6 +141,8 @@ pub fn Art.stage_for(mut a: Art, scene: Option<Scene>, dark: bool, host: u64) ne
     a.before = std.mem.take(mut a.frame)
     a.drawn = if scene is .Some(which) { .Some((which, dark)) } else { .None }
     a.stage = if scene is .Some(which) { Stage.load(a.folder, which, dark, dots(host)) } else { .None }
+    a.sky = []
+    if a.zoom < 1.0 && scene is .Some(which) { a.heart = which.heart(dark) }
 }
 
 /// The window's pixels for every point. Pictures are drawn at twice the size, and so are off-screen windows.
@@ -146,14 +160,26 @@ pub fn Art.room(a: Art) -> f32 { if a.has_scene() { SCENE_ROOM } else { 0.0 } }
 
 /// Paints the scene `t` seconds in, `blend` of the way from what was there when the theme changed.
 pub fn Art.paint(mut a: Art, host: u64, t: f32, blend: f32) needs { ui.WindowHost, std.sys.Fs } {
-    let w = (SIDE_W * dots(host) + 0.5).to_u64()
     let h = (SCENE_H * dots(host) + 0.5).to_u64()
     // On another screen, or at another size, everything has other dots.
-    if a.stage is .Some(had) && (had.w != w || had.h != h) {
+    if a.stage is .Some(had) && had.h != h {
         a.before = []
+        a.sky = []
         a.stage = if a.drawn is .Some((scene, dark)) { Stage.load(a.folder, scene, dark, dots(host)) } else { .None }
     }
-    if a.stage is .Some(stage) { stage.at(t, mut a.frame) } else { a.frame = [] }
+    let d = dots(host)
+    let more = (a.air * d + 0.5).to_u64()
+    if more > 0 && a.sky.is_empty() && a.drawn is .Some((scene, dark)) { a.sky = sky_above(a.folder, scene, dark, d) }
+    let below = h
+    h += more
+    let w = a.before.len() / (h * 4)
+    if a.stage is .Some(stage) {
+        let c = stage.columns(a.across, a.heart)
+        stage.at(c, t, mut a.frame)
+        w = c.seen
+        if more > 0 { a.frame = with_sky(a.sky, a.frame, stage.w, c, more, below) }
+        a.scene_from = c.from.to_f32() / d - SCENE_SIDE
+    } else { a.frame = [] }
     if a.before.len() != w * h * 4 { a.before = [] }
     if blend >= 1.0 { a.before = [] }
     if a.frame.is_empty() && a.before.is_empty() {
@@ -164,13 +190,22 @@ pub fn Art.paint(mut a: Art, host: u64, t: f32, blend: f32) needs { ui.WindowHos
         return
     }
     let shown = if blend < 1.0 { mixed(a.before, a.frame, w * h * 4, (blend * 256.0).to_i32()) } else { a.frame.clone() }
-    round_off(mut shown, w, SIDE_ROUND * dots(host))
+    a.scene_w = w.to_f32() / d
+    a.scene_h = h.to_f32() / d
+    if a.zoom < 1.0 {
+        // Few points for much picture: each of its pixels is the light of all it stands for, which no screen would do by itself.
+        let (to_w, to_h) = ((w.to_f32() * a.zoom + 0.5).to_u64(), (h.to_f32() * a.zoom + 0.5).to_u64())
+        shown = smaller(shown, w, h, to_w, to_h)
+        w = to_w
+        h = to_h
+    }
     a.scene = put(host, a.scene, shown.view_of(), w, h)
     // The hood is the same picture, most solid at its top edge, so rows fade into the scene itself.
-    let from = ((TOP_H + SCENE_ROOM) * dots(host) + 0.5).to_u64()
-    let tall = (HOOD_H * dots(host) + 0.5).to_u64()
+    let from = if a.zoom < 1.0 { (RAIL_LIST * d + 0.5).to_u64() } else { more + ((TOP_H + SCENE_ROOM) * d + 0.5).to_u64() }
+    let tall = (HOOD_H * d + 0.5).to_u64()
     let hood: Vec<u8> = std.Vec.filled(w * tall * 4, 0)
-    for y in 0..tall {
+    // The narrow strip's picture may be over by then.
+    for y in 0..std.num.min(tall, if h > from { h - from } else { 0 }) {
         let k = 256 * (tall - y) / tall
         for i in y * w * 4..(y + 1) * w * 4 {
             let c = shown[from * w * 4 + i].to_u64()
@@ -180,18 +215,86 @@ pub fn Art.paint(mut a: Art, host: u64, t: f32, blend: f32) needs { ui.WindowHos
     a.hood = put(host, a.hood, hood.view_of(), w, tall)
 }
 
-/// Takes away what's outside the round corner at the top right, `r` pixels round.
-priv fn round_off(mut px: Vec<u8>, w: u64, r: f32) {
-    let n = std.num.min(std.f32.ceil(r).to_u64(), w)
-    for y in 0..n {
-        for i in 0..n {
-            let x = w - n + i
-            let dx = std.num.max(x.to_f32() + 0.5 - (w.to_f32() - r), 0.0)
-            let dy = std.num.max(r - (y.to_f32() + 0.5), 0.0)
-            let keep = std.f32.clamp(r - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0)
-            let at = (y * w + x) * 4 + 3
-            if at < px.len() { px[at] = (px[at].to_f32() * keep).to_u8() }
+/// The lowest `more` rows of the sky above a picture that shows the columns `c` of `full`. Without that sky it's clear there.
+fn with_sky(sky: Vec<u8>, px: Vec<u8>, full: u64, c: Columns, more: u64, high: u64) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.with_capacity((more + high) * c.seen * 4)
+    let has = sky.len() / (full * 4)
+    for y in 0..more {
+        let at = has + y
+        for i in 0..c.seen * 4 { out.push(if at >= more { sky[((at - more) * full + c.from) * 4 + i] } else { 0 }) }
+    }
+    for i in 0..px.len() { out.push(px[i]) }
+    out
+}
+
+/// A picture in fewer pixels, each the middle of all it covers.
+fn smaller(px: Vec<u8>, w: u64, h: u64, to_w: u64, to_h: u64) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.with_capacity(to_w * to_h * 4)
+    for y in 0..to_h {
+        let y0 = y * h / to_h
+        let y1 = std.num.max(y0 + 1, (y + 1) * h / to_h)
+        for x in 0..to_w {
+            let x0 = x * w / to_w
+            let x1 = std.num.max(x0 + 1, (x + 1) * w / to_w)
+            let sum: [u64; 4] = [0; 4]
+            for v in y0..y1 { for u in x0..x1 { for c in 0..4 { sum[c] += px[(v * w + u) * 4 + c].to_u64() } } }
+            for c in 0..4 { out.push((sum[c] / ((y1 - y0) * (x1 - x0))).to_u8()) }
         }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum SideNow { Open, Narrow, Moves }
+
+/// How much lower a scene hangs in a sidebar that's narrower than usual, so its moon stays in the middle and clear of the buttons.
+pub fn hangs(wide: f32) -> f32 { std.f32.round(8.0 * std.f32.clamp((SIDE_W - wide) / (SIDE_W - SIDE_MIN), 0.0, 1.0)) }
+
+/// Says what of the scene shows, `wide` points of it. True when it has to be painted for that at once. While the sidebar changes, all of it is there, so
+/// nothing is painted anew for every step.
+pub fn Art.fit(mut a: Art, now: SideNow, wide: f32) -> bool {
+    let heart = if now == .Narrow && a.drawn is .Some((scene, dark)) { scene.heart(dark) } else { SIDE_MID }
+    let zoom: f32 = if now == .Narrow { RAIL_ZOOM } else { 1.0 }
+    let across = if now == .Moves { SCENE_FULL } else { wide / zoom }
+    let air: f32 = if now != .Open { RAIL_DROP / RAIL_ZOOM } else { hangs(wide) }
+    if a.across == across && a.zoom == zoom && a.heart == heart && a.air == air { return false }
+    a.across = across
+    a.zoom = zoom
+    a.heart = heart
+    a.air = air
+    a.has_scene()
+}
+
+/// The scene as it is in a sidebar `wide` points wide that's `out` of the way open. It never gets stretched: more or less of it shows.
+pub fn backdrop(s: State, mut v: ui.View<Msg>, wide: f32) {
+    let a = s.art
+    if a.scene.is_none() { return }
+    let out = s.side_out
+    let k = RAIL_ZOOM + (1.0 - RAIL_ZOOM) * out
+    let heart = if a.drawn is .Some((scene, dark)) { scene.heart(dark) } else { SIDE_MID }
+    // How far its left edge and its top are outside.
+    let left = std.num.max(0.0, (heart + (SIDE_MID - heart) * out - a.scene_from) * k - wide / 2.0)
+    let up = std.num.max(0.0, a.air * k - RAIL_DROP * (1.0 - out) - hangs(s.side_full()) * out)
+    // At rest it's painted for exactly this place, so every pixel is on one of the screen's.
+    if left < 1.0 { left = 0.0 }
+    if up < 1.0 { up = 0.0 }
+    // What's too big and set to the end sticks out at the start, as in `from_sheet`.
+    v.row("backdrop", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: SCENE_H }, align: .End, justify: .End }) { mut v =>
+        v.col("c", ui.Box { w: .Fixed { pt: wide + left }, h: .Fixed { pt: SCENE_H + up } }) { mut v =>
+            v.image("scene", ui.Size { w: a.scene_w * k, h: a.scene_h * k }, a.scene)
+            v.decorative()
+        }
+    }
+}
+
+/// The same for the strip rows disappear under, `wide` points of it.
+pub fn hood(s: State, mut v: ui.View<Msg>, wide: f32) {
+    let a = s.art
+    let zoom = if s.is_narrow() { RAIL_ZOOM } else { 1.0 }
+    let left = std.num.max(0.0, (a.heart - a.scene_from) * zoom - wide / 2.0)
+    if left < 1.0 { left = 0.0 }
+    v.row("hood", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: HOOD_H }, justify: .End }) { mut v =>
+        v.row("c", ui.Box { w: .Fixed { pt: wide + left } }) { mut v => v.image("i", ui.Size { w: a.scene_w * zoom, h: HOOD_H }, a.hood); v.decorative() }
     }
 }
 

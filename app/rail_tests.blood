@@ -1,0 +1,88 @@
+namespace gush
+
+test "the sidebar gets as wide as it's dragged, and usual again after two presses" {
+    let s = sample(Look.graphite())
+    s.win_w = 1440.0
+    assert s.side_w() == SIDE_W
+    s.now_ms = 1000
+    update(mut s, .HoldSide(true))
+    update(mut s, .WidenSide(380.4))
+    assert s.side_w() == 380.0 && s.settings.side.width == 292
+    update(mut s, .HoldSide(false))
+    assert s.side_w() == 380.0 && s.settings.side.width == 380
+    for to in [9000.0f32, 200.0] { update(mut s, .WidenSide(to)); assert s.side_w() == (if to > 1000.0 { SIDE_MOST } else { SIDE_MIN }) }
+    update(mut s, .HoldSide(false))
+    // A small window gets its room, and the width comes back after.
+    s.settings.side.width = 440
+    s.win_w = 860.0
+    assert s.side_w() == 360.0
+    s.win_w = 500.0
+    assert s.side_w() == SIDE_MIN
+    s.win_w = 1440.0
+    assert s.side_w() == 440.0
+    s.now_ms = 5000
+    for on in [true, false, true, false] { update(mut s, .HoldSide(on)); s.now_ms += 100 }
+    assert s.side_w() == SIDE_W && s.settings.side == gush.core.Sidebar {}
+}
+
+test "it collapses with its button, its keys, or when it's dragged shut" {
+    let s = sample(Look.graphite())
+    s.win_w = 1440.0
+    update(mut s, .Do(.Sidebar))
+    assert s.is_narrow()
+    s.settle_side()
+    assert s.side_w() == rail_w() && s.layout(1440.0).wide == 1440.0 - rail_w()
+    update(mut s, .NarrowSide(false))
+    s.settle_side()
+    assert s.side_w() == SIDE_W
+    update(mut s, .HoldSide(true))
+    update(mut s, .WidenSide(90.0))
+    assert s.is_narrow()
+    // Back again without letting go, and shut it keeps the width it had.
+    update(mut s, .WidenSide(300.0))
+    assert !s.is_narrow()
+    update(mut s, .WidenSide(20.0))
+    update(mut s, .HoldSide(false))
+    assert s.is_narrow() && s.settings.side.width == 292
+}
+
+test "a project's sign in the narrow sidebar is what matters most in it" {
+    let s = sample(Look.graphite())
+    for i in 0..s.threads.len() { if s.threads[i].project == 0 { s.threads[i].status = .Idle } }
+    assert s.sign_of(0) == .Idle
+    let first = s.threads.find_index({ t => t.project == 0 }) ?? 0
+    s.threads[first].status = .Working
+    assert s.sign_of(0) == .Working
+    s.threads[first].status = .NeedsYou
+    assert s.sign_of(0) == .NeedsYou
+}
+
+test "pointing at a logo shows that project's card, and it goes a moment after you leave" {
+    let s = sample(Look.graphite())
+    s.win_w = 1440.0
+    s.settings.side.narrow = true
+    s.settle_side()
+    let scene = ui.Scene.open<Msg>(4096, 1440.0, 900.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    for _ in 0..3 { scene.now_ns += 16_000_000; scene.invalidate(); let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    assert scene.rect_of(ui.Id.root().child("window").child("parts").child("side").child("rail")) is .Some(_)
+    assert scene.rect_of(rail_list_id()) is .Some(_)
+    let first = s.listed_projects()[1]
+    let .Some(r) = scene.rect_of(rail_tile_id(first)) else { assert false; return }
+    scene.eph.pointer_x = r.x + 20.0
+    scene.eph.pointer_y = r.y + 20.0
+    assert s.follow_rail(scene) && s.rail_at is .Some(c) && c.project == first
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // On the card it stays, and beside it it's gone after a moment.
+    scene.eph.pointer_x = 200.0
+    let _ = s.follow_rail(scene)
+    scene.now_ns += 400_000_000
+    assert !s.follow_rail(scene) && s.rail_at is .Some(_)
+    scene.eph.pointer_x = 900.0
+    let _ = s.follow_rail(scene)
+    assert s.rail_at is .Some(_)
+    scene.now_ns += 400_000_000
+    assert s.follow_rail(scene) && s.rail_at is .None
+}

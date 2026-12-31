@@ -73,7 +73,7 @@ pub fn State.move_line(mut s: State, n: u64, to: f32, w: f32, h: f32) {
     let i = s.board_at(s.board) ?? return
     let t = s.boards[i].at
     match line.row {
-        .None => s.boards[i].tabs[t].widen(line.column, to - SIDE_W, lay.wide, PANE_MIN)
+        .None => s.boards[i].tabs[t].widen(line.column, to - s.side_w(), lay.wide, PANE_MIN)
         .Some(r) => s.boards[i].tabs[t].heighten(line.column, r, to - lay.top, lay.high, PANE_LOW)
     }
 }
@@ -96,7 +96,7 @@ pub fn State.hold_line(mut s: State, n: u64, held: bool) {
 /// All chats on screen, and the new thread beside them. `shown` is how much of the right side is out by now.
 pub fn chats(s: State, mut v: ui.View<Msg>, w: f32, h: f32, shown: f32) {
     let lay = s.layout(w, h)
-    let room = w - SIDE_W - shown
+    let room = w - s.side_w() - shown
     let clip = v.style(arrives(ui.Style { clip_children: true }))
     let l = s.look
     let new = s.page == .New
@@ -104,13 +104,13 @@ pub fn chats(s: State, mut v: ui.View<Msg>, w: f32, h: f32, shown: f32) {
         for p in lay.places {
             let key = "${if p.pane == NEW_ONE { "new" } else { "${s.panes[p.pane]}" }}-${s.split_n}"
             // As parts of the room, so they only glide when they're put elsewhere, and not while the window changes.
-            let fx = v.spring("x-$key", (p.x - SIDE_W) / std.num.max(1.0, lay.wide), MOVE)
+            let fx = v.spring("x-$key", (p.x - s.side_w()) / std.num.max(1.0, lay.wide), MOVE)
             let fw = v.spring("w-$key", p.w / std.num.max(1.0, lay.wide), MOVE)
             let fy = v.spring("y-$key", (p.y - lay.top) / std.num.max(1.0, lay.high), MOVE)
             let fh = v.spring("h-$key", p.h / std.num.max(1.0, lay.high), MOVE)
             let at = Area { pane: p.pane, x: std.f32.round(fx * room), y: std.f32.round(lay.top + fy * lay.high), w: std.f32.round((fx + fw) * room) - std.f32.round(fx * room), h: std.f32.round(fh * lay.high) }
             // At the top right it leaves room for the window's own buttons.
-            let corner = if at.y < 1.0 && p.x + p.w > SIDE_W + lay.wide - 1.0 { std.num.max(0.0, caption_w() + TOGGLE_W - shown) } else { 0.0 }
+            let corner = if at.y < 1.0 && p.x + p.w > s.side_w() + lay.wide - 1.0 { std.num.max(0.0, caption_w() + TOGGLE_W - shown) } else { 0.0 }
             if p.pane == NEW_ONE { new_beside(s, mut v, at, corner) } else { pane(s, mut v, p.pane, at, corner) }
             let line = v.style(ui.Style { bg: .Some(l.line), overlay: true, blocks_input: false })
             if at.x > 0.5 { v.row("left-$key", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: at.h }, style: line }) } }

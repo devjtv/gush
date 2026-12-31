@@ -11,3 +11,10 @@ test "every system has a logo" {
     for (system, icon) in [("windows", "os-windows"), ("mac", "os-apple"), ("ubuntu", "os-ubuntu"), ("linux", "os-linux"), ("beos", "os-linux"), ("", "os-linux")] { assert system_icon(system) == icon }
     assert is_computer_icon("pc-tower") && !is_computer_icon("search") && !is_computer_icon("")
 }
+
+test "a computer's name is one short line" {
+    assert computer_name_from("  Desk\n by  the window ") == "Desk by the window"
+    assert computer_name_from("Bjørn’s 🖥 box") == "Bjørn’s 🖥 box"
+    assert computer_name_from("a".repeat(90)).len() == COMPUTER_NAME
+    assert computer_name_from(" \t ").is_empty()
+}

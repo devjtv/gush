@@ -34,6 +34,33 @@ pub fn State.choose_look(mut s: State, at: u64, icon: str) {
     if s.live { s.ask_on(at, .Computer { ask: .Icon { name: icon.clone() } }) } else { s.computers[at].look.icon = icon.clone() }
 }
 
+/// What the computer called `name` is called on screen.
+pub fn State.called_on(s: State, name: str) -> str { if s.computers.find_index({ c => c.name == name && !c.gone }) is .Some(i) { s.computers[i].called() } else { name.clone() } }
+
+/// Ends giving a computer another name. That computer keeps it, and then tells everyone. Without one it has its first name again.
+pub fn State.name_computer(mut s: State, stays: bool) {
+    let .Some((id, text)) = s.naming_computer.clone() else { return }
+    s.to_field = true
+    let name = gush.core.computer_name_from(text)
+    let at = s.computers.find_index({ c => c.name == id && !c.gone })
+    if stays && at is .Some(i) {
+        if name == s.computers[i].name { name = "" }
+        let same = std.text.ascii_lower_str(name)
+        for c in s.computers {
+            if name.is_empty() || c.gone || c.name == id { continue }
+            if std.text.ascii_lower_str(c.name) == same || std.text.ascii_lower_str(c.called()) == same { s.name_note = "Another computer is called that already."; return }
+        }
+        if name != s.computers[i].look.name {
+            // It shows at once. If it can't be kept there, that computer says so.
+            s.computers[i].look.name = name.clone()
+            s.looks_changed = true
+            if s.live { s.ask_on(i, .Computer { ask: .Name { name } }) }
+        }
+    }
+    s.naming_computer = .None
+    s.name_note = ""
+}
+
 /// The picture someone chose for the computer called `key`.
 pub fn State.send_look(mut s: State, key: str, bytes: [u8]) {
     let at = s.computers.find_index({ c => !c.gone && computer_key(c) == key }) ?? return

@@ -87,6 +87,15 @@ pub struct State {
     pub split_last: Option<(u64, u64)> = .None
     /// How far above its end each chat was when it left the screen.
     pub downs: Vec<(str, f32)> = []
+    /// The sidebar: how far it's open while it slides, where that began and goes, how wide it is while someone drags its edge, and
+    /// when that edge was last let go. How it is at rest is in the settings.
+    pub side_out: f32 = 1.0
+    pub side_slide: Option<(f32, u64)> = .None
+    pub side_goal: f32 = 1.0
+    pub side_drag: Option<f32> = .None
+    pub side_last: u64 = 0
+    /// The project whose card shows beside the narrow sidebar, how far down, and since when nothing points at it any more.
+    pub rail_at: Option<RailCard> = .None
     /// The right side: whether it's open, which tab, and how wide someone made it.
     pub side_open: bool = false
     pub tab: Tab = .Changes
@@ -147,6 +156,9 @@ pub struct State {
     pub new_picture: str = ""
     /// The computer whose icon is being chosen, what went wrong with it, and whether there's something new to keep.
     pub look_of: Option<str> = .None
+    /// The computer that's getting another name, what's typed, and why that name can't be.
+    pub naming_computer: Option<(str, str)> = .None
+    pub name_note: str = ""
     pub look_note: str = ""
     pub looks_changed: bool = false
     pub account_trouble: str = ""
@@ -363,6 +375,10 @@ pub enum Msg {
     Review(u64)
     ShowPage(Page)
     ToggleSide
+    NarrowSide(bool)
+    /// The sidebar's edge is dragged to there, or was taken or let go.
+    WidenSide(f32)
+    HoldSide(bool)
     ShowTab(Tab)
     /// Opens the right side at a tab, or closes it if that's already what's showing.
     OpenTab(Tab)
@@ -516,6 +532,10 @@ pub enum Msg {
     CopyText(str)
     /// Shows what a computer can look like, by its name. Empty shuts it.
     ShowLooks(str)
+    /// Another name for a computer: which one, what's typed so far, and whether it stays.
+    NameComputer(str)
+    ComputerCalled(str)
+    ComputerNamed(bool)
     ChooseLook { at: u64, icon: str }
     LookPicture(u64)
     /// Leaves a waiting message out for good.
@@ -661,6 +681,9 @@ pub fn update(mut s: State, move msg: Msg) {
         // Everything of that computer, in the list.
         .OnlyOn(name) => s.settings.list.filter = gush.core.ListFilter { computers: [move name] }
         .ShowPage(p) => { s.fresh_tab = false; s.fresh_side = .None; if p == .Computers { if s.joining.step == .Closed { s.joining.step = .Typing }; s.machines_ms = 0 }; s.page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = false }
+        .NarrowSide(on) => { s.settings.side.narrow = on; s.rail_at = .None }
+        .WidenSide(to) => s.widen_side(to)
+        .HoldSide(on) => s.hold_side(on)
         .ToggleSide => { s.side_open = !s.side_open; s.type_in_shell() }
         .ShowTab(t) => { s.tab = t; s.asking = .None; s.type_in_shell() }
         .OpenTab(t) => { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
@@ -806,6 +829,9 @@ pub fn update(mut s: State, move msg: Msg) {
         .WriteFocus { side, on } => { s.offer_leaves = !on && s.offer is .Some(o) && o.side == side; s.write_in = if on { .Some(side) } else if s.write_in == .Some(side) { .None } else { s.write_in } }
         .PickPress { pane, press } => s.pick_press(pane, press)
         .PickLetGo => s.pick_let_go()
+        .NameComputer(name) => if s.computers.find_index({ c => c.name == name && !c.gone }) is .Some(at) { s.naming_computer = .Some((name.clone(), s.computers[at].called())); s.name_note = ""; s.to_field = true }
+        .ComputerCalled(text) => if s.naming_computer is .Some((id, _)) { s.naming_computer = .Some((id.clone(), text.clone())); s.name_note = "" }
+        .ComputerNamed(stays) => s.name_computer(stays)
         .ShowLooks(name) => { s.look_note = ""; s.look_of = if name.is_empty() || s.look_of == .Some(name.clone()) { .None } else { .Some(name.clone()) } }
         .ChooseLook { at, icon } => s.choose_look(at, icon)
         .LookPicture(at) => if !s.choosing && at < s.computers.len() { s.picture_for = computer_key(s.computers[at]); s.ask_file = .Some(NEW_ONE) }
@@ -898,6 +924,7 @@ pub fn update(mut s: State, move msg: Msg) {
             .NextTab => s.step_tab(true)
             .PreviousTab => s.step_tab(false)
             .CloseThread => if s.closes_tab() { s.close_front() } else if s.page == .Threads && !s.panes.is_empty() { let at = s.shown(); s.close_thread(at) }
+            .Sidebar => update(mut s, .NarrowSide(!s.settings.side.narrow))
             .RightSide => update(mut s, .ToggleSide)
             .Changes => update(mut s, .OpenTab(.Changes))
             .Terminal => update(mut s, .OpenTab(.Terminal))
@@ -928,6 +955,7 @@ pub fn update(mut s: State, move msg: Msg) {
     if s.page != .New || s.fresh.project != fresh_in && s.placing is .Some(p) && p.name != s.projects[s.fresh.project].name { s.placing = .None }
     if s.page != .New || s.fresh.project != fresh_in { s.past_find = .None; s.past_all = false }
     s.fit_find()
+    if s.page != .Computers && s.naming_computer is .Some(_) { s.name_computer(true); s.naming_computer = .None }
     // Doing anything else keeps the name as it is by then.
     if s.naming_thread is .Some((id, _)) && !(s.page == .Threads && s.focus < s.panes.len() && s.threads[s.shown()].id == id && s.over == .None && s.typing is .None) { s.name_thread(true) }
     if s.over != .Pick || shuts { s.how_open = .None }
@@ -1039,7 +1067,7 @@ pub fn State.options(s: State) -> Vec<(str, str)> {
     match s.picking {
         // It has a panel of its own.
         .Model => []
-        .Computer => [(s.computers[c].name.clone(), s.where_note(c)) for c in s.known_computers()]
+        .Computer => [(s.computers[c].called(), s.where_note(c)) for c in s.known_computers()]
         .Project => [(s.projects[p].name.clone(), "") for p in s.projects_offered()]
     }
 }
@@ -1143,6 +1171,7 @@ pub fn State.field_id(s: State) -> ui.Id {
         .AddProject => parts.child("add").child("mid").child("box").child("line").child("text")
         .Computers => {
             let all = parts.child("board").child("all")
+            if s.naming_computer is .Some((id, _)) { return all.child("c-$id").child("head").child("words").child("one").child("name") }
             if !s.joining.placing.is_empty() { all.child("c-${s.joining.placing}").child("place").child("line").child("folder") } else if s.joining.step == .Typing { all.child("join").child("line").child("host") } else { ui.Id.none() }
         }
         .SiteSettings | .Settings | .Welcome => ui.Id.none()

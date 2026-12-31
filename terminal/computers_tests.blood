@@ -29,3 +29,11 @@ test "what a computer says about itself" {
     assert read_seen("'uname' is not recognized\n") is .None
     assert without_warnings("** WARNING: connection is not using this.\r\n** See there\r\n'sh' is not recognized\r\n") == "'sh' is not recognized" && without_warnings("** Only this\n").is_empty()
 }
+
+test "a computer answers to its first name and to what it's called on screen" {
+    let all: Vec<gush.link.FarComputer> = [gush.link.FarComputer { name: "hub", host: "hub" }, gush.link.FarComputer { name: "mini", host: "sam@mini" }]
+    let shown = shown_names("[{\"on\":\"\",\"look\":{\"system\":\"windows\",\"name\":\"Desk\"}},{\"on\":\"mini\",\"look\":{\"system\":\"mac\",\"name\":\"Kitchen Mac\"}},{\"on\":\"hub\",\"look\":{\"system\":\"linux\"}}]")
+    assert shown == [("mini", "Kitchen Mac")]
+    assert computer_called(all, "kitchen mac", shown)?.name == "mini" && computer_called(all, "HUB", shown)?.name == "hub"
+    assert shown_names("not json").is_empty()
+}

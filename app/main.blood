@@ -5,7 +5,7 @@
 ///   gush --shot SCREEN [--light] [--small] [--theme NAME] [--at SECONDS] [--point X Y [--after MS] [--left]] --to FILE.png  draws one screen off-screen, for checking the look
 namespace gush
 
-priv struct Ask { shot: str = "", to: str = "", takes: str = "", light: bool = false, idle: bool = false, long: bool = false, whole: bool = false, sample: bool = false, theme: str = "", moment: f32 = 3.0, w: f32 = 1440.0, h: f32 = 900.0, x: f32 = -1.0, y: f32 = -1.0, after: f32 = 400.0, left: bool = false }
+priv struct Ask { side: f32 = -1.0, out: f32 = -1.0, shot: str = "", to: str = "", takes: str = "", light: bool = false, idle: bool = false, long: bool = false, whole: bool = false, sample: bool = false, theme: str = "", moment: f32 = 3.0, w: f32 = 1440.0, h: f32 = 900.0, x: f32 = -1.0, y: f32 = -1.0, after: f32 = 400.0, left: bool = false }
 
 priv fn read_args(args: [str]) -> Ask {
     let a = Ask {}
@@ -17,6 +17,8 @@ priv fn read_args(args: [str]) -> Ask {
         else if args[i] == "--small" { a.w = 860.0; a.h = 560.0 }
         else if args[i] == "--tall" { a.h = 1400.0 }
         else if args[i] == "--least" { a.w = 860.0; a.h = 560.0 }
+        else if args[i] == "--side" && i + 1 < args.len() { i += 1; a.side = seconds(args[i]) }
+        else if args[i] == "--out" && i + 1 < args.len() { i += 1; a.out = seconds(args[i]) }
         else if args[i] == "--theme" && i + 1 < args.len() { i += 1; a.theme = args[i].clone() }
         else if args[i] == "--point" && i + 2 < args.len() { i += 2; a.x = seconds(args[i - 1]); a.y = seconds(args[i]) }
         else if args[i] == "--at" && i + 1 < args.len() { i += 1; a.moment = seconds(args[i]) }
@@ -40,6 +42,7 @@ priv fn pose(mut s: State, screen: str) {
     s.sample_accounts()
     match screen {
         "asks" => s.panes = [1]
+        "side-card" => s.rail_at = .Some(RailCard { project: 0, y: 178.0 })
         "project-menu" | "project-menu-more" | "project-menu-name" => {
             let at: u64 = if screen == "project-menu-more" { s.projects.len() - 1 } else { 0 }
             update(mut s, .ShowProject(at))
@@ -92,6 +95,8 @@ priv fn pose(mut s: State, screen: str) {
             }
             if screen == "computers-end" { for i in 1..s.computers.len() { s.computers[i].gone = true } }
         }
+        "computer-name" => { s.page = .Computers; s.computers[1].look.name = "Studio tower"; s.naming_computer = .Some((s.computers[1].name.clone(), "Studio tower")) }
+        "computer-names" => { s.page = .Computers; s.computers[0].look.name = "Desk by the window"; s.computers[1].look.name = "Studio tower" }
         "looks" => { s.page = .Computers; s.look_of = .Some("This PC"); s.computers[1].look = gush.core.ComputerLook { system: "ubuntu" } }
         "site" => { s.side_open = true; s.tab = .Site }
         "deploy" => { s.side_open = true; s.tab = .Site; s.env = 1; s.asking = .Some(.Deploy) }
@@ -392,6 +397,10 @@ pub fn main() -> u8 {
                     if ask.idle { for i in 0..s.threads.len() { if s.threads[i].status == .Working { s.threads[i].status = .Idle } } }
                     for name in s.art.load(folder, 2.0) { std.sys.Stdio.eprintln("The icon $name couldn't be drawn from $folder.") }
                     s.moment = ask.moment
+                    if hidden && ask.side >= 0.0 { s.settings.side = gush.core.Sidebar { width: ask.side.to_u32(), narrow: ask.side < 1.0 }; s.win_w = ask.w }
+                    s.settle_side()
+                    if hidden && ask.out >= 0.0 { s.side_out = ask.out }
+                    let _ = s.fit_scene()
                     s.dress(sh.host_handle())
                     let scene = ui.Scene.open<Msg>(2048, ask.w, ask.h)
                     defer scene.close()

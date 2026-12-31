@@ -12,7 +12,7 @@ priv const BUTTON_UP: u32 = 5
 /// Nearer to the end than this counts as being there.
 priv const AT_END: f32 = 24.0
 
-pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |State, mut ui.View<Msg>| -> () from { draw }, on: |mut State, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on }) needs { ui.WindowHost, Watch, std.sys.Clock } {
+pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |State, mut ui.View<Msg>| -> () from { draw }, on: |mut State, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on }) needs { std.sys.Fs, ui.WindowHost, Watch, std.sys.Clock } {
     let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = std.buf.filled<ui.engine.HostEvent>(32, nothing)
     let talks: Vec<Talk> = []
@@ -23,6 +23,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
     let on_link = false
     let was_at: (f32, f32) = (-1.0, -1.0)
     let pressed: Option<(f32, f32)> = .None
+    s.settle_side()
     while sh.is_open() && !s.swap.over {
         // On a Mac no time passes for a window that isn't shown, so its beats come from here. Older ones don't count any more.
         if std.os.target() is .MacOs && s.swap.arriving is .Some(a) && a.step != .Unseen { s.beats += 1; ui.dispatch_with(mut w, mut s, .Beat(s.beats), draw, on) }
@@ -42,6 +43,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         if s.offer_leaves && w.eph.press.is_none() { s.offer_leaves = false; if s.offer is .Some(_) { s.offer = .None; w.invalidate() } }
         if std.mem.take(mut s.changed) { w.invalidate() }
         s.learn_widths(sh.host_handle())
+        if s.slide_side(sh.host_handle()) { w.invalidate() }
         let kind = w.step_host_with(s, mut sh, draw)
         if !(kind is .Idle) {
             keep_in_view(mut w, mut s, mut talks)
@@ -75,6 +77,9 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         if follow_box(mut w, mut s, went_down, let_go, was_chosen) { w.invalidate() }
         if follow_pick(mut w, mut s, sh.host_handle()) { w.invalidate() }
         for i in 0..32 { let k = events.get(i).kind; if k != 0 && k != ui.engine.EV_TICK { used_at = std.sys.Clock.now(); break } }
+        // Two presses without moving end without a word, so letting go is seen here.
+        if s.side_drag is .Some(_) && (let_go || w.eph.press.is_none()) { ui.dispatch_with(mut w, mut s, .HoldSide(false), draw, on) }
+        if s.follow_rail(w) { w.invalidate() }
         if follow_tab(w, mut s, pressed, let_go) || follow_carry(w, mut s, pressed, let_go) { w.invalidate() }
         for i in 0..32 { let e = events.get(i); if e.kind == ui.engine.EV_DOWN && (e.mods >> ui.engine.BUTTON_SHIFT) & 3 == 2 { ui.dispatch_with(mut w, mut s, middle_press(w, s), draw, on) } }
         if follow_move(mut w, mut s, mut pressed, let_go) { w.invalidate() }
@@ -99,7 +104,7 @@ priv fn cursor_for(w: ui.Scene<Msg>, s: State) -> ui.PointerCursor {
     if x < 0.0 || y < 0.0 { return .Default }
     // What's behind an open menu can't be typed in.
     if s.over != .None { return if is_over(w, s.field_id(), x, y, 3.0) { .Text } else { .Default } }
-    if is_over(w, grip_id(), x, y, 0.0) { return .ResizeEW }
+    if s.side_drag is .Some(_) || is_over(w, grip_id(), x, y, 0.0) || is_over(w, side_grip_id(), x, y, 0.0) { return .ResizeEW }
     let lines = if s.page == .Threads { s.layout(s.win_w).lines } else { [] }
     for i in 0..lines.len() { if is_over(w, split_id(i), x, y, 0.0) { return if lines[i].row is .None { .ResizeEW } else { .ResizeNS } } }
     for f in w.slab.v.fields { if is_over(w, f.id, x, y, 3.0) { return .Text } }

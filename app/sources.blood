@@ -134,7 +134,7 @@ pub fn State.candidates(s: State) -> Vec<Candidate> {
     for f in s.found { if gush.core.fits(f.0, q) is .Some(n) { all.push((n + 1, Candidate { name: f.0.clone(), path: f.1.clone() })) } }
     for i in 0..s.projects.len() {
         let p = s.projects[i]
-        if gush.core.fits(p.name, q) is .Some(n) { all.push((n, Candidate { name: p.name.clone(), path: if p.folder.is_empty() && !p.places.is_empty() { "On ${p.places[0].on}" } else { p.folder.clone() }, known: .Some(i) })) }
+        if gush.core.fits(p.name, q) is .Some(n) { all.push((n, Candidate { name: p.name.clone(), path: if p.folder.is_empty() && !p.places.is_empty() { "On ${s.called_on(p.places[0].on)}" } else { p.folder.clone() }, known: .Some(i) })) }
     }
     // A folder without git isn't offered by itself, but it can be asked for by name.
     for l in s.looks {

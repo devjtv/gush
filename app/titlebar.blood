@@ -18,8 +18,11 @@ priv const LIST_TOOLS_W: f32 = 3.0 * 34.0 + 10.0
 
 /// Where the top strip has buttons, as x, y, width, height.
 pub fn strip_buttons(s: State, w: f32) -> Vec<f32> {
-    // Sort and filter, Search, and New thread.
-    let out: Vec<f32> = [SIDE_W - LIST_TOOLS_W, 0.0, LIST_TOOLS_W, TOP_H]
+    // The one that collapses it, and then Sort and filter, Search, and New thread.
+    let tight = s.is_tight() && s.side_out > 0.4
+    let out: Vec<f32> = [14.0, 0.0, if tight { 68.0 } else { 36.0 }, TOP_H]
+    let right = if tight { LIST_TOOLS_W - 34.0 } else { LIST_TOOLS_W }
+    if s.side_out > 0.4 { for n in [s.side_w() - right, 0.0, right, TOP_H] { out.push(n) } }
     if s.over != .None { return [0.0, 0.0, w, TOP_H] }
     if s.page == .Computers { for n in [w - CAPTION_W - 170.0, 0.0, 170.0, TOP_H] { out.push(n) } }
     if s.page == .SiteSettings || s.page == .Settings { for n in [w - CAPTION_W - 50.0, 0.0, 50.0, TOP_H] { out.push(n) } }

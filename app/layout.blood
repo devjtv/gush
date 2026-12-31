@@ -64,7 +64,7 @@ priv fn State.number_of(s: State, thread: u64) -> u64 { if thread == NEW_ONE { N
 /// Without `h` it's for a window as high as this one.
 pub fn State.layout(s: State, w: f32, h: f32 = 0.0) -> Layout {
     let high = if h >= 1.0 { h } else if s.win_h >= 1.0 { s.win_h } else { 900.0 }
-    let room = w - SIDE_W
+    let room = w - s.side_w()
     let panel = if s.shows_chats() && s.side_open { s.panel_w(w) } else { 0.0 }
     let top = if s.strip_on() { TOP_H } else { 0.0 }
     let lay = Layout { panel, top, wide: room - panel, high: high - top }
@@ -73,10 +73,10 @@ pub fn State.layout(s: State, w: f32, h: f32 = 0.0) -> Layout {
     let all = t.threads()
     // When there isn't room for all of them, the one you're in has all of it.
     if !fits(t, lay.wide, lay.high) {
-        lay.places.push(Area { pane: s.number_of(all[std.num.min(t.at, all.len() - 1)]), x: SIDE_W, y: top, w: lay.wide, h: lay.high })
+        lay.places.push(Area { pane: s.number_of(all[std.num.min(t.at, all.len() - 1)]), x: s.side_w(), y: top, w: lay.wide, h: lay.high })
         return lay
     }
-    let x = SIDE_W
+    let x = s.side_w()
     let i: u64 = 0
     let widths = gush.core.sizes([c.share for c in t.columns], lay.wide, PANE_MIN)
     for c in 0..t.columns.len() {
@@ -98,7 +98,7 @@ pub fn Layout.of(l: Layout, pane: u64) -> Option<Area> { for p in l.places { if 
 
 /// Where the message box of a chat is, or the one for a new thread: menus go by this.
 pub fn State.box_place(s: State, w: f32, h: f32, side: u64) -> Area {
-    let whole = Area { pane: side, x: SIDE_W, y: 0.0, w: w - SIDE_W, h }
+    let whole = Area { pane: side, x: s.side_w(), y: 0.0, w: w - s.side_w(), h }
     if s.page == .New && !s.shows_chats() { return whole }
     let lay = s.layout(w, h)
     if s.page == .New { return if lay.of(NEW_ONE) is .Some(p) { Area { y: p.y + TOP_H, h: p.h - TOP_H, ..p } } else { whole } }
@@ -107,7 +107,7 @@ pub fn State.box_place(s: State, w: f32, h: f32, side: u64) -> Area {
 
 /// How wide the right side is when it's open. In a small window it takes the conversation's place.
 pub fn State.panel_w(s: State, w: f32) -> f32 {
-    let room = w - SIDE_W
+    let room = w - s.side_w()
     if room - PANEL_MIN < PANE_MIN { return room }
     // It gives way to chats beside each other as long as it can.
     let n = if s.shows_chats() { s.front_tab().columns.len().to_f32() } else { 1.0 }

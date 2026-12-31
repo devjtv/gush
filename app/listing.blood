@@ -195,10 +195,10 @@ pub fn project_in_air(s: State, mut v: ui.View<Msg>, h: f32) {
     let back = l.tint(l.ground, if l.dark { 0.09 } else { 0.0 })
     let card = v.style(ui.Style { bg: .Some(back), radius: 10.0, border_w: 1.0, border: .Some(l.tint(back, 0.10)), overlay: true, blocks_input: false, shadow_blur: 22.0 * up, shadow_dy: 8.0 * up, shadow_alpha: (if l.dark { 0.5 } else { 0.18 }) * up })
     let first: f32 = if s.settings.rows.small { 18.0 } else { 30.0 }
-    v.col("in-air", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fixed { pt: h }, pad: ui.Insets { left: 8.0, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
-        v.row("card", ui.Box { w: .Fixed { pt: SIDE_W - 16.0 }, h: .Fixed { pt: s.head_h() }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: card }) { mut v =>
+    v.col("in-air", ui.Box { w: .Fixed { pt: s.side_full() }, h: .Fixed { pt: h }, pad: ui.Insets { left: 8.0, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("card", ui.Box { w: .Fixed { pt: s.side_full() - 16.0 }, h: .Fixed { pt: s.head_h() }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: card }) { mut v =>
             if s.settings.rows.logo { v.row("lead", ui.Box { w: .Fixed { pt: first }, h: .Fixed { pt: first } }) { mut v => logo(s, mut v, "logo", p, first) } }
-            v.text_box("n", fit(mut v, s.projects[p].name, ui.Font.sized(13.5, TEXT_BOLD), SIDE_W - 90.0), .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(13.5, TEXT_BOLD), color: .Some(l.ink), overlay: true }))
+            v.text_box("n", fit(mut v, s.projects[p].name, ui.Font.sized(13.5, TEXT_BOLD), s.side_full() - 90.0), .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(13.5, TEXT_BOLD), color: .Some(l.ink), overlay: true }))
         }
     }
 }
@@ -230,7 +230,7 @@ priv fn State.filter_chips(s: State) -> [Vec<Chip>; 3] {
     let states: Vec<Chip> = [Chip { says: gush.core.shown_title(x), icon: "", on: f.states.contains(x), does: .FilterState(x) } for x in gush.core.SHOWN]
     let agents: Vec<Chip> = [Chip { says: a.title(), icon: agent_icon(a), on: f.agents.contains(a), does: .FilterAgent(a) } for a in AGENTS if f.agents.contains(a) || s.agents().contains(a)]
     let known = s.known_computers()
-    let computers: Vec<Chip> = [Chip { says: s.computers[c].name.clone(), icon: computer_icon(s.computers[c]), on: f.computers.contains(s.computers[c].name), does: .FilterComputer(s.computers[c].name.clone()) } for c in known]
+    let computers: Vec<Chip> = [Chip { says: s.computers[c].called(), icon: computer_icon(s.computers[c]), on: f.computers.contains(s.computers[c].name), does: .FilterComputer(s.computers[c].name.clone()) } for c in known]
     [move states, if agents.len() > 1 { move agents } else { [] }, if computers.len() > 1 { move computers } else { [] }]
 }
 
@@ -318,12 +318,12 @@ pub fn filter_line(s: State, mut v: ui.View<Msg>) {
     unfold(mut v, "filtered", f.is_on(), 38.0) { mut v =>
         let says: Vec<str> = [gush.core.shown_title(x) for x in f.states]
         for a in f.agents { says.push(a.title()) }
-        for c in f.computers { says.push(c.clone()) }
+        for c in f.computers { says.push(s.called_on(c)) }
         let st = v.style(ui.Style { radius: 8.0, bg: .Some(l.glass(l.ground, 0.06)), hover_bg: .Some(l.glass(l.ground, 0.11)) })
         v.row("line", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: st }) { mut v =>
             v.on_click(.ShowAll)
             v.describe_label("Show all threads again")
-            v.text_box("t", fit(mut v, "Only ${std.text.join(says, ", ")}", ui.Font.sized(12.5, TEXT_MEDIUM), SIDE_W - 70.0), .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet)))
+            v.text_box("t", fit(mut v, "Only ${std.text.join(says, ", ")}", ui.Font.sized(12.5, TEXT_MEDIUM), s.side_full() - 70.0), .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet)))
             v.space()
             icon(s, mut v, "x", "x", .Quiet)
         }

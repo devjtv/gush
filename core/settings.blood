@@ -79,9 +79,9 @@ pub fn Source.set(mut x: Source, name: str, on: bool) {
 
 /// Something with a keyboard shortcut.
 @derive(Copy, Eq, std.Show, std.Json)
-pub enum Action { Search, NewThread, CloseThread, RightSide, Changes, Terminal, Files, Site, Computers, Settings, Bigger, Smaller, NormalSize, Find, NewTab, NextTab, PreviousTab, SplitRight, SplitBelow }
+pub enum Action { Search, NewThread, CloseThread, Sidebar, RightSide, Changes, Terminal, Files, Site, Computers, Settings, Bigger, Smaller, NormalSize, Find, NewTab, NextTab, PreviousTab, SplitRight, SplitBelow }
 
-pub const ACTIONS: [Action; 19] = [.Search, .Find, .NewThread, .NewTab, .NextTab, .PreviousTab, .SplitRight, .SplitBelow, .CloseThread, .RightSide, .Changes, .Files, .Site, .Terminal, .Computers, .Settings, .Bigger, .Smaller, .NormalSize]
+pub const ACTIONS: [Action; 20] = [.Search, .Find, .NewThread, .NewTab, .NextTab, .PreviousTab, .SplitRight, .SplitBelow, .CloseThread, .Sidebar, .RightSide, .Changes, .Files, .Site, .Terminal, .Computers, .Settings, .Bigger, .Smaller, .NormalSize]
 
 pub fn Action.title(a: Action) -> str {
     match a {
@@ -93,6 +93,7 @@ pub fn Action.title(a: Action) -> str {
         .PreviousTab => "Tab before it"
         .SplitRight => "New thread beside this one"
         .SplitBelow => "New thread below this one"
+        .Sidebar => "Collapse or open the sidebar"
         .RightSide => "Show or hide the right side"
         .Changes => "Changes"
         .Terminal => "Terminal"
@@ -113,6 +114,9 @@ pub struct Keys { pub key: str = "", pub cmd: bool = false, pub shift: bool = fa
 
 @derive(Eq, std.Show, std.Json)
 pub struct Shortcut { pub action: Action, pub keys: Keys }
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub struct Sidebar { pub width: u32 = 292, pub narrow: bool = false }
 
 /// What a project's row shows in the list.
 @derive(Copy, Eq, std.Show)
@@ -180,6 +184,8 @@ pub struct Settings {
     /// How full the plan is, at the bottom of the left side, and whether that's one line.
     pub usage: bool = true
     pub usage_folded: bool = false
+    /// How wide the sidebar is, and whether it's collapsed.
+    pub side: Sidebar = Sidebar {}
     /// Only the shortcuts someone changed.
     pub shortcuts: Vec<Shortcut> = []
 }
@@ -282,6 +288,7 @@ pub fn usual_keys(a: Action) -> Keys {
         .PreviousTab => Keys { key: "Tab", cmd: true, shift: true }
         .SplitRight => Keys { key: "\\", cmd: true, shift: true }
         .SplitBelow => Keys { key: "-", cmd: true, shift: true }
+        .Sidebar => Keys { key: "b", cmd: true }
         .RightSide => Keys { key: "\\", cmd: true }
         .Changes => Keys { key: "d", cmd: true }
         .Terminal => Keys { key: "`", cmd: true }

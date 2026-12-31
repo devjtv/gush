@@ -1294,10 +1294,10 @@ priv fn files(p: Place) -> str needs { Everything } fails { Wrong } {
     make_sure(listed(mut w, p.work) == [".gitignore", ".hidden/no", "read me.md", "src/deep/boat.ts"], "with git it found ${w.files}")?
     make_sure(listed(mut w, gush.link.join(p.work, "nowhere")).is_empty(), "it found files in no folder")?
     // What the computer looks like. A made-up icon and something that isn't a picture change nothing.
-    for ask in [gush.core.ComputerAsk.Show, .Picture { data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGM8YWPDAANMcBZeDgBAEAFIQjWJLAAAAABJRU5ErkJggg==" }, .Icon { name: "pc-rack" }, .Icon { name: "teapot" }, .Picture { data: "aGVsbG8gdGhlcmU=" }, .Show] { w.client.ask(.Computer { ask: ask.clone() }) }
+    for ask in [gush.core.ComputerAsk.Show, .Picture { data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGM8YWPDAANMcBZeDgBAEAFIQjWJLAAAAABJRU5ErkJggg==" }, .Icon { name: "pc-rack" }, .Icon { name: "teapot" }, .Picture { data: "aGVsbG8gdGhlcmU=" }, .Show, .Name { name: "  Desk by   the window " }] { w.client.ask(.Computer { ask: ask.clone() }) }
     let looked = std.sys.Clock.now() + 5 * SECOND
-    while w.looks.len() < 4 && std.sys.Clock.now() < looked { w.look(SECOND / 50) }
-    make_sure(w.looks.len() == 4 && !w.looks[0].system.is_empty() && w.looks[0].icon.is_empty() && w.looks[1].icon == gush.core.OWN_PICTURE && !w.looks[1].picture.is_empty() && w.looks[2].icon == "pc-rack" && w.looks[2].picture.is_empty() && w.looks[3] == w.looks[2], "the computer looks like ${w.looks.len()} things")?
+    while w.looks.len() < 5 && std.sys.Clock.now() < looked { w.look(SECOND / 50) }
+    make_sure(w.looks.len() == 5 && w.looks[4].name == "Desk by the window" && w.looks[4].icon == "pc-rack" && !w.looks[0].system.is_empty() && w.looks[0].icon.is_empty() && w.looks[1].icon == gush.core.OWN_PICTURE && !w.looks[1].picture.is_empty() && w.looks[2].icon == "pc-rack" && w.looks[2].picture.is_empty() && w.looks[3] == w.looks[2], "the computer looks like ${w.looks.len()} things")?
     w.client.ask(.Machine)
     let machine: Option<gush.core.Machine> = .None
     let until = std.sys.Clock.now() + 25 * SECOND

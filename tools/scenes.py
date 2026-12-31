@@ -10,7 +10,9 @@ import concurrent.futures as cf, os, re, sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 from scipy.ndimage import gaussian_filter, map_coordinates, shift
-W, H = 584, 520                       # two pixels for every point: 292 by 260
+MID, SIDE = 292, 80                   # the sidebar's usual width in points, and how much more there is on each side of it
+UP = 80                               # and how much more sky there is above, for the narrow sidebar: there the moon hangs lower
+W, H = 2 * (MID + 2 * SIDE), 2 * (260 + UP)         # two pixels for every point: 452 by 340
 S = 2; w, h = W * S, H * S            # painted twice as large, so edges are smooth
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AIM = 5.45                            # the contrast to aim for; the check asks for 4.5
@@ -22,24 +24,34 @@ light = lambda c: (lin(c) * [.2126, .7152, .0722]).sum(-1)
 def ease(a, b, x): t = np.clip((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
 def soft(a, r): return np.asarray(Image.fromarray((np.clip(a, 0, 1) * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(r)), np.float32) / 255
 def blur(a, r): return gaussian_filter(a.astype(np.float32), r, mode="nearest")
-Yp = np.arange(H)[:, None] / 2        # points from the top
-Xp = np.arange(W)[None, :] / 2        # and from the left
+Yp = np.arange(H)[:, None] / 2 - UP   # points from the top of the usual part
+Xp = np.arange(W)[None, :] / 2 - SIDE # and from where the usual width begins, so what's further left is below 0
+mid = slice(SIDE * 2 * S, (SIDE + MID) * 2 * S)     # the usual width in the large picture
+col = lambda x: (x + SIDE) * 2 * S    # which of its columns a point is in
+row = lambda y: (y + UP) * 2 * S      # and which of its rows
 def band(a, b, c, d): return ease(a, b, Yp) * (1 - ease(c, d, Yp))
 # The large picture, in points.
-Y, X = np.mgrid[0:h, 0:w].astype(np.float32) / (2 * S)
+Y, X = np.mgrid[0:h, 0:w].astype(np.float32) / (2 * S); X -= SIDE; Y -= UP
+
+# Everything random is drawn for the usual width first, and then for the sides from numbers of their own. So the middle stays what
+# it was when the sides change.
+def sides(seed): return np.random.default_rng([seed, 292])
+def sky_of(seed): return np.random.default_rng([seed, 260])
 
 def noise(seed, sx, sy, layers=5, keep=.5):
     """Soft noise from 0 to 1. `sx` and `sy` are how large its largest shapes are, in points."""
-    g = np.random.default_rng(seed); out = np.zeros((h, w), np.float32); k = 1; all = 0
+    g = np.random.default_rng(seed); more_ = sides(seed); up_ = sky_of(seed); out = np.zeros((h, w), np.float32); k = 1; all = 0
     for i in range(layers):
-        nx, ny = max(2, int(292 / sx * 2 ** i) + 3), max(2, int(260 / sy * 2 ** i) + 3)
-        out += k * np.asarray(Image.fromarray(g.random((ny, nx)).astype(np.float32)).resize((w, h), Image.BICUBIC)); all += k; k *= keep
+        nx, ny = max(2, int(MID / sx * 2 ** i) + 3), max(2, int(260 / sy * 2 ** i) + 3); more = int(np.ceil(SIDE * nx / MID)) + 2; one = MID * 2 * S / nx
+        grid = np.concatenate([more_.random((ny, more)), g.random((ny, nx)), more_.random((ny, more))], 1).astype(np.float32); from_ = more - SIDE * nx / MID
+        high = int(np.ceil(UP * ny / 260)) + 2; grid = np.concatenate([up_.random((high, grid.shape[1])).astype(np.float32), grid]); top_ = high - UP * ny / 260
+        out += k * np.asarray(Image.fromarray(grid).resize((w, h), Image.BICUBIC, box=(from_, top_, from_ + w / one, high + ny))); all += k; k *= keep
     return np.clip(out / all, 0, 1)
 def line(seed, size, layers=6, keep=.5, straight=False):
     """The same along one line, from -1 to 1. A straight one has corners, as rock does."""
-    g = np.random.default_rng(seed); out = np.zeros(w); k = 1; x = np.arange(w) / (2 * S)
+    g = np.random.default_rng(seed); more_ = sides(seed); out = np.zeros(w); k = 1; x = np.arange(w) / (2 * S) - SIDE
     for i in range(layers):
-        p = g.random(int(292 / size * 2 ** i) + 4) * 2 - 1; at = x / size * 2 ** i; j = at.astype(int); t = at - j; t = t if straight else t * t * (3 - 2 * t); out += k * (p[j] * (1 - t) + p[j + 1] * t); k *= keep
+        more = int(SIDE / size * 2 ** i) + 3; p = np.concatenate([more_.random(more), g.random(int(MID / size * 2 ** i) + 4), more_.random(more)]) * 2 - 1; at = x / size * 2 ** i + more; j = at.astype(int); t = at - j; t = t if straight else t * t * (3 - 2 * t); out += k * (p[j] * (1 - t) + p[j + 1] * t); k *= keep
     return out.astype(np.float32)
 def fade(*stops):
     """Colours from top to bottom: (points, colour), ..."""
@@ -51,12 +63,15 @@ def glow(a, color, k): return 1 - (1 - a) * (1 - rgb(color) * np.clip(k, 0, 1)[.
 def disc(x, y, r, edge=.35): return 1 - ease(r - edge, r + edge, np.hypot(X - x, Y - y))
 def below(top): return ease(-.2, .2, Y - top[None, :])
 
+def beside(f): return f * 2 * SIDE - SIDE if f < .5 else MID + (f - .5) * 2 * SIDE
+
 def stars(a, seed, n, top=130, bright=1.0, color=(0xFFFFFF, 0xCFE0FF, 0xFFE6C8), free=None):
-    g = np.random.default_rng(seed)
-    for i in range(n):
-        x, y = g.random() * 292, g.random() ** 1.2 * top; r = .28 + .75 * g.random() ** 7; k = bright * (.25 + .75 * g.random() ** 2.5)
+    first, more_, up_ = np.random.default_rng(seed), sides(seed), sky_of(seed); there = n + n * 2 * SIDE // MID
+    for i in range(there + int(there * UP / top * 1.1)):
+        g = first if i < n else more_ if i < there else up_; x = g.random() * MID if i < n else beside(g.random()) if i < there else g.random() * (MID + 2 * SIDE) - SIDE
+        y = g.random() ** 1.2 * top if i < there else -UP * g.random(); r = .28 + .75 * g.random() ** 7; k = bright * (.25 + .75 * g.random() ** 2.5)
         if free and np.hypot((x - free[0]) / free[2], (y - free[1]) / free[3]) < 1: continue
-        x0, x1, y0, y1 = [int(max(0, q)) for q in ((x - 7) * 2 * S, (x + 7) * 2 * S, (y - 7) * 2 * S, (y + 7) * 2 * S)]; d = np.hypot(X[y0:y1, x0:x1] - x, Y[y0:y1, x0:x1] - y)
+        x0, x1, y0, y1 = [int(max(0, q)) for q in (col(x - 7), col(x + 7), row(y - 7), row(y + 7))]; d = np.hypot(X[y0:y1, x0:x1] - x, Y[y0:y1, x0:x1] - y)
         a[y0:y1, x0:x1] = glow(a[y0:y1, x0:x1], color[g.integers(len(color))], k * (np.exp(-(d / r) ** 2) + .16 * r * np.exp(-d / 1.5)))
         spots[y0:y1, x0:x1] = np.maximum(spots[y0:y1, x0:x1], np.exp(-(d / (r + .5)) ** 2))
     return a
@@ -66,24 +81,25 @@ spots, cloudy, trees = (np.zeros((h, w), np.float32) for _ in range(3))
 
 def range_(a, seed, base, tall, size, lit, shade, snow=None, snowy=16, haze=None, hazy=0, sun=1, rough=.5):
     """A mountain range: each side of a ridge catches the light or lies in shade, and snow holds on near the top."""
-    n = line(seed, size * .55, 7, rough, True); n = (n - n.min()) / (np.ptp(n) + 1e-6); top = base - tall * (.15 + .85 * n ** 1.25)
+    n = line(seed, size * .55, 7, rough, True); n = np.clip((n - n[mid].min()) / (np.ptp(n[mid]) + 1e-6), 0, 1.12); top = base - tall * (.15 + .85 * n ** 1.25)
     depth = Y - top[None, :]; wander = (noise(seed + 50, 26, 34, 4) - .5) * 34 * np.clip(depth / 30, 0, 1.4) + (noise(seed + 51, 6, 9, 3) - .5) * 6
     slope = np.gradient(np.convolve(np.pad(top, 40, "edge"), np.hanning(26 * S) / np.hanning(26 * S).sum(), "same")[40:-40]) * 2 * S
-    at = np.clip((X + wander) * 2 * S, 0, w - 1).astype(int); face = ease(-.22, .22, slope[at] * -sun + (noise(seed + 52, 9, 16, 3) - .5) * .5)
+    at = np.clip(col(X + wander), 0, w - 1).astype(int); face = ease(-.22, .22, slope[at] * -sun + (noise(seed + 52, 9, 16, 3) - .5) * .5)
     c = rgb(shade) + (rgb(lit) - rgb(shade)) * face[..., None]
     if snow:
-        hold = ease(-3, 4, snowy * (.55 + .9 * noise(seed + 53, 12, 7, 4)) - depth - (top[None, :] - top.min()) * .55); c = over(c, rgb(snow[1]) + (rgb(snow[0]) - rgb(snow[1])) * face[..., None], hold)
+        hold = ease(-3, 4, snowy * (.55 + .9 * noise(seed + 53, 12, 7, 4)) - depth - (top[None, :] - top[mid].min()) * .55); c = over(c, rgb(snow[1]) + (rgb(snow[0]) - rgb(snow[1])) * face[..., None], hold)
     if haze is not None: c = over(c, haze, hazy + (1 - hazy) * ease(4, 62, depth))
     return over(a, c, below(top)), top
 
 def firs(a, seed, base, tall, gap, color, haze=None, hazy=0, low=.55):
     """A row of fir trees, each one its own."""
-    g = np.random.default_rng(seed); m = Image.new("L", (w, h)); d = ImageDraw.Draw(m); x = -8.; ground = base + line(seed + 9, 90, 4) * 5; q = 2 * S
-    while x < 300:
-        t = tall * (low + (1 - low) * g.random() ** .8); y0 = ground[int(np.clip(x * q, 0, w - 1))] + 3; wide = t * (.17 + .06 * g.random()); tiers = int(7 + t / 7); pts = []
+    first, more_ = np.random.default_rng(seed), sides(seed); m = Image.new("L", (w, h)); d = ImageDraw.Draw(m); ground = base + line(seed + 9, 90, 4) * 5; q = 2 * S
+    for g, x, end in ((more_, -8. - SIDE, -8. - gap * .5), (first, -8., 300), (more_, 300. + gap * .5, 308 + SIDE)):
+      while x < end:
+        t = tall * (low + (1 - low) * g.random() ** .8); y0 = ground[int(np.clip(col(x), 0, w - 1))] + 3; wide = t * (.17 + .06 * g.random()); tiers = int(7 + t / 7); pts = []
         for i in range(tiers):
             f = i / tiers; r = wide * (f ** .85) * (.8 + .4 * g.random()); y = y0 - t * (1 - f); pts.append((r * .42 + .15, y)); pts.append((r + .55, y + t / tiers * (.9 + .35 * g.random())))
-        lean = g.normal() * .25; d.polygon([((x + p + lean * (y0 - y) * .04) * q, y * q) for p, y in pts] + [((x + wide * .3) * q, (y0 + 20) * q), ((x - wide * .3) * q, (y0 + 20) * q)] + [((x - p * (.85 + .3 * g.random()) + lean * (y0 - y) * .04) * q, y * q) for p, y in pts[::-1]], fill=255)
+        lean = g.normal() * .25; d.polygon([((x + p + lean * (y0 - y) * .04 + SIDE) * q, (y + UP) * q) for p, y in pts] + [((x + wide * .3 + SIDE) * q, (y0 + 20 + UP) * q), ((x - wide * .3 + SIDE) * q, (y0 + 20 + UP) * q)] + [((x - p * (.85 + .3 * g.random()) + lean * (y0 - y) * .04 + SIDE) * q, (y + UP) * q) for p, y in pts[::-1]], fill=255)
         x += gap * (.45 + 1.1 * g.random())
     k = np.maximum(np.asarray(m, np.float32) / 255, below(ground)); k = blur(k, .9); trees[:] = np.maximum(trees, k * np.clip((base - Y) / tall + .08, 0, 1) * (.4 + .6 * tall / 84))
     c = np.broadcast_to(rgb(color), a.shape)
@@ -94,7 +110,7 @@ def water(a, sky, y0, tint, deep, seed, sun=None, path=0.0, calm=1.0):
     """Water below `y0`: the sky upside down, broken into flat strokes, darker towards you."""
     d = np.clip(Y - y0, 0, None); near = 2.2 + d * .09
     ripple = noise(seed, 60, 3.2, 4) - .5; fine = noise(seed + 1, 22, 1.3, 3) - .5; shift = (ripple * 26 + fine * 14) * np.clip(d / 26, .12, 1.6) * calm
-    src = np.clip((y0 - d * .95 + shift) * 2 * S, 0, h - 1).astype(int); side = np.clip((X + ripple * near * 2) * 2 * S, 0, w - 1).astype(int); c = sky[src, side]
+    src = np.clip(row(y0 - d * .95 + shift), 0, h - 1).astype(int); side = np.clip(col(X + ripple * near * 2), 0, w - 1).astype(int); c = sky[src, side]
     c = over(c * rgb(tint), deep, ease(0, 130, d) * .85); strokes = ease(.06, .16, fine + ripple * .6)
     c = over(c, c * rgb(tint) * .82 if rgb(tint).mean() < .85 else c * np.float32([.90, .89, .97]), strokes * .5)
     if sun:
@@ -116,7 +132,7 @@ def lights(a, seed, y, bend, tall, low, high, k=1.0, x0=0):
 def dunes(a, seed, base, tall, size, lit, shade, sun=1, haze=None, hazy=0, ripples=.0):
     """One crest: a clean, wandering edge between the side in the light and the side in the shade."""
     top = base - tall * (line(seed, size, 2, .35) * .5 + .5); d = Y - top[None, :]; edge = (line(seed + 5, size * .7, 3, .4) * 26 + 6)
-    crest = np.interp(X[0], X[0], top); peak = np.argmin(crest) / (2 * S); s = (X - peak) * sun + d * .75 + (noise(seed + 6, 70, 40, 3) - .5) * 26; face = ease(-1.2, 1.2, s) * (1 - .55 * ease(10, 90, s))
+    crest = np.interp(X[0], X[0], top); peak = np.argmin(crest[mid]) / (2 * S); s = (X - peak) * sun + d * .75 + (noise(seed + 6, 70, 40, 3) - .5) * 26; face = ease(-1.2, 1.2, s) * (1 - .55 * ease(10, 90, s))
     c = rgb(shade) + (rgb(lit) - rgb(shade)) * face[..., None]; c = c * (1 + ripples * np.sin(d * 2.4 + (noise(seed + 7, 50, 30, 3)) * 30)[..., None] * ease(3, 20, d)[..., None] * face[..., None])
     c = over(c, lit, np.exp(-(d / 1.1) ** 2) * .45)
     if haze is not None: c = over(c, haze, hazy + (1 - hazy) * ease(8, 80, d) * .8)
@@ -176,8 +192,8 @@ traced = []
 
 def bent(a):
     """What's behind the hole, as its pull shows it: pushed outwards, and drawn out into arcs close by."""
-    x0, y0, k = HOLE; dx, dy = X - x0, Y - y0; d = np.hypot(dx, dy) + 1e-3; true = d - (3.4 * k) ** 2 / d; f = true / d; c = [map_coordinates(a[..., i], [(y0 + dy * f) * 2 * S, (x0 + dx * f) * 2 * S], order=1, mode="reflect") for i in range(3)]
-    spots[:] = map_coordinates(spots, [(y0 + dy * f) * 2 * S, (x0 + dx * f) * 2 * S], order=1, mode="reflect"); return np.stack(c, -1)
+    x0, y0, k = HOLE; dx, dy = X - x0, Y - y0; d = np.hypot(dx, dy) + 1e-3; true = d - (3.4 * k) ** 2 / d; f = true / d; c = [map_coordinates(a[..., i], [row(y0 + dy * f), col(x0 + dx * f)], order=1, mode="reflect") for i in range(3)]
+    spots[:] = map_coordinates(spots, [row(y0 + dy * f), col(x0 + dx * f)], order=1, mode="reflect"); return np.stack(c, -1)
 
 # --- the scenes: each gives the picture and where things move
 
@@ -240,8 +256,8 @@ def sky(dark):
 
 def folded(seed, size, much=46):
     """Soft noise that has been stirred, as gas in a nebula is: long folds and wisps instead of round blots."""
-    n = noise(seed, size, size * .8, 7, .56); u, v = noise(seed + 1, size * .9, size * .9, 4) - .5, noise(seed + 2, size * .9, size * .9, 4) - .5; at = [np.clip((Y + v * much * 2) * 2 * S, 0, h - 1), np.clip((X + u * much * 2.4) * 2 * S, 0, w - 1)]
-    n = map_coordinates(n, at, order=1); return (n - n.mean()) / (n.std() + 1e-6)
+    n = noise(seed, size, size * .8, 7, .56); u, v = noise(seed + 1, size * .9, size * .9, 4) - .5, noise(seed + 2, size * .9, size * .9, 4) - .5; at = [np.clip(row(Y + v * much * 2), 0, h - 1), np.clip(col(X + u * much * 2.4), 0, w - 1)]
+    n = map_coordinates(n, at, order=1); known = n[UP * 2 * S:, mid]; return (n - known.mean()) / (known.std() + 1e-6)
 
 def nebula(a, clouds_, strands, dust, k=1.0, shine=False):
     """Clouds of coloured gas in a band across the sky, with bright strands where it folds and lanes of dust in front."""
@@ -265,7 +281,9 @@ def printed(v, seed, rough=.34):
     """Turns a lightness into dots, as a coarse print does: one dot for every point, in a woven pattern with some grain."""
     m = np.array([[0]])
     for _ in range(3): m = np.block([[4 * m, 4 * m + 2], [4 * m + 3, 4 * m + 1]])
-    g = np.random.default_rng(seed); at = np.tile((m + .5) / 64, (v.shape[0] // 8 + 1, v.shape[1] // 8 + 1))[:v.shape[0], :v.shape[1]]; return v > at * (1 - rough) + g.random(v.shape) * rough
+    g, more_ = np.random.default_rng(seed), sides(seed); at = np.tile((m + .5) / 64, (v.shape[0] // 8 + 1, v.shape[1] // 8 + 1))[:v.shape[0], :v.shape[1]]
+    # The pattern repeats every 8 points, and so many fit in what was added on the left.
+    grain = g.random((260, MID)); grain = np.concatenate([more_.random((260, SIDE)), grain, more_.random((260, SIDE))], 1); grain = np.concatenate([sky_of(seed).random((UP, grain.shape[1])), grain]); return v > at * (1 - rough) + grain * rough
 
 def moon_light(fine=False):
     """How light every point of the moon is, from 0 to 1, and where it is; `fine` is four times as large. Craters are worn into a ball, and then one light shines on it."""
@@ -277,13 +295,13 @@ def moon_light(fine=False):
             q, f = np.sqrt(g.random()) * .97, g.random() * 6.2832; cx, cy, size = q * np.cos(f), q * np.sin(f), .018 + .075 * g.random() ** 3.2
         cz = np.sqrt(1 - cx * cx - cy * cy); d = np.sqrt((px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2) / size; bowl = np.where(d < 1, (d * d - 1) * .55, 0); high += size * (np.maximum(bowl, -.36) + .26 * np.exp(-((d - 1.04) / .2) ** 2) + (.10 * np.exp(-(d / .22) ** 2) if size > .12 else 0))
         if i == 0: spread = np.arctan2(py - cy, px - cx); pale += np.exp(-np.maximum(d - 1, 0) / 1.1) * (d > .96) * (.45 + .4 * np.sin(spread * 9 + 2 * np.sin(spread * 4)))
-    n = noise(61, 26, 22, 5)[::1, ::1]; n = np.asarray(Image.fromarray(n).resize((292 * k, 260 * k), Image.BICUBIC)); high = gaussian_filter(high + (n - .5) * .05, 1.2); gy, gx = np.gradient(high * k * r / k); nx, ny, nz = px - gx * 1.5, py - gy * 1.5, pz + .02; q = np.sqrt(nx * nx + ny * ny + nz * nz)
+    n = noise(61, 26, 22, 5)[UP * 2 * S:, mid]; n = np.asarray(Image.fromarray(n).resize((292 * k, 260 * k), Image.BICUBIC)); high = gaussian_filter(high + (n - .5) * .05, 1.2); gy, gx = np.gradient(high * k * r / k); nx, ny, nz = px - gx * 1.5, py - gy * 1.5, pz + .02; q = np.sqrt(nx * nx + ny * ny + nz * nz)
     lit = np.clip((nx * -.74 + ny * -.40 + nz * .54) / q, 0, 1) ** 1.15; seas = ease(.42, .62, n); v = lit * (.92 - .36 * seas) + pale * .4 * lit + .02
-    small_ = lambda z: z if fine else z.reshape(260, k, 292, k).mean((1, 3)); return np.clip(small_(np.where(on, v, 0)), 0, 1), small_(on.astype(np.float32))
+    small_ = lambda z: z if fine else z.reshape(260, k, 292, k).mean((1, 3)); wide = lambda z: z if fine else np.pad(z, ((UP, 0), (SIDE, SIDE))); return np.clip(wide(small_(np.where(on, v, 0))), 0, 1), wide(small_(on.astype(np.float32)))
 
 def blood(dark):
     """A moon as Blood's own site prints them, in its red, over its black. In the light look it's the same ink on paper."""
-    v, on = moon_light(); x0, y0, r = MOON; y, x = np.mgrid[0:260, 0:292] + .5; away = np.hypot(x - x0, y - y0) - r; g = np.random.default_rng(9); out = np.zeros((260, 292, 3), np.float32); solid = on > .5
+    v, on = moon_light(); x0, y0, r = MOON; y, x = np.mgrid[0:H // 2, 0:W // 2] + .5; x -= SIDE; y -= UP; away = np.hypot(x - x0, y - y0) - r; g, more_ = np.random.default_rng(9), sides(9); out = np.zeros((H // 2, W // 2, 3), np.float32); solid = on > .5
     if dark:
         out[:] = rgb(0x0A0A0A); steps = ((.0, 1.15, 0x4A0713), (.16, .62, 0xA5142A), (.36, .95, 0xDC1F3A), (.74, 1.25, 0xFF6A72))
         # Its light hangs in the air around it, most on the side that's lit.
@@ -292,7 +310,7 @@ def blood(dark):
         # Ink on paper: the paper shows between the dots everywhere, least where no light falls.
         out[:] = rgb(0xF4ECE8); steps = ()
         # A red sky in the same coarse print: long banks of cloud, thick at the top and thinner towards the words.
-        n = noise(71, 96, 22, 5, .55)[:260, :292]; n = np.asarray(Image.fromarray(n.astype(np.float32)).resize((292, 260), Image.BICUBIC)) if n.shape != (260, 292) else n; n = (n - n.min()) / (n.max() - n.min())
+        n = noise(71, 96, 22, 5, .55)[row(0) - UP:row(0) + 260, col(0) - SIDE:col(0) + MID + SIDE]; known = n[UP:, SIDE:-SIDE]; n = np.clip((n - known.min()) / (known.max() - known.min()), 0, 1)
         low = 1 - ease(84, 128, y); bank = ease(.30, .80, n + .16 * np.exp(-((y - 20) / 26) ** 2) + .10 * np.exp(-((y - 88) / 16) ** 2)) * low * ease(0, 9, away)
         for much, c, seed in ((.78, 0xEFA9A8, 21), (.52, 0xDE6E78, 22), (.26, 0xB21B33, 23)): out[printed(ease(0, 1, bank) * much, seed, .3) & ~solid] = rgb(c)
         side = np.clip(((x - x0) * -.74 + (y - y0) * -.45) / np.hypot(x - x0, y - y0) * .5 + .5, 0, 1); hang = np.exp(-np.maximum(away, 0) / 22) * (.13 + .24 * side); out[printed(hang, 3, .6) & ~solid] = rgb(0xDE6E78)
@@ -300,19 +318,19 @@ def blood(dark):
     if not dark:
         # Its ink runs: from the lower edge, thick where it leaves the moon, thin on its way, with a bead at the end.
         for i, (at, far) in enumerate(((-.78, 9), (-.60, 21), (-.42, 12), (-.27, 27), (-.10, 16), (.06, 22), (.22, 12), (.36, 25), (.52, 17), (.68, 26), (.84, 13))):
-            cx = int(x0 + at * r); top = y0 + r * np.sqrt(1 - at * at) - 3; end = min(top + far, 127)
+            cx = int(x0 + at * r) + SIDE; top = y0 + r * np.sqrt(1 - at * at) - 3; end = min(top + far, 127)
             for yy in range(int(top), int(end)):
                 k = (yy - top) / (end - top); wide = 2 if k < .22 or (i % 2 and k < .5) else 1; c = rgb(0x5E0B1B) * (1 - k) + rgb(0xC41832) * k
-                for dx in range(wide): out[yy, cx + dx] = c
-            for dy, dx in ((0, 0), (0, 1), (1, 0), (1, 1), (0, -1), (1, -1), (2, 0)): out[int(end) + dy - 1, cx + dx] = rgb(0xC41832)
+                for dx in range(wide): out[yy + UP, cx + dx] = c
+            for dy, dx in ((0, 0), (0, 1), (1, 0), (1, 1), (0, -1), (1, -1), (2, 0)): out[int(end) + UP + dy - 1, cx + dx] = rgb(0xC41832)
     for i, (low, high, c) in enumerate(steps): out[solid & printed(ease(low, high, v) if i else np.clip((v - low) / (high - low) * 2.4, 0, 1), 11 + i)] = rgb(c)
     # Specks all round, now and then a cross.
-    twinkle = np.zeros((260, 292), np.float32)
-    for i in range(150):
-        sx, sy = int(g.random() * 292), int(g.random() ** 1.15 * 150)
+    twinkle = np.zeros((H // 2, W // 2), np.float32); first, up_ = g, sky_of(9); there = 150 + 150 * 2 * SIDE // MID
+    for i in range(there + there * UP // 130):
+        g = first if i < 150 else more_ if i < there else up_; sx = SIDE + int(g.random() * MID if i < 150 else beside(g.random())); sy = UP + int(g.random() ** 1.15 * 150) if i < there else int(g.random() * UP)
         if away[sy, sx] < 4: continue
         c = rgb(0xDC1F3A if g.random() < .35 else (0xBDB6B3 if dark else 0x8A7672)); k = .25 + .75 * g.random() ** 2; b = rgb(0x0A0A0A if dark else 0xF4ECE8); out[sy, sx] = b + (c - b) * k; twinkle[sy, sx] = 1
-        if i % 14 == 0 and 0 < sy < 259 and 0 < sx < 291:
+        if i % 14 == 0 and 0 < sy < H // 2 - 1 and 0 < sx < W // 2 - 1:
             for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)): out[sy + dy, sx + dx] = b + (c - b) * k * .4; twinkle[sy + dy, sx + dx] = 1
     big = lambda z: np.repeat(np.repeat(z, 2 * S, 0), 2 * S, 1); spots[:] = big(twinkle); return big(out), dict(moon=on)
 
@@ -334,8 +352,11 @@ fills = [0]
 def words():
     """1 wherever words or buttons can be, easing to 0 around them. A picture that fills the whole space gets it up to the words."""
     z = np.zeros((H, W), np.float32)
-    if fills[0]: z[0:80, :124] = 1; z[0:86, 402:] = 1; z[fills[0]:] = 1; return soft(z, 6 if fills[0] == 246 else 11)
-    z[0:92, :150] = 1; z[0:100, 392:] = 1; z[164:] = 1; return soft(z, 13)
+    at = lambda x: int(x + SIDE) * 2
+    up = 2 * UP; z[:up - 26] = 1; z[:up + 72, :at(100)] = 1; z[:up + 54, :at(110)] = 1; z[:up + 72, at(180):] = 1
+    if fills[0] == 224: z[:up + 68, at(168):] = 1       # the tip of the disc is right behind a button
+    if fills[0]: z[:up + 80, :at(62)] = 1; z[:up + 86, at(201):] = 1; z[up + fills[0]:] = 1; return soft(z, 6 if fills[0] == 246 else 11)
+    z[:up + 92, :at(75)] = 1; z[:up + 100, at(196):] = 1; z[up + 164:] = 1; return soft(z, 13)
 
 def readable(a, dark, colors):
     """Where words can be, it's held to a brightness that leaves AIM between it and the faintest ink there."""
@@ -343,7 +364,7 @@ def readable(a, dark, colors):
     v = light(a) if dark else 1 - light(a); near = soft(v, 1.5); need = np.zeros(H, np.float32)
     def ask(y0, y1, x0, x1, limit):
         top = np.percentile(near[y0:y1, x0:x1], 97, axis=1); need[y0:y1] = np.maximum(need[y0:y1], 1 - np.minimum(1, limit / np.maximum(top, 1e-4)))
-    ask(max(200, fills[0] + 6), 508, 12, W, lim(faint))
+    ask(2 * UP + max(200, fills[0] + 6), 2 * UP + 508, 2 * SIDE + 12, 2 * (SIDE + MID), lim(faint))
     reach, fall = (12, 10.) if fills[0] == 246 else (14, 22.) if fills[0] else (26, 24.); wide = np.array([need[max(0, i - reach):i + reach + 1].max() for i in range(H)]); k = np.exp(-(np.arange(-60, 61) / fall) ** 2); k /= k.sum(); g = 1 - np.convolve(np.pad(wide, 60, mode="edge"), k, "valid")[:, None]
     v2 = v * g; limit = np.where(Yp < 60, lim(quiet), lim(faint)); knee = np.where(v2 > limit * .8, limit * .8 + limit * .2 * (1 - np.exp(-(v2 - limit * .8) / (limit * .2))), v2); v3 = v2 + (knee - v2) * words()
     # Towards the sidebar's own colour, not just towards black or white, so it doesn't turn grey.
@@ -354,7 +375,7 @@ def moves(a, r):
     """What moves where: red for mist, green for what bends, blue for what glints, and the fourth for clouds that drift by."""
     y, m = light(a), np.zeros((H, W, 4), np.float32); half = lambda z: z.reshape(H, S, W, S).mean((1, 3)); high = y - soft(y, 6)
     if "mist" in r: m[..., 0] = band(*r["mist"]) * r["much"]
-    m[..., 1] = soft(half(trees), 5); m[..., 3] = half(cloudy) * ease(0, 12, Xp) * (1 - ease(280, 292, Xp)); dots_ = half(spots) * ease(.004, .03, high)
+    m[..., 1] = soft(half(trees), 5); m[..., 3] = half(cloudy) * ease(-SIDE, 12 - SIDE, Xp) * (1 - ease(MID + SIDE - 12, MID + SIDE, Xp)); dots_ = half(spots) * ease(.004, .03, high)
     # The sun and the moon stay where they are.
     for x, y0, size in r.get("still", ()): m[..., 3] *= ease(size + 1, size + 9, np.hypot(Xp - x, Yp - y0)); m[..., 1] *= ease(size, size + 5, np.hypot(Xp - x, Yp - y0)); dots_ *= ease(size, size + 4, np.hypot(Xp - x, Yp - y0))
     # Every star twinkles by itself. One that something was painted over isn't bright any more, so it's left out.
@@ -366,7 +387,7 @@ def moves(a, r):
         # Round a black hole: how far out in green, how far round in red and, finer, in the fourth, and how solid the gas is in blue.
         # Where green is 0 there's no gas, and red is for how much the nebula billows.
         turn, out, much = (q[S // 2::S, S // 2::S] for q in r["disc"]); on = (much > .04) & (np.abs(np.hypot(Xp - HOLE[0], Yp - HOLE[1]) / HOLE[2] - 2.63) > .1); fine = np.minimum(turn * 65536, 65535).astype(int)
-        m[..., 0] = np.where(on, fine // 256 / 255, (1 - ease(120, 190, Yp)) * ease(0, 6, np.hypot(Xp - HOLE[0], Yp - HOLE[1]) - 2.7 * HOLE[2])); m[..., 3] = np.where(on, fine % 256 / 255, 0); m[..., 1] = np.where(on, (1 + out * 254) / 255, 0); m[..., 2] = np.where(on, much, m[..., 2]); m[..., 0] *= np.where(on, 1, 1 - .85 * words()); m[..., 2] *= np.where(on, 1, 1 - .8 * words()); return m
+        m[..., 0] = np.where(on, fine // 256 / 255, (1 - ease(120, 190, Yp)) * ease(0, 6, np.hypot(Xp - HOLE[0], Yp - HOLE[1]) - 2.7 * HOLE[2])); m[..., 3] = np.where(on, fine % 256 / 255, 0); m[..., 1] = np.where(on, (1 + out * 254) / 255, 0); m[..., 2] = np.where(on, much * (1 - words() * (Yp < 40)), m[..., 2]); m[..., 0] *= np.where(on, 1, 1 - .85 * words()); m[..., 2] *= np.where(on, 1, 1 - .8 * words()); return m
     if "moon" in r:
         # Its dots flicker as old film does, and dark clouds pass in front of it.
         on = np.repeat(np.repeat(r["moon"], 2, 0), 2, 1); m[..., 2] = np.maximum(m[..., 2] * (1 - on), on * .55); m[..., 0] = soft(on, 3) * on
@@ -377,9 +398,11 @@ def one(name, dark, colors):
     """Paints one look of one scene and saves both of its files. Gives how it melts into the sidebar, for the overview."""
     both = name + ("-dark" if dark else "-light"); spots[:] = 0; cloudy[:] = 0; trees[:] = 0; fills[0] = {"black-hole": 224, "blood": 246}.get(name, 0); a, r = SCENES[name](dark); a = readable(small(a), dark, colors); m = moves(a, r)
     # A trace of grain keeps long, soft gradients from showing steps.
-    out = os.path.join(HERE, "assets/scenes", both); p = Image.fromarray((np.clip(a + np.random.default_rng(7).normal(0, .5 / 255, a.shape), 0, 1) * 255 + .5).astype("uint8")); p.save(out + ".jpg", quality=93, subsampling=0, optimize=True)
+    out = os.path.join(HERE, "assets/scenes", both); p = Image.fromarray((np.clip(a + np.random.default_rng(7).normal(0, .5 / 255, a.shape), 0, 1) * 255 + .5).astype("uint8")); up = 2 * UP
+    # The sky above is a picture of its own: only the narrow sidebar needs it, and nothing in it moves.
+    p.crop((0, 0, W, up)).save(out + "-air.jpg", quality=93, subsampling=0, optimize=True); p.crop((0, up, W, H)).save(out + ".jpg", quality=93, subsampling=0, optimize=True)
     # Not a JPEG: what's next to each other in there can be very different on purpose.
-    Image.fromarray((np.clip(m, 0, 1) * 255 + .5).astype("uint8")).save(out + "-moves.png", optimize=True); print(both, os.path.getsize(out + ".jpg") // 1024, "KB +", os.path.getsize(out + "-moves.png") // 1024, "KB", flush=True)
+    Image.fromarray((np.clip(m[up:], 0, 1) * 255 + .5).astype("uint8")).save(out + "-moves.png", optimize=True); print(both, os.path.getsize(out + ".jpg") // 1024, "KB +", os.path.getsize(out + "-moves.png") // 1024, "KB", flush=True)
     k = (1 - ease(120, 258, Yp))[..., None]; return Image.fromarray(((np.asarray(p) / 255 * k + rgb(colors[0]) * (1 - k)) * 255).astype("uint8"))
 
 def main():

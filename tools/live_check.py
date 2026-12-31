@@ -30,7 +30,7 @@
 Nothing appears on your screen, and your mouse and keyboard aren't touched: input is posted straight to
 Gush's own window. Only the program this script started is stopped at the end.
 """
-import hashlib, ctypes as c, ctypes.wintypes as w, json, os, re, shutil, struct, subprocess, sys, threading, time, zlib
+import math, hashlib, ctypes as c, ctypes.wintypes as w, json, os, re, shutil, struct, subprocess, sys, threading, time, zlib
 u, k, g = c.WinDLL("user32", use_last_error=True), c.WinDLL("kernel32", use_last_error=True), c.WinDLL("gdi32")
 u.CreateDesktopW.restype = w.HANDLE; u.CreateDesktopW.argtypes = [w.LPCWSTR, c.c_void_p, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
 u.SetThreadDesktop.argtypes = [w.HANDLE]; u.EnumDesktopWindows.argtypes = [w.HANDLE, c.c_void_p, w.LPARAM]
@@ -70,7 +70,8 @@ def work():
     # The clicks through the first start are in `steps`. Everything else begins with it done, in dark colours.
     first = not more and "--motion" not in sys.argv and "--chat" not in sys.argv; saves = os.path.join(data, "settings.json")
     if first: os.path.exists(saves) and os.remove(saves)
-    elif not (chats and ("--folders" in sys.argv or "--accounts" in sys.argv)): open(saves, "w", encoding="utf-8").write('{"welcomed":true,"colours":"Dark","agent":"%s","agents":[{"agent":"Claude","model":"Haiku 5.5","effort":"Low"},{"agent":"Codex","effort":"Low"},{"agent":"OpenCode","model":"%s","effort":"Low"},{"agent":"OhMyPi","model":"%s","effort":"Low"},{"agent":"Pi","model":"%s","effort":"Low"},{"agent":"Antigravity","model":"gemini-helium","effort":"Low"}]}' % (real or ("OpenCode" if "--models" in sys.argv else "Codex"), *[sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else ""] * 3))
+    elif not (chats and ("--folders" in sys.argv or "--accounts" in sys.argv or "--side" in sys.argv)): open(saves, "w", encoding="utf-8").write('{"welcomed":true,"colours":"Dark","agent":"%s","agents":[{"agent":"Claude","model":"Haiku 5.5","effort":"Low"},{"agent":"Codex","effort":"Low"},{"agent":"OpenCode","model":"%s","effort":"Low"},{"agent":"OhMyPi","model":"%s","effort":"Low"},{"agent":"Pi","model":"%s","effort":"Low"},{"agent":"Antigravity","model":"gemini-helium","effort":"Low"}]}' % (real or ("OpenCode" if "--models" in sys.argv else "Codex"), *[sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else ""] * 3))
+    if "--side" in sys.argv and not chats: kept = json.load(open(saves, encoding="utf-8")); kept["theme"] = "Blood"; json.dump(kept, open(saves, "w", encoding="utf-8"))
     if "--past" in sys.argv and not real and not chats: kept = open(saves, encoding="utf-8").read(); open(saves, "w", encoding="utf-8").write(kept.replace("Haiku 5.5", "pretend"))
     if "--folders" in sys.argv:
         # A made-up home, so nobody's real folders are looked through.
@@ -183,6 +184,7 @@ def work():
             elif "--looks" in sys.argv: looks(hwnd, shot, click, text, key)
             elif "--find" in sys.argv: finding(hwnd, shot, click, text, key)
             elif "--empty" in sys.argv: shot("e%d-no-projects" % len(chats)); chats.append(1)
+            elif "--side" in sys.argv: the_side(hwnd, pi, shot, click, drag, hover, text, key)
             elif "--fields" in sys.argv: fields(hwnd, shot, click, drag, text, key)
             elif "--left" in sys.argv: left_over(hwnd, text)
             elif "--four" in sys.argv: four(hwnd, shot, click, text, key)
@@ -779,6 +781,41 @@ def small_things(hwnd, shot, click, hover, text, key):
     text("typed after"); expects("the box has the keys again", desk()["draft"], "typed after")
     said = json.load(open(os.path.join(data_folder(), "list.json"), encoding="utf-8")); "Tide tables" in json.dumps(said) or fails.append("the engine doesn't have the new name")
 
+def the_side(hwnd, pi, shot, click, drag, hover, text, key):
+    """The sidebar gets wider and narrower, collapses and opens again, shows a card for a project, and a computer gets another name."""
+    data = data_folder(); kept = lambda: json.load(open(os.path.join(data, "settings.json"), encoding="utf-8")).get("side", {})
+    def expects(what, got, want): got == want or fails.append("%s: %r, not %r" % (what, got, want))
+    def other(a, b, x0, y0, x1, y1): return sum(1 for y in range(y0, y1, 2) for x in range(x0, x1, 2) if any(abs(a[(y * 1440 + x) * 4 + i] - b[(y * 1440 + x) * 4 + i]) > 30 for i in range(3))) * 4
+    if chats:
+        expects("still collapsed after a new start", kept().get("narrow"), True); z = shot("s9-back-again"); return
+    chats.append(1); text("count 200 60"); key(0x0D, 1.5); a = shot("s1-usual")
+    drag(292, 400, 380, 400); expects("dragged wider", kept(), {"width": 380, "narrow": False}); shot("s2-wide")
+    drag(380, 400, 1200, 400); expects("no wider than it goes", kept().get("width"), 440); drag(440, 400, 200, 400); expects("no narrower than it goes", kept().get("width"), 232); shot("s3-least")
+    click(232, 500, 0.06); click(232, 500, 0.7); expects("two presses", kept(), {"width": 292, "narrow": False}); b = shot("s4-usual-again")
+    # The same but for what moves by itself. The picture and the names are where they were.
+    off = other(a, b, 60, 0, 290, 44); off < 700 or fails.append("the top isn't as it was: %d" % off)
+    held(hwnd, 0x42); time.sleep(0.6); expects("the keys", kept().get("narrow"), True); n = shot("s5-narrow")
+    # Without a real mouse Windows says at once that it left, but not while a button is held: so that's pressed where nothing is.
+    put = lambda m, b, x, y: (u.PostMessageW(hwnd, m, b, (y << 16) | x), time.sleep(0.06)); put(0x200, 0, 32, 600); put(0x201, 1, 32, 600)
+    def on(x, y, name): put(0x200, 1, x - 1, y); put(0x200, 1, x, y); time.sleep(0.3); return shot(name)
+    m = on(32, 202, "s6-card"); other(n, m, 80, 190, 350, 260) > 400 or fails.append("no card came")
+    m2 = on(200, 246, "s6b-on-the-card"); other(n, m2, 80, 190, 350, 230) > 200 or fails.append("the card didn't stay")
+    on(900, 600, "s6c-leaving"); put(0x202, 0, 900, 600); m3 = shot("s6c-card-gone"); other(n, m3, 80, 190, 350, 260) < 200 or fails.append("the card stayed")
+    click(32, 22, 0.7); expects("its button opens it", kept().get("narrow"), False); click(32, 22, 0.7); expects("and collapses it at the same spot", kept().get("narrow"), True)
+    drag(64, 400, 330, 400); expects("dragged open", kept(), {"width": 330, "narrow": False}); drag(330, 400, 40, 400); expects("dragged shut", kept(), {"width": 330, "narrow": True}); time.sleep(0.4)
+    # What dragging takes, and that the window keeps up with it.
+    held(hwnd, 0x42); time.sleep(0.6); at = lambda x: (400 << 16) | x
+    def spent(): t = [w.FILETIME() for _ in range(4)]; k.GetProcessTimes(pi.p, *map(c.byref, t)); return sum((q.dwHighDateTime << 32 | q.dwLowDateTime) / 1e7 for q in t[2:])
+    q = spent(); time.sleep(2); rest = (spent() - q) / 2
+    u.PostMessageW(hwnd, 0x200, 0, at(330)); time.sleep(0.1); u.PostMessageW(hwnd, 0x201, 1, at(330)); q, t0, n_ = spent(), time.time(), 0
+    while time.time() - t0 < 3: n_ += 1; u.PostMessageW(hwnd, 0x200, 1, at(int(336 + 90 * math.sin(n_ / 12)))); time.sleep(0.016)
+    wide = (spent() - q) / 3; u.PostMessageW(hwnd, 0x202, 0, at(330)); time.sleep(0.6); print("    of one core: at rest with an agent working %.1f %%, while dragging %.1f %%" % (rest * 100, wide * 100))
+    held(hwnd, 0x42); time.sleep(0.6)
+    # A computer's other name: from its page, kept by its engine.
+    click(32, -58, 1.0); shot("s7-computers"); click(385, 85, 0.5); shot("s7b-naming"); held(hwnd, 0x41); text("Desk by the window"); key(0x0D, 0.8); shot("s8-named")
+    expects("the engine has the name", json.load(open(os.path.join(data, "computer.json"), encoding="utf-8")).get("name"), "Desk by the window")
+    click(385, 85, 0.5); text(" and more"); key(0x1B, 0.5); expects("Escape", json.load(open(os.path.join(data, "computer.json"), encoding="utf-8")).get("name"), "Desk by the window")
+
 def looks(hwnd, shot, click, text, key):
     """Something moves while an agent works, whether or not the window is used, and a computer keeps the icon it's given."""
     data = data_folder()
@@ -799,7 +836,7 @@ def looks(hwnd, shot, click, text, key):
     def size(which):
         u.SendMessageW.restype = c.c_void_p; h = u.SendMessageW(hwnd, 0x7F, which, 0); i = Info(); b = c.create_string_buffer(32); u.GetIconInfo(c.c_void_p(h), c.byref(i)); g.GetObjectW(w.HANDLE(i.colour), 32, b); return struct.unpack("<ii", b.raw[4:12])
     k_ = u.GetDpiForWindow(hwnd) / 96; got = (size(0), size(1)); print("  icons", got); got == ((round(16 * k_),) * 2, (round(24 * k_),) * 2) or fails.append("the icons are %r" % (got,))
-    click(150, -26, 1.0); shot("i2-computers"); click(323, 71, 0.8); shot("i3-open"); click(373, 217, 1.0); shot("i4-tower")
+    click(150, -26, 1.0); shot("i2-computers"); click(435, 95, 0.8); shot("i3-open"); click(481, 259, 1.0); shot("i4-tower")
     kept = json.load(open(os.path.join(data, "computer.json"), encoding="utf-8")); (kept["icon"], kept["system"]) == ("pc-tower", "windows") or fails.append("the engine keeps %r" % kept)
     time.sleep(0.5); own = json.load(open(os.path.join(data, "looks.json"), encoding="utf-8")); own[0]["look"] == kept or fails.append("the window keeps %r" % own)
 

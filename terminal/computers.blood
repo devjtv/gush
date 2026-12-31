@@ -55,7 +55,7 @@ fn run_there() -> Option<u8> needs { Everything } fails { Wrong } {
     let all = gush.link.read_computers(data)
     let w = where_to(args, [c.name.clone() for c in all])?
     if w.on.is_empty() { return .None }
-    let c = computer_called(all, w.on)?
+    let c = computer_called(all, w.on, read_shown(data))?
     let shell = std.sys.Env.var("SHELL") ?? ""
     let words = paths_there(w.words, std.sys.home_dir() ?? "", if std.sys.Env.var("MSYSTEM") is .Some(_) { shell } else { "" })
     // A new thread belongs in the project of the same name there, unless one was named.
@@ -125,8 +125,18 @@ priv fn top_here() -> str needs { std.sys.Fs } fails { Wrong } {
     }
 }
 
-fn computer_called(all: Vec<gush.link.FarComputer>, name: str) -> gush.link.FarComputer fails { Wrong } {
+/// What each computer is called on screen, as this one last heard.
+@derive(std.Json)
+priv struct ScreenName { on: str = "", look: gush.core.ComputerLook = gush.core.ComputerLook {} }
+
+fn shown_names(text: str) -> Vec<(str, str)> { [(x.on.clone(), x.look.name.clone()) for x in (try std.json.decode<Vec<ScreenName>>(text)).ok() ?? [] if !x.on.is_empty() && !x.look.name.is_empty()] }
+
+priv fn read_shown(data: str) -> Vec<(str, str)> needs { std.sys.Fs } { shown_names(std.sys.Fs.read_text(gush.link.join(data, "looks.json")) ?? "") }
+
+/// By the name it was added with, or by what it's called on screen.
+fn computer_called(all: Vec<gush.link.FarComputer>, name: str, shown: Vec<(str, str)>) -> gush.link.FarComputer fails { Wrong } {
     for c in all { if std.text.ascii_lower_str(c.name) == std.text.ascii_lower_str(name) { return c.clone() } }
+    for (on, called) in shown { if std.text.ascii_lower_str(called) == std.text.ascii_lower_str(name) { for c in all { if c.name == on { return c.clone() } } } }
     let names = std.text.join([c.name.clone() for c in all], ", ")
     fail Wrong { why: "There's no computer called \"${short(name, 60)}\". ${if names.is_empty() { "None is added yet: gush computer add HOST" } else { "There are: $names." }}" }
 }
@@ -141,7 +151,8 @@ fn computer(c: ComputerCommand) -> u8 needs { Everything } fails { Wrong } {
         .Ls(x) => {
             if x.json { say(std.json.encode(all)); return DONE }
             if all.is_empty() { say("No other computers yet. Add one that ssh can reach: gush computer add HOST"); return DONE }
-            say_part(table([[k.name.clone(), k.system.clone(), k.host.clone()] for k in all]))
+            let shown = read_shown(data)
+            say_part(table([[k.name.clone(), if shown.find_index({ x => x.0 == k.name }) is .Some(i) { shown[i].1.clone() } else { "" }, k.system.clone(), k.host.clone()] for k in all]))
             hint("What's there: gush agents --on ${all[0].name}, gush ls --on ${all[0].name}")
             DONE
         }
@@ -168,7 +179,7 @@ fn computer(c: ComputerCommand) -> u8 needs { Everything } fails { Wrong } {
             DONE
         }
         .Update(x) => {
-            let far = computer_called(all, x.computer)?
+            let far = computer_called(all, x.computer, read_shown(data))?
             let seen = look_at(far)?
             let (file, sum) = file_for(seen)?
             if sum == seen.sum { say("${far.name} has this Gush already."); return DONE }
@@ -178,7 +189,7 @@ fn computer(c: ComputerCommand) -> u8 needs { Everything } fails { Wrong } {
             DONE
         }
         .Rm(x) => {
-            let far = computer_called(all, x.computer)?
+            let far = computer_called(all, x.computer, read_shown(data))?
             if !gush.link.keep_computers(data, [k.clone() for k in all if k.name != far.name]) { fail Wrong { why: "The list couldn't be saved in ${gush.link.computers_path(data)}." } }
             say("Took ${far.name} out of the list. Gush and its agents there go on as they were.")
             DONE

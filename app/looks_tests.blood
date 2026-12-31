@@ -30,3 +30,27 @@ test "a picture of one's own goes to that computer as a small PNG" {
     s.send_look("computer:", std.bytes.of_str("not a picture"))
     assert !s.look_note.is_empty() && s.asks.is_empty()
 }
+
+test "a computer can be called something else, and everything that goes by its first name still works" {
+    let s = sample(Look.graphite())
+    let first = s.computers[1].name.clone()
+    update(mut s, .ShowPage(.Computers))
+    update(mut s, .NameComputer(first.clone()))
+    assert s.naming_computer == .Some((first.clone(), first.clone()))
+    update(mut s, .ComputerCalled("  Studio   tower "))
+    update(mut s, .ComputerNamed(true))
+    assert s.computers[1].called() == "Studio tower" && s.computers[1].name == first && s.naming_computer is .None
+    assert s.called_on(first) == "Studio tower" && s.computer_named(first) == 1
+    // Not a name another one has, and Escape changes nothing.
+    update(mut s, .NameComputer(s.computers[2].name.clone()))
+    update(mut s, .ComputerCalled("studio TOWER"))
+    update(mut s, .ComputerNamed(true))
+    assert !s.name_note.is_empty() && s.naming_computer is .Some(_) && s.computers[2].look.name.is_empty()
+    update(mut s, .ComputerNamed(false))
+    assert s.naming_computer is .None && s.name_note.is_empty()
+    // Nothing typed gives the first one back.
+    update(mut s, .NameComputer(first.clone()))
+    update(mut s, .ComputerCalled(" "))
+    update(mut s, .ComputerNamed(true))
+    assert s.computers[1].called() == first
+}

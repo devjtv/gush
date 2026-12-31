@@ -130,7 +130,7 @@ pub fn State.in_the_way(s: State) -> str {
 /// Nothing is open or half done that a new window couldn't carry on with.
 pub fn State.is_settled(s: State) -> bool {
     s.in_the_way().is_empty() && s.over == .None && s.page != .SiteSettings && s.page != .AddProject && s.blend is .None
-        && !(s.pick is .Some(_)) && s.naming_thread is .None && s.find is .None && s.renaming is .None && s.offer is .None && s.how_open is .None
+        && !(s.pick is .Some(_)) && s.naming_thread is .None && s.naming_computer is .None && s.find is .None && s.renaming is .None && s.offer is .None && s.how_open is .None
         && s.look_of is .None && s.peek is .None && s.drop_on is .None && !(s.page == .Computers && s.is_adding())
         && !s.terms.any({ t => t.leaving || t.from is .Some(_) })
 }
@@ -146,7 +146,7 @@ pub fn State.is_alone(s: State, ms: u64) -> bool {
 
 /// Something would be lost with the window. A menu that's open or words that are selected wouldn't be missed.
 priv fn State.is_half_typed(s: State) -> bool {
-    !s.in_the_way().is_empty() || s.naming_thread is .Some(_) || s.renaming is .Some(_) || s.look_of is .Some(_) || s.page == .SiteSettings
+    !s.in_the_way().is_empty() || s.naming_thread is .Some(_) || s.naming_computer is .Some(_) || s.renaming is .Some(_) || s.look_of is .Some(_) || s.page == .SiteSettings
         || s.page == .AddProject && !s.adding.trim().is_empty() || s.page == .Computers && s.is_adding() || s.terms.any({ t => t.leaving })
 }
 

@@ -123,7 +123,7 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
     let beside = new && s.agents().len() > 1
     if models {
         let line = line_h(s, mut v, t, if new { s.fresh_box() } else { s.focus }, read)
-        wide = std.num.min(MODELS_W + 10.0 + (if beside { AGENTS_W } else { 0.0 }), w - SIDE_W - 24.0)
+        wide = std.num.min(MODELS_W + 10.0 + (if beside { AGENTS_W } else { 0.0 }), w - s.side_w() - 24.0)
         let low = if new { box_top + line + 6.0 } else { low_end - WRITE_LOW - line - 6.0 }
         let below = h - 14.0 - low - 6.0
         let above = (if new { box_top - 6.0 } else { low }) - 12.0 - 6.0
@@ -136,7 +136,7 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
         tall = models_top_h(rows) + LINE_FOOT + 10.0
         y = if up { (if new { box_top - 6.0 } else { low }) - tall } else { low }
         // Its right edge is the message box's own, under the button that opened it.
-        x = std.num.max(SIDE_W + 12.0, left + read - wide)
+        x = std.num.max(s.side_w() + 12.0, left + read - wide)
     } else if where_ {
         for o in all { wide = std.num.max(wide, std.num.max(v.measure_text(o.0, ui.Font.sized(13.0, TEXT_MEDIUM)), v.measure_text(o.1, ui.Font.sized(12.5, TEXT))) + 82.0) }
         wide = std.num.min(wide, w - x - 12.0)

@@ -77,7 +77,7 @@ priv fn header(s: State, mut v: ui.View<Msg>, at: u64, t: gush.core.Thread, widt
     let chip = if t.changes.is_empty() { 0.0 } else { 48.0 + v.measure_text("+$added", count) + v.measure_text("−$removed", count) }
     let room = width - 32.0 - caption - chip - (if split { 60.0 } else { 28.0 }) - 24.0
     // The project's name goes first when there isn't room for both.
-    let project = "${s.projects[t.project].name}${if t.computer > 0 { " on ${s.computers[t.computer].name}" } else { "" }}"
+    let project = "${s.projects[t.project].name}${if t.computer > 0 { " on ${s.computers[t.computer].called()}" } else { "" }}"
     let both = v.measure_text(t.title, font) + 10.0 + v.measure_text(project, ui.Font.sized(13.0, TEXT)) <= room
     let said = fit(mut v, t.title, font, room)
     let swap = v.style(arrives(ui.Style {}))
@@ -411,7 +411,7 @@ priv fn tail(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, read: f32) {
 /// The computer can't be reached. The agent there goes on, and nothing that's written here is lost.
 priv fn away_note(s: State, mut v: ui.View<Msg>, c: gush.core.Computer, read: f32) {
     let l = s.look
-    let says = "${c.name} is away. Its agents go on, and what you write goes there once it's back."
+    let says = "${c.called()} is away. Its agents go on, and what you write goes there once it's back."
     v.row("away", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 9.0 }) { mut v =>
         icon(s, mut v, "i", computer_icon(c), .Faint)
         v.text_box("t", fit(mut v, says, ui.Font.sized(13.0, TEXT), read - 110.0), .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))

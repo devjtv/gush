@@ -3,6 +3,12 @@
 /// (red for mist, green for what bends, blue for what glints, the fourth for clouds that drift by). tools/scenes.py paints them.
 namespace gush
 
+/// A picture is wider than the sidebar usually is, by this much on each side. What's painted is the part that shows: always the
+/// middle, where the moon is, and as much to both sides as there's room for. tools/scenes.py knows it too.
+pub const SCENE_SIDE: f32 = 80.0
+/// And there's this much more sky above it, in a picture of its own. It shows where the scene hangs lower: in the narrow sidebar.
+pub const SCENE_SKY: f32 = 80.0
+const SCENE_FULL: f32 = SIDE_W + 2.0 * SCENE_SIDE
 /// How tall a scene is before it has fully become the sidebar's colour.
 pub const SCENE_H: f32 = 260.0
 /// Room left free above the first rows, so there's something to see.
@@ -84,7 +90,7 @@ priv const TILE: u64 = 256
 /// Reads a scene's files. None when they're missing or damaged: the sidebar is then plain.
 pub fn Stage.load(folder: str, scene: Scene, dark: bool, dots: f32) -> Option<Stage> needs { std.sys.Fs } {
     let name = "$folder/scenes/${scene.file()}-${if dark { "dark" } else { "light" }}"
-    let w = (SIDE_W * dots + 0.5).to_u32()
+    let w = (SCENE_FULL * dots + 0.5).to_u32()
     let h = (SCENE_H * dots + 0.5).to_u32()
     let .Some(picture) = read_picture("$name.jpg", w, h) else { return .None }
     let .Some(places) = read_places("$name-moves.png", w, h) else { return .None }
@@ -98,6 +104,26 @@ fn Stage.of(scene: Scene, dark: bool, dots: f32, w: u64, h: u64, move picture: V
         solid: [(256.0 * (1.0 - ease(MELT, SCENE_H - 2.0, (y.to_f32() + 0.5) / dots))).to_i32() for y in 0..h]
         mist: mist_tile(), sine: [(std.f32.sin(i.to_f32() * 6.2831853 / 1024.0) * 256.0).to_i32() for i in 0..1024]
     }
+}
+
+/// Where the middle of the narrow sidebar is in this scene: on its moon or sun, or on the best part.
+pub fn Scene.heart(s: Scene, dark: bool) -> f32 {
+    match s { .Mountains => if dark { 168.0 } else { 176.0 }, .Sea => 151.0, .Forest => 158.0, .Dunes => if dark { 160.0 } else { 164.0 }, _ => SIDE_W / 2.0 }
+}
+
+/// Which of a scene's columns are painted: the first, and how many.
+@derive(Copy, Eq)
+pub struct Columns { pub from: u64, pub seen: u64 }
+
+/// `across` points of it, with `middle` in the middle of them.
+pub fn Stage.columns(s: Stage, across: f32, middle: f32) -> Columns {
+    let seen = std.num.min(s.w, std.num.max(1, (across * s.dots + 0.5).to_u64()))
+    Columns { from: std.num.min(s.w - seen, (std.num.max(0.0, middle + SCENE_SIDE - across / 2.0) * s.dots + 0.5).to_u64()), seen }
+}
+
+/// The sky above a scene, as wide as all of it.
+pub fn sky_above(folder: str, scene: Scene, dark: bool, dots: f32) -> Vec<u8> needs { std.sys.Fs } {
+    read_picture("$folder/scenes/${scene.file()}-${if dark { "dark" } else { "light" }}-air.jpg", (SCENE_FULL * dots + 0.5).to_u32(), (SCENE_SKY * dots + 0.5).to_u32()) ?? []
 }
 
 priv fn read_picture(path: str, w: u32, h: u32) -> Option<Vec<u8>> needs { std.sys.Fs } {
@@ -127,7 +153,11 @@ priv fn read_places(path: str, w: u32, h: u32) -> Option<Vec<u8>> needs { std.sy
 pub fn small_scene(folder: str, scene: Scene, dark: bool, wide: f32, dots: f32) -> Option<image.Image> needs { std.sys.Fs } {
     let w = (wide * dots + 0.5).to_u32()
     let h = (wide * SCENE_H / SIDE_W * dots + 0.5).to_u32()
-    let .Some(px) = read_picture("$folder/scenes/${scene.file()}-${if dark { "dark" } else { "light" }}.jpg", w, h) else { return .None }
+    let full = (wide * SCENE_FULL / SIDE_W * dots + 0.5).to_u32()
+    let .Some(all) = read_picture("$folder/scenes/${scene.file()}-${if dark { "dark" } else { "light" }}.jpg", full, h) else { return .None }
+    let px: Vec<u8> = std.Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    let left = (full - w).to_u64() / 2
+    for y in 0..h.to_u64() { for i in (y * full.to_u64() + left) * 4..(y * full.to_u64() + left + w.to_u64()) * 4 { px.push(all[i]) } }
     for y in 0..h.to_u64() {
         let k = 255.0 * (1.0 - ease(MELT, SCENE_H - 2.0, (y.to_f32() + 0.5) / h.to_f32() * SCENE_H))
         for x in 0..w.to_u64() { px[(y * w.to_u64() + x) * 4 + 3] = k.to_u8() }
@@ -178,8 +208,8 @@ priv fn mist_tile() -> Vec<u8> {
 }
 
 /// The scene `t` seconds in. Whole numbers all the way: this runs many times a second.
-pub fn Stage.at(s: Stage, t: f32, mut out: Vec<u8>) {
-    let n = s.w * s.h * 4
+pub fn Stage.at(s: Stage, shows: Columns, t: f32, mut out: Vec<u8>) {
+    let n = shows.seen * s.h * 4
     if out.len() != n { out = std.Vec.filled(n, 0) }
     let how = s.how
     let mr = (how.mist / 65536 % 256).to_i32()
@@ -224,7 +254,7 @@ pub fn Stage.at(s: Stage, t: f32, mut out: Vec<u8>) {
         let phase2 = (py / how.wave * 1690.0).to_i32() - bend_at * 2
         // A fold of light goes from top to bottom, leaning a little.
         let tall = (py * 0.12).to_u64() % TILE * TILE
-        for x in 0..s.w {
+        for x in shows.from..shows.from + shows.seen {
             let i = (row + x) * 4
             let r = picture[i].to_i32()
             let g = picture[i + 1].to_i32()
@@ -300,27 +330,30 @@ pub fn Stage.at(s: Stage, t: f32, mut out: Vec<u8>) {
                 g += (mg - g) * k / 256
                 b += (mb - b) * k / 256
             }
-            out[i] = r.to_u8()
-            out[i + 1] = g.to_u8()
-            out[i + 2] = b.to_u8()
-            out[i + 3] = std.num.min(solid, 255).to_u8()
+            let o = (y * shows.seen + x - shows.from) * 4
+            out[o] = r.to_u8()
+            out[o + 1] = g.to_u8()
+            out[o + 2] = b.to_u8()
+            out[o + 3] = std.num.min(solid, 255).to_u8()
         }
     }
-    s.air(t, mut out)
-    if how.shooting { s.shoot(t, mut out) }
+    s.air(shows, t, mut out)
+    if how.shooting { s.shoot(shows, t, mut out) }
 }
 
 /// A number from 0 to 1 that's always the same for one of the things in the air.
 priv fn own(i: u64, what: u64) -> f32 { (dice(i, what, 11) * 256 + dice(i, what, 12)).to_f32() / 65536.0 }
 
 /// One dot of a coarse print, on the same grid as the picture's own.
-priv fn Stage.dot(s: Stage, mut out: Vec<u8>, x: f32, y: f32, colour: u32, much: f32) {
+priv fn Stage.dot(s: Stage, shows: Columns, mut out: Vec<u8>, x: f32, y: f32, colour: u32, much: f32) {
     if much < 0.02 || x < 0.0 || y < 0.0 { return }
     let y0 = (std.f32.floor(y) * s.dots).to_u64()
-    let x0 = (std.f32.floor(x) * s.dots).to_u64()
+    let left = SCENE_SIDE - shows.from.to_f32() / s.dots
+    if std.f32.floor(x) + left < 0.0 { return }
+    let x0 = ((std.f32.floor(x) + left) * s.dots).to_u64()
     for py in y0..std.num.min(((std.f32.floor(y) + 1.0) * s.dots).to_u64(), s.h) {
-        for px in x0..std.num.min(((std.f32.floor(x) + 1.0) * s.dots).to_u64(), s.w) {
-            let i = (py * s.w + px) * 4
+        for px in x0..std.num.min(((std.f32.floor(x) + left + 1.0) * s.dots).to_u64(), shows.seen) {
+            let i = (py * shows.seen + px) * 4
             for c in 0..3 {
                 let to = (colour >> ((2 - c) * 8).to_u32() & 255).to_f32()
                 let from = out[i + c].to_f32()
@@ -331,33 +364,34 @@ priv fn Stage.dot(s: Stage, mut out: Vec<u8>, x: f32, y: f32, colour: u32, much:
 }
 
 /// 1 where nothing is written, and next to nothing where words and buttons are.
-priv fn open_air(x: f32, y: f32) -> f32 {
-    let name = (1.0 - ease(44.0, 58.0, y)) * (1.0 - ease(72.0, 86.0, x) + ease(182.0, 196.0, x))
+/// `wide` is how much of the scene shows. In the narrow strip the button is above it.
+priv fn open_air(x: f32, y: f32, wide: f32) -> f32 {
+    let name = if wide < 200.0 { 0.0 } else { (1.0 - ease(44.0, 58.0, y)) * (1.0 - ease(96.0, 108.0, x) + ease(wide - 118.0, wide - 106.0, x)) }
     1.0 - 0.97 * std.f32.clamp(name + ease(84.0, 100.0, y), 0.0, 1.0)
 }
 
 /// Snow, fireflies, pollen or sand, wherever they are by now.
-priv fn Stage.air(s: Stage, t: f32, mut out: Vec<u8>) {
+priv fn Stage.air(s: Stage, shows: Columns, t: f32, mut out: Vec<u8>) {
     let round = 6.2831853
     match s.how.air {
         .Clear => {}
-        .Snow => for i in 0..44 {
+        .Snow => for i in 0..68 {
             let size = 0.45 + own(i, 1) * 0.65
             let y = turn_of(own(i, 2) + t * (5.0 + size * 8.0) / 112.0) * 112.0
-            let x = turn_of(own(i, 3) + t * 0.006) * (SIDE_W + 20.0) - 10.0 + std.f32.sin(t * (0.5 + own(i, 4) * 0.5) + own(i, 5) * round) * 5.0
-            s.dab(mut out, x, y, size, 0xFFFFFF, (if s.dark { 0.6 } else { 0.95 }) * ease(0.0, 12.0, y) * (1.0 - ease(90.0, 110.0, y)))
+            let x = turn_of(own(i, 3) + t * 0.006) * (SCENE_FULL + 20.0) - 10.0 - SCENE_SIDE + std.f32.sin(t * (0.5 + own(i, 4) * 0.5) + own(i, 5) * round) * 5.0
+            s.dab(shows, mut out, x, y, size, 0xFFFFFF, (if s.dark { 0.6 } else { 0.95 }) * ease(0.0, 12.0, y) * (1.0 - ease(90.0, 110.0, y)))
         }
-        .Fireflies => for i in 0..18 {
-            let x = own(i, 1) * SIDE_W + std.f32.sin(t * (0.16 + own(i, 2) * 0.16) + own(i, 3) * round) * 22.0
+        .Fireflies => for i in 0..28 {
+            let x = own(i, 1) * SCENE_FULL - SCENE_SIDE + std.f32.sin(t * (0.16 + own(i, 2) * 0.16) + own(i, 3) * round) * 22.0
             let y = 56.0 + own(i, 4) * 44.0 + std.f32.sin(t * (0.2 + own(i, 5) * 0.2) + own(i, 6) * round) * 7.0
             let lit = ease(0.1, 0.95, std.f32.sin(t * (0.9 + own(i, 7) * 0.7) + own(i, 8) * round))
-            s.dab(mut out, x, y, 4.2, 0xB9D65A, lit * 0.30)
-            s.dab(mut out, x, y, 1.0, 0xF6FFB8, lit)
+            s.dab(shows, mut out, x, y, 4.2, 0xB9D65A, lit * 0.30)
+            s.dab(shows, mut out, x, y, 1.0, 0xF6FFB8, lit)
         }
-        .Pollen => for i in 0..26 {
-            let x = turn_of(own(i, 1) + t * (0.008 + own(i, 2) * 0.010)) * (SIDE_W + 20.0) - 10.0
+        .Pollen => for i in 0..40 {
+            let x = turn_of(own(i, 1) + t * (0.008 + own(i, 2) * 0.010)) * (SCENE_FULL + 20.0) - 10.0 - SCENE_SIDE
             let y = 54.0 + own(i, 3) * 50.0 + std.f32.sin(t * (0.3 + own(i, 4) * 0.4) + own(i, 5) * round) * 9.0
-            s.dab(mut out, x, y, 0.7 + own(i, 6) * 0.7, 0xFFFEF2, 0.55 + 0.4 * std.f32.sin(t * 0.8 + own(i, 7) * round))
+            s.dab(shows, mut out, x, y, 0.7 + own(i, 6) * 0.7, 0xFFFEF2, 0.55 + 0.4 * std.f32.sin(t * 0.8 + own(i, 7) * round))
         }
         // The moon bleeds: printed drops fall from its dark side and its lower edge. Where it is stands in `tools/scenes.py`.
         .Rain => for i in 0..64 {
@@ -372,22 +406,22 @@ priv fn Stage.air(s: Stage, t: f32, mut out: Vec<u8>) {
             let y = from + way * way * far
             let seen = ease(0.0, 0.10, way) * (1.0 - ease(0.62, 1.0, way)) * (0.5 + 0.5 * own(i, 6)) * (if s.dark { 1.0 - 0.75 * ease(108.0, 124.0, y) } else { 1.0 - 0.94 * ease(117.0, 129.0, y) })
             let red = if s.dark { 0xF2354E } else { 0xB5122B }
-            s.dot(mut out, x, y, red, seen)
+            s.dot(shows, mut out, x, y, red, seen)
             // A trail of dots, each fainter.
-            for k in 1..(2.0 + way * 5.0).to_u64() { s.dot(mut out, x, y - k.to_f32() * 2.0, red, seen * (0.5 - k.to_f32() * 0.07)) }
+            for k in 1..(2.0 + way * 5.0).to_u64() { s.dot(shows, mut out, x, y - k.to_f32() * 2.0, red, seen * (0.5 - k.to_f32() * 0.07)) }
         }
-        .Sand => for i in 0..34 {
+        .Sand => for i in 0..50 {
             let far = own(i, 1)
-            let x = turn_of(own(i, 2) + t * (0.07 + far * 0.10)) * (SIDE_W + 60.0) - 30.0
+            let x = turn_of(own(i, 2) + t * (0.07 + far * 0.10)) * (SCENE_FULL + 60.0) - 30.0 - SCENE_SIDE
             let y = 78.0 + far * 24.0 + std.f32.sin(x * 0.03 + own(i, 3) * round) * 2.5
             let seen = (if s.dark { 0.20 } else { 0.42 }) * (0.4 + 0.6 * own(i, 4))
-            for k in 0..9 { s.dab(mut out, x - k.to_f32() * 1.1, y + std.f32.sin(x * 0.05 + k.to_f32() * 0.1) * 0.5, 0.55, if s.dark { 0xF0B48A } else { 0xFFFFFF }, seen * (1.0 - k.to_f32() / 9.0)) }
+            for k in 0..9 { s.dab(shows, mut out, x - k.to_f32() * 1.1, y + std.f32.sin(x * 0.05 + k.to_f32() * 0.1) * 0.5, 0.55, if s.dark { 0xF0B48A } else { 0xFFFFFF }, seen * (1.0 - k.to_f32() / 9.0)) }
         }
     }
 }
 
 /// A star that shoots by, once every ten seconds or so, each time somewhere else.
-priv fn Stage.shoot(s: Stage, t: f32, mut out: Vec<u8>) {
+priv fn Stage.shoot(s: Stage, shows: Columns, t: f32, mut out: Vec<u8>) {
     let turn = (t / 10.0).to_u64()
     let since = t - turn.to_f32() * 10.0 - 1.5 - own(turn, 21) * 6.0
     if since < 0.0 || since > 0.9 { return }
@@ -398,19 +432,19 @@ priv fn Stage.shoot(s: Stage, t: f32, mut out: Vec<u8>) {
     let seen = ease(0.0, 0.2, gone) * (1.0 - ease(0.55, 1.0, gone))
     for k in 0..40 {
         let back = k.to_f32() * 0.8
-        s.dab(mut out, x - left * back * 0.936, y - back * 0.351, 0.75 - k.to_f32() * 0.01, 0xF4F6FF, seen * (1.0 - k.to_f32() / 40.0) * 0.8)
+        s.dab(shows, mut out, x - left * back * 0.936, y - back * 0.351, 0.75 - k.to_f32() * 0.01, 0xF4F6FF, seen * (1.0 - k.to_f32() / 40.0) * 0.8)
     }
 }
 
 /// One soft round spot, laid over what's there.
-priv fn Stage.dab(s: Stage, mut out: Vec<u8>, x: f32, y: f32, size: f32, colour: u32, much: f32) {
-    let k = much * open_air(x, y)
+priv fn Stage.dab(s: Stage, shows: Columns, mut out: Vec<u8>, x: f32, y: f32, size: f32, colour: u32, much: f32) {
+    let k = much * open_air(x + SCENE_SIDE - shows.from.to_f32() / s.dots, y, shows.seen.to_f32() / s.dots)
     if k < 0.01 { return }
-    let (cx, cy, r) = (x * s.dots, y * s.dots, size * s.dots)
+    let (cx, cy, r) = ((x + SCENE_SIDE) * s.dots - shows.from.to_f32(), y * s.dots, size * s.dots)
     let reach = r * 1.8 + 1.0
     let x0 = std.f32.max(cx - reach, 0.0).to_u64()
     let y0 = std.f32.max(cy - reach, 0.0).to_u64()
-    let x1 = std.num.min(std.f32.max(cx + reach + 1.0, 0.0).to_u64(), s.w)
+    let x1 = std.num.min(std.f32.max(cx + reach + 1.0, 0.0).to_u64(), shows.seen)
     let y1 = std.num.min(std.f32.max(cy + reach + 1.0, 0.0).to_u64(), s.h)
     for py in y0..y1 {
         for px in x0..x1 {
@@ -419,7 +453,7 @@ priv fn Stage.dab(s: Stage, mut out: Vec<u8>, x: f32, y: f32, size: f32, colour:
             let q = 1.0 - (dx * dx + dy * dy) / (reach * reach)
             if q <= 0.0 { continue }
             let a = std.f32.min(q * q * q * k, 1.0)
-            let i = (py * s.w + px) * 4
+            let i = (py * shows.seen + px) * 4
             for c in 0..3 {
                 let to = (colour >> ((2 - c) * 8).to_u32() & 255).to_f32()
                 let from = out[i + c].to_f32()

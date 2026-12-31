@@ -215,7 +215,7 @@ pub fn pressed(key: ui.KeyIn, mods: ui.Mods, mac: bool) -> Option<gush.core.Term
 
 /// Shortcuts of the window that work from inside a terminal too. Everything else belongs to the program.
 priv fn State.keeps(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
-    for a in [gush.core.Action.Search, .RightSide, .Terminal, .Bigger, .Smaller, .NormalSize] {
+    for a in [gush.core.Action.Search, .Sidebar, .RightSide, .Terminal, .Bigger, .Smaller, .NormalSize] {
         let k = s.settings.keys(a)
         if key_of(k.key) is .Some(own) && own == key && k.cmd == mods.cmd && k.shift == mods.shift && k.alt == mods.opt { return true }
     }

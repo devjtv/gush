@@ -9,7 +9,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         let shown: f32 = 0.0
         v.row("parts", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
             sidebar(s, mut v)
-            let room = w - SIDE_W
+            let room = w - s.side_w()
             match s.page {
                 .Computers => computers(s, mut v, room)
                 .SiteSettings => site_settings(s, mut v, room)
@@ -29,9 +29,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         strip(s, mut v, w, shown)
         grips(s, mut v, w, h)
+        side_grip(s, mut v, h)
+        rail_card(s, mut v, h)
         carried(s, mut v, w, h)
         if s.page == .Threads && !s.panes.is_empty() {
-            if shown > 0.5 && shown < w - SIDE_W { panel_grip(s, mut v, w, h, shown) }
+            if shown > 0.5 && shown < w - s.side_w() { panel_grip(s, mut v, w, h, shown) }
             panel_toggle(s, mut v, w)
         }
         name_menu(s, mut v, w, h)
@@ -97,7 +99,7 @@ priv fn size_said(s: State, mut v: ui.View<Msg>, w: f32) {
     let back = l.tint(l.raised, if l.dark { 0.08 } else { 0.0 })
     let box = v.style(ui.Style { bg: .Some(back), radius: 12.0, border_w: 1.0, border: .Some(l.tint(back, 0.12)), overlay: true, blocks_input: on, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if l.dark { 0.4 } else { 0.14 } })
     let text = v.style(ui.Style { font: ui.Font.sized(13.5, TEXT_BOLD), color: .Some(l.ink), overlay: true })
-    v.col("size-said", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOP_H + 60.0 }, align: .Center, pad: ui.Insets { left: SIDE_W, top: TOP_H + 8.0 - 6.0 * (1.0 - seen), right: 0.0, bottom: 0.0 }, style: whole }) { mut v =>
+    v.col("size-said", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOP_H + 60.0 }, align: .Center, pad: ui.Insets { left: s.side_w(), top: TOP_H + 8.0 - 6.0 * (1.0 - seen), right: 0.0, bottom: 0.0 }, style: whole }) { mut v =>
         v.row("box", ui.Box { w: .Hug, h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, top: 0.0, right: if size == 100 { 16.0 } else { 5.0 }, bottom: 0.0 }, style: box }) { mut v =>
             v.text_box("t", "$size%", .Hug, .Hug, text)
             if size != 100 { button(l, mut v, "back", "Back to 100%", false, back, .Do(.NormalSize)) }

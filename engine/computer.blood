@@ -29,10 +29,11 @@ fn Hub.ask_computer(mut h: Hub, conn: u64, ask: gush.core.ComputerAsk) needs { s
             look.icon = gush.core.OWN_PICTURE
             look.picture = data.clone()
         },
+        .Name { name } => look.name = gush.core.computer_name_from(name),
     }
     let kept = true
     std.sys.Fs.write_atomic(computer_path(h.data), std.bytes.of_str(std.json.encode(look))) catch { std.sys.IoError { .. } => kept = false }
-    if !kept { h.say(conn, .Problem { thread: "", text: "The computer's icon couldn't be saved in ${h.data}." }); return }
+    if !kept { h.say(conn, .Problem { thread: "", text: "That couldn't be saved in ${h.data}." }); return }
     h.computer = look.clone()
     for c in 0..h.conns.len_linear() { if h.conns[c].is_open() { h.say(c, .Computer { look: look.clone() }) } }
 }

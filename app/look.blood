@@ -56,6 +56,7 @@ pub const FONT_FILES: [(u8, str); 6] = [
 ]
 
 pub const SIDE_W: f32 = 292.0
+pub const SIDE_MID: f32 = 146.0
 pub const PANEL_W: f32 = 460.0
 /// The widest a conversation gets. Longer lines are harder to read.
 pub const READ_W: f32 = 748.0

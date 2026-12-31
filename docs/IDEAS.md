@@ -17,6 +17,12 @@ What it does that Gush doesn't, best first. Features only: no code or branding i
 12. Tabs and splits for each project (`core/board.blood` has the rules, `app/tabs.blood` the row). Done 2026-12-31: tabs, and chats
     beside and below each other. Next: a terminal and changes as parts, then files.
 
+13. Done 2026-12-31: a sidebar that can be resized and collapses to a strip with the projects' logos (`app/rail.blood`). Scenes are
+    drawn 452 points wide with 80 points of sky above, in a picture of their own; what shows is a part of that, never stretched.
+    `tools/scene_contrast.py` measures every width. In a hidden window hovering only works while a button is held (`--side`).
+14. Done 2026-12-31: computers can be renamed. Their own engine keeps the name (`ComputerLook.name`); the one they were added with
+    stays what threads, projects and filters go by.
+
 ## Later
 Pin and snooze; own copy of the project per thread with a setup script; asking about selected text; dev server found by its port; checks for agent versions that don't work.
 
