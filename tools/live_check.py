@@ -9,6 +9,7 @@
         --chat --projects FOLDER...                                         real folders in the list, and what looking at them costs
         --chat --folders                                                    project folders, closing threads, and the system's folder window
         --chat --list                                                       dragging projects to another place, and sorting them
+        --chat --tabs                                                       tabs: opening, going to, dragging, naming and closing them, and still there next time
         --chat --menu                                                       a project's own menu: name, picture and letters
         --chat --models                                                     choosing from 450 models, by hand and by typing
         --chat --writing                                                    a message of many lines, and messages that wait
@@ -178,6 +179,7 @@ def work():
             elif "--looks" in sys.argv: looks(hwnd, shot, click, text, key)
             elif "--find" in sys.argv: finding(hwnd, shot, click, text, key)
             elif "--empty" in sys.argv: shot("e%d-no-projects" % len(chats)); chats.append(1)
+            elif "--tabs" in sys.argv: tabs(hwnd, shot, click, drag, text, key)
             elif "--list" in sys.argv: the_list(hwnd, shot, click, drag, key)
             elif "--projects" in sys.argv:
                 if not chats: chats.append(1); time.sleep(9); shot("j1-projects"); cost(shot)
@@ -213,8 +215,8 @@ def work():
 
 def steps(shot, click, hover, text, key, drag):
     def differs(a, b, what): a == b and fails.append(what)
-    a = shot("00-welcome"); click(720, 312, 0.7); b = shot("00b-light"); light(b) > 180 or fails.append("picking light changed nothing")
-    click(776, 312, 0.7); c2 = shot("00c-dark"); light(c2) < 90 or fails.append("picking dark changed nothing"); key(0x0D, 0.6); shot("00d-agent"); key(0x0D, 0.6); shot("00e-new-thread"); '"welcomed":true' in saved() or fails.append("the first start isn't remembered")
+    a = shot("00-welcome"); click(720, 239, 0.7); b = shot("00b-light"); light(b) > 180 or fails.append("picking light changed nothing")
+    click(776, 239, 0.7); c2 = shot("00c-dark"); light(c2) < 90 or fails.append("picking dark changed nothing"); key(0x0D, 0.6); shot("00d-agent"); key(0x0D, 0.6); shot("00e-new-thread"); '"welcomed":true' in saved() or fails.append("the first start isn't remembered")
     click(100, 204, 0.6)
     a = shot("01-start"); time.sleep(0.4); b = shot("02-moments-later"); differs(a, b, "nothing moves while an agent works")
     text("Also check the 21:15 ferry"); shot("03-typed"); key(0x0D); shot("04-sent")
@@ -225,8 +227,8 @@ def steps(shot, click, hover, text, key, drag):
     differs(m, n, "Escape didn't close the menu")
     dark = light(n); click(268, -26, 0.6); click(1063, 110, 0.6); a = shot("11-light"); lit = light(a)
     if lit < dark + 60: fails.append("the colours didn't switch")
-    click(840, 300, 0.6); b = shot("11b-mountains"); differs(a, b, "picking a theme changed nothing"); click(965, 390, 0.6); a = shot("11c-sky"); differs(a, b, "picking another theme changed nothing")
-    time.sleep(0.6); b = shot("11d-sky-later"); differs(a, b, "the scene doesn't move"); click(590, 175, 0.6)
+    click(724, 446, 0.6); b = shot("11b-mountains"); differs(a, b, "picking a theme changed nothing"); click(854, 536, 0.6); a = shot("11c-sky"); differs(a, b, "picking another theme changed nothing")
+    time.sleep(0.6); b = shot("11d-sky-later"); differs(a, b, "the scene doesn't move"); click(600, 196, 0.6)
     click(100, 204); shot("12-other-thread"); text("still readable in light"); shot("13-typed-in-light")
     shut = shot("14-side-shut"); click(-162, 22, 0.9); side = shot("15-side-open"); differs(shut, side, "the right side didn't open")
     click(-340, 22, 0.8); shot("16-files"); click(-380, 116); click(-290, 22, 0.8); shot("17-site")
@@ -240,6 +242,35 @@ def steps(shot, click, hover, text, key, drag):
 chats = []
 DESK = []
 data_folder = lambda: os.environ["GUSH_DATA"]
+def tabs(hwnd, shot, click, drag, text, key):
+    """Tabs of one project, with clicks and with keys. A second start has to show the same ones."""
+    at = os.path.join(os.environ["GUSH_DATA"], "desk.json")
+    def now():
+        time.sleep(0.7); d = json.load(open(at, encoding="utf-8")); name = {t["id"]: t["title"] for t in d["threads"]}
+        b = (d.get("boards") or [{"tabs": [], "at": 0}])[0]
+        return [[name[p["thread"]] for col in t["columns"] for p in col["parts"]] for t in b["tabs"]], b["at"], [name[x] for x in d["shown"]]
+    def expects(what, want): got = now(); got == want or fails.append("%s: %r, not %r" % (what, got, want))
+    if chats: shot("t9-next-time"); expects("next time", ([["Low tide"], ["one"]], 0, ["Low tide"])); return
+    chats.append(1); text("one"); key(0x0D, 1.6); a = shot("t0-one")
+    held(hwnd, 0x54); time.sleep(0.5); b = shot("t1-new"); a == b and fails.append("Ctrl+T did nothing")
+    text("two"); key(0x0D, 1.6); shot("t2-two"); expects("a second tab", ([["one"], ["two"]], 1, ["two"]))
+    click(690, 22, 0.7); shot("t3-plus"); text("three"); key(0x0D, 1.6); expects("the plus", ([["one"], ["two"], ["three"]], 2, ["three"]))
+    click(380, 22, 0.6); shot("t4-first"); expects("a click", ([["one"], ["two"], ["three"]], 0, ["one"]))
+    held(hwnd, 0x09); expects("Ctrl+Tab", ([["one"], ["two"], ["three"]], 1, ["two"])); held(hwnd, 0x33); expects("Ctrl+3", ([["one"], ["two"], ["three"]], 2, ["three"]))
+    drag(720, 22, 340, 24); shot("t5-dragged"); expects("dragged to the front", ([["three"], ["one"], ["two"]], 0, ["three"]))
+    click(360, 22, 0.6); shot("t6-naming"); held(hwnd, 0x41); text("Low tide"); key(0x0D, 0.8); shot("t7-named"); expects("a new name", ([["Low tide"], ["one"], ["two"]], 0, ["Low tide"]))
+    p = lambda x, y: (int(y * SC[0]) << 16) | int(x * SC[0])
+    def middle(x, y): u.PostMessageW(hwnd, 0x200, 0, p(x, y)); time.sleep(0.1); u.PostMessageW(hwnd, 0x207, 0x10, p(x, y)); time.sleep(0.05); u.PostMessageW(hwnd, 0x208, 0, p(x, y)); time.sleep(0.5)
+    middle(720, 22); expects("the middle button on a tab", ([["Low tide"], ["one"]], 0, ["Low tide"]))
+    # The threads in the list: the newest is at the top.
+    held(hwnd, 0x32); held(hwnd, 0x57); shot("t8-closed"); expects("Ctrl+W", ([["Low tide"]], 0, ["Low tide"]))
+    for y in (113, 146, 179):
+        middle(150, y)
+        if len(now()[0]) == 2: break
+    got = now()[0]; len(got) == 2 or fails.append("the middle button on a thread opened nothing: %r" % got)
+    if got[-1] == ["two"]: held(hwnd, 0x57); middle(150, 146 if y != 146 else 179)
+    got = now()[0]; got == [["Low tide"], ["one"]] or fails.append("then: %r" % got); click(380, 22, 0.6)
+
 def the_list(hwnd, shot, click, drag, key):
     """Drags projects to other places, and sorts them. Each folded project is 55 points high, the first one's middle is at 74."""
     chats.append(1); at = os.path.join(os.environ["GUSH_DATA"], "settings.json")

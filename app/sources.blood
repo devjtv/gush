@@ -282,20 +282,7 @@ pub fn State.close_thread(mut s: State, at: u64) {
     let project = s.threads[at].project
     // Closing the last one is closing the project.
     if !s.has_open(project) { s.projects[project].awake = false }
-    if s.panes.contains(at) { s.leave(at) }
-}
-
-/// Takes a thread off the screen, and shows the next one.
-fn State.leave(mut s: State, at: u64) {
-    let project = s.threads[at].project
-    s.panes = [p for p in s.panes if p != at]
-    s.focus = 0
-    if s.panes.is_empty() {
-        let next = s.newest_open(.Some(project))
-        if next is .None { next = s.newest_open(.None) }
-        if next is .Some(n) { s.panes = [n]; s.to_end = true } else if s.page == .Threads { s.fresh.project = project; s.page = .New }
-    }
-    s.to_field = true
+    s.leave(at)
 }
 
 /// The open thread where something happened last, in one project or anywhere.

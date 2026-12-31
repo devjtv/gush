@@ -1,0 +1,86 @@
+namespace gush.core
+
+priv fn three() -> Board { let b = Board { project: "/w/ferry" }; b.open(1); b.new_tab(2); b.new_tab(3); b }
+priv fn in_tabs(b: Board) -> Vec<Vec<u64>> { [t.threads() for t in b.tabs] }
+
+test "opening a thread goes to it, or takes the place of the one in front" {
+    let b = three()
+    assert in_tabs(b) == [[1], [2], [3]] && b.at == 2
+    b.open(1)
+    assert b.at == 0
+    b.open(9)
+    assert in_tabs(b) == [[9], [2], [3]] && b.at == 0
+}
+
+test "a new tab comes right after the one in front, and closing goes to a neighbour" {
+    let b = three()
+    b.open(1)
+    b.new_tab(4)
+    assert in_tabs(b) == [[1], [4], [2], [3]] && b.at == 1
+    b.close_tab(1)
+    assert in_tabs(b) == [[1], [2], [3]] && b.at == 1
+    b.close_tab(0)
+    assert in_tabs(b) == [[2], [3]] && b.at == 0
+    b.at = 1
+    b.close_tab(1)
+    assert in_tabs(b) == [[2]] && b.at == 0
+    b.close_tab(0)
+    assert b.tabs.is_empty() && b.at == 0
+    b.close_tab(0)
+    b.open(7)
+    assert in_tabs(b) == [[7]]
+}
+
+test "moving a tab keeps the one in front" {
+    let b = three()
+    b.move_tab(0, 2)
+    assert in_tabs(b) == [[2], [3], [1]] && b.at == 1
+    b.move_tab(1, 0)
+    assert in_tabs(b) == [[3], [2], [1]] && b.at == 0
+    b.move_tab(0, 9)
+    assert in_tabs(b) == [[3], [2], [1]]
+}
+
+test "parts open beside the one in front, four at most and none twice" {
+    let t = tab_of([1, 2], 0)
+    assert t.beside(3) && t.threads() == [1, 3, 2] && t.at == 1
+    assert !t.beside(2)
+    assert t.beside(4) && !t.beside(5) && t.threads() == [1, 3, 4, 2]
+    t.take(2)
+    assert t.threads() == [1, 3, 2] && t.at == 1
+    t.take(0)
+    assert t.threads() == [3, 2] && t.at == 0 && t.front() == .Some(3)
+    t.take(0)
+    t.take(0)
+    assert t.columns.is_empty() && t.at == 0 && t.front() is .None
+    t.put(8)
+    assert t.threads() == [8]
+}
+
+test "a thread that's gone leaves every tab" {
+    let b = three()
+    b.tabs[0].beside(3)
+    b.open(3)
+    b.forget(3)
+    assert in_tabs(b) == [[1], [2]] && b.at < 2
+    b.forget(1)
+    b.forget(2)
+    assert b.tabs.is_empty()
+}
+
+test "a board is the same after it was kept, without threads that are gone" {
+    let b = three()
+    b.tabs[1].beside(1)
+    b.tabs[1].columns[0].share = 60
+    b.tabs[1].columns[1].parts.push(Pane { thread: 3 })
+    b.at = 1
+    let ids: Vec<str> = ["a", "b", "c", "d"]
+    let kept = b.keep(ids)
+    assert kept.board({ id => ids.find_index({ x => x == id }) }) == b
+    let less = kept.board({ id => if id == "c" { .None } else { ids.find_index({ x => x == id }) } })
+    assert in_tabs(less) == [[1], [1, 3], [3]] && less.at == 1
+    // One that's gone altogether leaves its neighbour in front.
+    let only = kept.board({ id => if id == "b" { .Some(1) } else { .None } })
+    assert in_tabs(only) == [[1], [1]] && only.at == 1
+    assert KeptBoard { project: "x", at: 99, tabs: [KeptTab { at: 7, columns: [KeptColumn { share: 0, parts: [KeptPart { thread: "a", share: 999_999 }] }] }] }.board({ _ => .Some(0) }).tabs[0].at == 0
+}

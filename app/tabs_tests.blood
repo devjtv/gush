@@ -1,0 +1,151 @@
+namespace gush
+
+/// Two projects: threads 0 to 3 in the first, and 4 and 5 in the second.
+priv fn two_projects() -> State {
+    let s = sample(Look.graphite())
+    let own: [u64; 6] = [0, 0, 0, 0, 1, 1]
+    s.threads = [s.threads[i].clone() for i in 0..6]
+    for i in 0..6 { s.threads[i].project = own[i]; s.threads[i].status = .Idle; s.threads[i].closed = false; s.threads[i].id = "id$i" }
+    s.panes = []
+    s.boards = []
+    s.board = ""
+    update(mut s, .Open(0))
+    s
+}
+
+priv fn open_in(s: State, project: u64) -> Vec<Vec<u64>> { if s.board_at(s.projects[project].key()) is .Some(i) { [t.threads() for t in s.boards[i].tabs] } else { [] } }
+
+test "a thread opens in the tab in front, or in one of its own" {
+    let s = two_projects()
+    assert !s.strip_on()
+    update(mut s, .Open(1))
+    assert open_in(s, 0) == [[1]] && s.panes == [1] && !s.strip_on()
+    update(mut s, .OpenInTab(2))
+    assert open_in(s, 0) == [[1], [2]] && s.panes == [2] && s.strip_on()
+    // It's open already, so that's where it goes.
+    update(mut s, .Open(1))
+    assert open_in(s, 0) == [[1], [2]] && s.panes == [1]
+    update(mut s, .OpenInTab(2))
+    assert open_in(s, 0) == [[1], [2]] && s.panes == [2]
+}
+
+test "every project keeps its own tabs" {
+    let s = two_projects()
+    update(mut s, .OpenInTab(1))
+    update(mut s, .Open(4))
+    assert s.panes == [4] && !s.strip_on() && open_in(s, 0) == [[0], [1]]
+    update(mut s, .GoProject(0))
+    assert s.panes == [1] && s.strip_on() && !s.projects[0].folded
+    // It's in front now, so its threads fold.
+    update(mut s, .GoProject(0))
+    assert s.projects[0].folded && s.panes == [1]
+    update(mut s, .GoProject(1))
+    assert s.panes == [4]
+}
+
+test "a new thread gets its own tab only when that was asked for" {
+    let s = two_projects()
+    update(mut s, .NewIn(0))
+    assert s.page == .New && !s.strip_on()
+    update(mut s, .Draft { side: 0, text: "Paint the hull" })
+    update(mut s, .Send(0))
+    assert open_in(s, 0) == [[6]] && s.page == .Threads
+    update(mut s, .NewTab)
+    assert s.page == .New && s.strip_on() && s.strip_tabs().len() == 2 && s.fresh.project == 0
+    update(mut s, .Draft { side: 0, text: "Oil the winch" })
+    update(mut s, .Send(0))
+    assert open_in(s, 0) == [[6], [7]] && s.panes == [7]
+    // Closing it before it has begun leaves what was there.
+    update(mut s, .NewTab)
+    update(mut s, .CloseTab(.None))
+    assert s.page == .Threads && s.panes == [7] && open_in(s, 0) == [[6], [7]]
+}
+
+test "the keys go round, and close the tab before the thread" {
+    let s = two_projects()
+    update(mut s, .OpenInTab(1))
+    update(mut s, .OpenInTab(2))
+    update(mut s, .Do(.NextTab))
+    assert s.panes == [0]
+    update(mut s, .Do(.PreviousTab))
+    assert s.panes == [2]
+    update(mut s, .GoTab(1))
+    update(mut s, .Do(.CloseThread))
+    assert open_in(s, 0) == [[0], [2]] && !s.threads[1].closed && s.panes == [2]
+    update(mut s, .Do(.CloseThread))
+    assert open_in(s, 0) == [[0]] && !s.threads[2].closed
+    update(mut s, .GoTab(7))
+    update(mut s, .Do(.CloseThread))
+    assert s.threads[0].closed
+}
+
+test "a thread that's put away leaves its tab, in front or not" {
+    let s = two_projects()
+    update(mut s, .OpenInTab(1))
+    update(mut s, .Open(4))
+    update(mut s, .CloseThread(1))
+    assert open_in(s, 0) == [[0]] && s.panes == [4]
+    update(mut s, .GoProject(0))
+    update(mut s, .CloseThread(0))
+    // The next one in the same project shows.
+    assert s.threads[s.panes[0]].project == 0 && !s.panes.contains(0)
+}
+
+test "chats beside each other are one tab" {
+    let s = two_projects()
+    update(mut s, .OpenInTab(1))
+    update(mut s, .OpenBeside(5))
+    assert open_in(s, 0) == [[0], [1, 5]] && s.panes == [1, 5] && s.focus == 1
+    update(mut s, .GoTab(0))
+    assert s.panes == [0]
+    update(mut s, .GoTab(1))
+    assert s.panes == [1, 5] && s.focus == 1
+    update(mut s, .Do(.CloseThread))
+    assert s.panes == [1] && open_in(s, 0) == [[0], [1]]
+}
+
+test "tabs are the same after they were kept" {
+    let s = two_projects()
+    s.live = true
+    update(mut s, .OpenInTab(1))
+    update(mut s, .Open(4))
+    let kept = gush.core.read_desk(s.desk().text())?
+    let t = two_projects()
+    t.take_boards(kept.boards, kept.front)
+    assert t.panes == [4] && open_in(t, 0) == [[0], [1]] && t.board == s.board
+    // One that was closed meanwhile isn't there.
+    t.threads[1].closed = true
+    t.take_boards(kept.boards, kept.front)
+    assert open_in(t, 0) == [[0]]
+}
+
+test "a chat that was scrolled up comes back where it was" {
+    let s = two_projects()
+    s.swap.up = [(s.threads[0].id.clone(), 900.0)]
+    update(mut s, .OpenInTab(1))
+    s.swap.up = [(s.threads[1].id.clone(), 0.0)]
+    update(mut s, .GoTab(0))
+    assert s.swap.land == [(s.threads[0].id.clone(), 900.0)]
+}
+
+test "keys someone gave to something else stay with that" {
+    let s = gush.core.Settings {}
+    assert s.keys(.NewTab).said().ends_with("+T")
+    assert s.set_keys(.Terminal, gush.core.Keys { key: "t", cmd: true }) != ""
+    s.shortcuts = [gush.core.Shortcut { action: .Terminal, keys: gush.core.Keys { key: "t", cmd: true } }]
+    assert s.keys(.NewTab).key.is_empty() && s.keys(.Terminal).key == "t"
+}
+
+test "an update leaves the tabs as they were" {
+    let s = two_projects()
+    update(mut s, .OpenInTab(1))
+    update(mut s, .OpenBeside(2))
+    update(mut s, .Open(4))
+    update(mut s, .GoProject(0))
+    update(mut s, .NewTab)
+    let t = two_projects()
+    t.carry_on(s.on_screen())
+    assert t.page == .New && t.fresh_tab && t.strip_on() && open_in(t, 0) == [[0], [1, 2]] && open_in(t, 1) == [[4]] && t.board == s.board
+    update(mut t, .CloseTab(.None))
+    assert t.panes == [1, 2] && t.focus == s.focus
+}

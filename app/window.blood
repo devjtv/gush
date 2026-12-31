@@ -69,6 +69,8 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         for i in 0..32 { let k = events.get(i).kind; if k != 0 && k != ui.engine.EV_TICK { used_at = std.sys.Clock.now(); break } }
         let let_go = false
         for i in 0..32 { if events.get(i).kind == BUTTON_UP { let_go = true } }
+        if follow_tab(w, mut s, pressed, let_go) { w.invalidate() }
+        for i in 0..32 { let e = events.get(i); if e.kind == ui.engine.EV_DOWN && (e.mods >> ui.engine.BUTTON_SHIFT) & 3 == 2 { ui.dispatch_with(mut w, mut s, middle_press(w, s), draw, on) } }
         if follow_move(mut w, mut s, mut pressed, let_go) { w.invalidate() }
         if s.live && told_thread(s) is .Some(at) { ui.dispatch_with(mut w, mut s, .Open(at), draw, on) }
         if s.landed { ui.dispatch_with(mut w, mut s, .Landed, draw, on) }

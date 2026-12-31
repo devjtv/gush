@@ -34,6 +34,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        strip(s, mut v, w, shown)
         if s.page == .Threads && !s.panes.is_empty() {
             if shown > 0.5 && shown < w - SIDE_W { panel_grip(s, mut v, w, h, shown) }
             panel_toggle(s, mut v, w)
@@ -60,9 +61,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over != .Keys {
             for a in gush.core.ACTIONS {
                 let k = s.settings.keys(a)
-                if key_of(k.key) is .Some(key) { v.key(key, ui.Mods { cmd: k.cmd, shift: k.shift, opt: k.alt }, .Do(a)) }
+                if key_of(k.key) is .Some(key) { let ctrl = key == .Tab && gush.core.on_mac(); v.key(key, ui.Mods { cmd: k.cmd && !ctrl, ctrl, shift: k.shift, opt: k.alt }, .Do(a)) }
                 // Plus takes Shift on many keyboards and none on a number pad.
                 if a == .Bigger && k == gush.core.usual_keys(a) { for shift in [true, false] { v.key(.Char { ch: '+' }, ui.Mods { cmd: true, shift }, .Do(a)) }; v.key(.Char { ch: '=' }, ui.Mods { cmd: true, shift: true }, .Do(a)) }
+            }
+        }
+        // Ctrl and a number goes to that tab, unless someone uses it for something else.
+        if s.over == .None && s.strip_on() {
+            for n in 1..10 {
+                let k = gush.core.Keys { key: "$n", cmd: true }
+                if !gush.core.ACTIONS.any({ a => s.settings.keys(a) == k }) && key_of(k.key) is .Some(key) { v.key(key, ui.Mods { cmd: true }, .GoTab(n - 1)) }
             }
         }
         v.key(.Escape, ui.Mods {}, .CloseOver)

@@ -79,15 +79,18 @@ pub fn Source.set(mut x: Source, name: str, on: bool) {
 
 /// Something with a keyboard shortcut.
 @derive(Copy, Eq, std.Show, std.Json)
-pub enum Action { Search, NewThread, CloseThread, RightSide, Changes, Terminal, Files, Site, Computers, Settings, Bigger, Smaller, NormalSize, Find }
+pub enum Action { Search, NewThread, CloseThread, RightSide, Changes, Terminal, Files, Site, Computers, Settings, Bigger, Smaller, NormalSize, Find, NewTab, NextTab, PreviousTab }
 
-pub const ACTIONS: [Action; 14] = [.Search, .Find, .NewThread, .CloseThread, .RightSide, .Changes, .Files, .Site, .Terminal, .Computers, .Settings, .Bigger, .Smaller, .NormalSize]
+pub const ACTIONS: [Action; 17] = [.Search, .Find, .NewThread, .NewTab, .NextTab, .PreviousTab, .CloseThread, .RightSide, .Changes, .Files, .Site, .Terminal, .Computers, .Settings, .Bigger, .Smaller, .NormalSize]
 
 pub fn Action.title(a: Action) -> str {
     match a {
         .Search => "Search"
         .NewThread => "New thread"
-        .CloseThread => "Close the thread"
+        .CloseThread => "Close the tab, or the thread"
+        .NewTab => "New tab"
+        .NextTab => "Next tab"
+        .PreviousTab => "Tab before it"
         .RightSide => "Show or hide the right side"
         .Changes => "Changes"
         .Terminal => "Terminal"
@@ -262,7 +265,9 @@ pub fn Settings.set_choice(mut s: Settings, move c: AgentChoice, all: [Agent]) {
 /// The keys for something: the person's own, or the usual ones.
 pub fn Settings.keys(s: Settings, a: Action) -> Keys {
     for x in s.shortcuts { if x.action == a { return x.keys.clone() } }
-    usual_keys(a)
+    // Someone may have given these to something else before there was a use for them. That stays.
+    let usual = usual_keys(a)
+    if s.shortcuts.any({ x => x.keys == usual }) { Keys {} } else { usual }
 }
 
 pub fn usual_keys(a: Action) -> Keys {
@@ -270,6 +275,9 @@ pub fn usual_keys(a: Action) -> Keys {
         .Search => Keys { key: "k", cmd: true }
         .NewThread => Keys { key: "n", cmd: true }
         .CloseThread => Keys { key: "w", cmd: true }
+        .NewTab => Keys { key: "t", cmd: true }
+        .NextTab => Keys { key: "Tab", cmd: true }
+        .PreviousTab => Keys { key: "Tab", cmd: true, shift: true }
         .RightSide => Keys { key: "\\", cmd: true }
         .Changes => Keys { key: "d", cmd: true }
         .Terminal => Keys { key: "`", cmd: true }
@@ -306,7 +314,8 @@ pub fn on_mac() -> bool { std.os.target() is .MacOs }
 pub fn Keys.said(k: Keys) -> str {
     if k.key.is_empty() { return "" }
     let out = ""
-    if k.cmd { out.push(if on_mac() { "Cmd+" } else { "Ctrl+" }) }
+    // On a Mac, Command and Tab go from one app to another.
+    if k.cmd { out.push(if on_mac() && k.key != "Tab" { "Cmd+" } else { "Ctrl+" }) }
     if k.alt { out.push(if on_mac() { "Option+" } else { "Alt+" }) }
     if k.shift { out.push("Shift+") }
     // The plus is on the key with the equals sign.

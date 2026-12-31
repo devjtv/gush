@@ -378,6 +378,7 @@ pub fn key_name(k: ui.KeyIn) -> str {
 priv const KEYS: str = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 
 pub fn key_of(name: str) -> Option<ui.KeyIn> {
+    if name == "Tab" { return .Some(.Tab) }
     if name.len() > 1 { for n in 1..13 { if name == "F$n" { return .Some(.F { n: n.to_u8() }) } } }
     for i in 0..KEYS.len() { if KEYS[i..i + 1] == name { return .Some(.Char { ch: (i + 33).to_u32() }) } }
     .None

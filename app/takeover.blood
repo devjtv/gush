@@ -52,6 +52,9 @@ pub struct OnScreen {
     pub settings_page: str = ""
     pub shown: Vec<str> = []
     pub focus: u64 = 0
+    pub boards: Vec<gush.core.KeptBoard> = []
+    pub front: str = ""
+    pub fresh_tab: bool = false
     pub side_open: bool = false
     pub tab: u64 = 0
     /// In hundredths of a point.
@@ -138,7 +141,7 @@ priv fn cents(x: f32) -> i64 { (x * 100.0).to_i64() }
 pub fn State.on_screen(s: State) -> OnScreen {
     let o = OnScreen {
         page: match s.page { .New => "new", .Settings => "settings", .Computers => "computers", _ => "threads" }
-        settings_page: s.settings_page.title(), shown: [s.threads[i].id.clone() for i in s.panes], focus: s.focus, side_open: s.side_open, wide: cents(s.wide), reading: s.reading.clone()
+        settings_page: s.settings_page.title(), shown: [s.threads[i].id.clone() for i in s.panes], focus: s.focus, boards: s.kept_boards(), front: s.board.clone(), fresh_tab: s.fresh_tab, side_open: s.side_open, wide: cents(s.wide), reading: s.reading.clone()
         open_folders: s.open_folders.clone(), list_down: cents(s.swap.list_down), settings_down: cents(s.swap.settings_down), open_row: s.open_row.clone(), write_in: s.write_in, up: [InChat { thread: x.0.clone(), n: cents(x.1) } for x in s.swap.up]
         opened: [InChat { thread: s.threads[x.0].id.clone(), n: x.1.to_i64() } for x in s.opened if x.0 < s.threads.len()]
         terms: [ShownTerm { thread: s.threads[t.thread].id.clone(), agent: t.kind == .Agent, shown: t.shown, typing: s.typing == .Some(t.kind) && s.threads[t.thread].id == s.threads[s.shown()].id } for t in s.terms if t.over is .None]
@@ -170,6 +173,8 @@ priv fn State.put_unsent(mut s: State, owner: u64, u: Unsent) {
 
 /// Puts the window as the old one was. What isn't there any more is left out.
 pub fn State.carry_on(mut s: State, o: OnScreen) {
+    if !o.boards.is_empty() { s.take_boards(o.boards, o.front) }
+    s.fresh_tab = o.fresh_tab
     let panes: Vec<u64> = []
     for id in o.shown { if s.thread_called(id) is .Some(at) { panes.push(at) } }
     if !panes.is_empty() { s.panes = move panes }

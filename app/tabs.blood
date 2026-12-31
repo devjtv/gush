@@ -1,0 +1,372 @@
+/// The tabs of a project: the row at the top with one for everything that's open in it, and going from one to another. What's
+/// in them is in `State.boards`. The chats on screen are `State.panes`, and those follow from the tab in front.
+namespace gush
+
+/// As wide as a tab gets, and when there's no room any more for its cross.
+priv const TAB_W: f32 = 184.0
+priv const TAB_LITTLE: f32 = 84.0
+priv const TAB_H: f32 = 30.0
+/// Room for the plus, and for the buttons that belong to the chat.
+priv const PLUS_W: f32 = 34.0
+priv const TOOLS_W: f32 = 150.0
+priv const STRIP_LEFT: f32 = 8.0
+
+/// A tab that's being dragged: where it was taken and where the pointer is.
+@derive(Copy)
+pub struct TabHeld { pub at: u64, pub from: f32, pub x: f32 }
+
+/// `at` is its place on the board, or none for a thread that hasn't begun.
+struct StripTab { at: Option<u64>, key: str, title: str, status: gush.core.Status, parts: u64, front: bool }
+
+/// Which project's tabs are on screen.
+priv fn State.board_key(s: State) -> str {
+    if s.page == .New { return if s.fresh.project < s.projects.len() { s.projects[s.fresh.project].key() } else { "" } }
+    if s.board.is_empty() && !s.panes.is_empty() { s.projects[s.threads[s.panes[0]].project].key() } else { s.board.clone() }
+}
+
+fn State.board_at(s: State, key: str) -> Option<u64> { s.boards.find_index({ b => b.project == key }) }
+
+/// Writes down which chats are on screen, in the tab in front.
+pub fn State.keep_board(mut s: State) {
+    if s.panes.is_empty() { return }
+    if s.board.is_empty() { s.board = s.projects[s.threads[s.panes[0]].project].key() }
+    let i = s.board_at(s.board) ?? { s.boards.push(gush.core.Board { project: s.board.clone() }); s.boards.len() - 1 }
+    if s.boards[i].tabs.is_empty() { s.boards[i].new_tab(s.panes[0]) }
+    let t = s.boards[i].at
+    if s.boards[i].tabs[t].threads() != s.panes { s.boards[i].tabs[t] = gush.core.tab_of(s.panes, s.focus) }
+    s.boards[i].tabs[t].at = std.num.min(s.focus, s.panes.len() - 1)
+}
+
+/// Puts the tab in front on screen. A chat that was scrolled up comes back at the same place.
+priv fn State.show_board(mut s: State) {
+    for x in s.swap.up {
+        s.downs = [d.clone() for d in s.downs if d.0 != x.0]
+        if x.1 > 160.0 { s.downs.push(x.clone()) }
+    }
+    let before = std.mem.take(mut s.panes)
+    s.focus = 0
+    if s.board_at(s.board) is .Some(i) && s.boards[i].at < s.boards[i].tabs.len() {
+        s.panes = s.boards[i].tabs[s.boards[i].at].threads()
+        s.focus = std.num.min(s.boards[i].tabs[s.boards[i].at].at, s.panes.len().saturating_sub(1))
+    }
+    for p in s.panes {
+        if before.contains(p) { continue }
+        let id = s.threads[p].id.clone()
+        for d in s.downs { if d.0 == id { s.swap.land.push(d.clone()) } }
+        if s.threads[p].status == .Finished { s.threads[p].status = .Idle }
+    }
+    s.to_field = true
+}
+
+/// Shows a thread: in its tab when it's open somewhere, else in the one in front, or in a new one.
+pub fn State.show_thread(mut s: State, thread: u64, new: bool) {
+    s.keep_board()
+    let here = if s.board_at(s.board) is .Some(i) { s.boards[i].tab_with(thread) is .Some(_) } else { false }
+    if !here { s.board = s.projects[s.threads[thread].project].key() }
+    let i = s.board_at(s.board) ?? { s.boards.push(gush.core.Board { project: s.board.clone() }); s.boards.len() - 1 }
+    if new && s.boards[i].tab_with(thread) is .None { s.boards[i].new_tab(thread) } else { s.boards[i].open(thread) }
+    s.page = .Threads
+    s.fresh_tab = false
+    s.show_board()
+}
+
+/// Goes to a project's tabs. False when none of its threads were open.
+pub fn State.show_project(mut s: State, project: u64) -> bool {
+    let key = s.projects[project].key()
+    if s.page == .Threads && s.board_key() == key { return false }
+    s.keep_board()
+    let i = s.board_at(key) ?? return false
+    if s.boards[i].tabs.is_empty() { return false }
+    s.board = key
+    s.page = .Threads
+    s.over = .None
+    s.fresh_tab = false
+    s.show_board()
+    true
+}
+
+pub fn State.go_tab(mut s: State, at: u64) {
+    s.keep_board()
+    let key = s.board_key()
+    let i = s.board_at(key) ?? return
+    if at >= s.boards[i].tabs.len() { return }
+    if s.page == .Threads && s.boards[i].at == at { return }
+    s.board = key
+    s.boards[i].at = at
+    s.page = .Threads
+    s.fresh_tab = false
+    s.show_board()
+}
+
+/// The next tab or the one before it, and round again at the ends.
+pub fn State.step_tab(mut s: State, on: bool) {
+    s.keep_board()
+    if s.page != .Threads && s.page != .New { return }
+    let i = s.board_at(s.board_key()) ?? return
+    let n = s.boards[i].tabs.len()
+    if n == 0 { return }
+    let at = s.boards[i].at
+    // From a thread that hasn't begun, both ways lead to what's beside it.
+    if s.page == .New && s.fresh_tab { s.go_tab(if on { (at + 1) % n } else { at }); return }
+    s.go_tab(if on { (at + 1) % n } else { (at + n - 1) % n })
+}
+
+/// Another thread, in a tab of its own.
+pub fn State.new_tab(mut s: State) {
+    s.keep_board()
+    if s.page == .Threads && !s.panes.is_empty() {
+        let key = s.board_key()
+        s.fresh.project = s.projects.find_index({ p => p.key() == key }) ?? s.threads[s.shown()].project
+    }
+    s.over = .None
+    s.page = .New
+    s.fresh_tab = if s.board_at(s.board_key()) is .Some(i) { !s.boards[i].tabs.is_empty() } else { false }
+    s.to_field = true
+}
+
+/// Closes a tab, or the thread that hasn't begun. Only what's on screen changes: its agents go on.
+pub fn State.close_tab(mut s: State, which: Option<u64>) {
+    s.keep_board()
+    let key = s.board_key()
+    let i = s.board_at(key) ?? return
+    let new = s.page == .New
+    if which is .Some(at) { if s.boards[i].tabs.len() > 1 || new { s.boards[i].close_tab(at) } }
+    if new && which is .Some(at) && (s.fresh_tab || at != s.boards[i].at) && !s.boards[i].tabs.is_empty() { return }
+    if s.boards[i].tabs.is_empty() { s.fresh_tab = false; if s.board == key { s.panes = []; s.focus = 0 }; return }
+    s.board = key
+    s.page = .Threads
+    s.fresh_tab = false
+    s.show_board()
+}
+
+/// Whether there's more to close than the thread itself.
+pub fn State.closes_tab(s: State) -> bool { s.strip_on() || s.page == .Threads && s.panes.len() > 1 }
+
+/// What's in front goes: one of the chats beside each other, or else the tab.
+pub fn State.close_front(mut s: State) {
+    if s.page == .Threads && s.panes.len() > 1 { let at = s.focus; s.close_pane(at); return }
+    let i = s.board_at(s.board_key()) ?? return
+    s.close_tab(if s.page == .New && s.fresh_tab { .None } else { .Some(s.boards[i].at) })
+}
+
+pub fn State.close_pane(mut s: State, at: u64) {
+    if s.panes.len() < 2 { return }
+    s.keep_board()
+    let i = s.board_at(s.board) ?? return
+    let t = s.boards[i].at
+    s.boards[i].tabs[t].take(at)
+    s.show_board()
+}
+
+/// Opens a thread beside the one someone is in.
+pub fn State.show_beside(mut s: State, thread: u64) {
+    s.keep_board()
+    if s.panes.is_empty() || s.page != .Threads { s.show_thread(thread, false); return }
+    let i = s.board_at(s.board) ?? return
+    let t = s.boards[i].at
+    if s.panes.len() < 3 && s.boards[i].tabs[t].beside(thread) { s.show_board() }
+}
+
+/// A thread is put away, or gone: it leaves every tab. What was behind it shows next.
+pub fn State.leave(mut s: State, at: u64) {
+    s.keep_board()
+    let seen = s.panes.contains(at)
+    for b in mut s.boards { b.forget(at) }
+    if !seen { return }
+    let project = s.threads[at].project
+    s.show_board()
+    if !s.panes.is_empty() { return }
+    let next = s.newest_open(.Some(project))
+    if next is .None { next = s.newest_open(.None) }
+    if next is .Some(n) { let page = s.page; s.show_thread(n, false); s.page = page; s.to_end = true } else if s.page == .Threads { s.fresh.project = project; s.page = .New }
+}
+
+/// The tabs that are kept, and which project's are in front.
+pub fn State.kept_boards(s: State) -> Vec<gush.core.KeptBoard> {
+    let ids: Vec<str> = [t.id.clone() for t in s.threads]
+    [b.keep(ids) for b in s.boards if !b.tabs.is_empty()]
+}
+
+pub fn State.take_boards(mut s: State, kept: Vec<gush.core.KeptBoard>, front: str) {
+    let ids: Map<str, u64> = []
+    for i in 0..s.threads.len() { if s.is_open(i) { ids.insert(s.threads[i].id.clone(), i) } }
+    s.boards = []
+    for k in kept { s.boards.push(k.board({ id => (try ids.get(id)).ok() })) }
+    let i = s.board_at(front) ?? return
+    if s.boards[i].tabs.is_empty() { return }
+    s.board = front.clone()
+    s.show_board()
+}
+
+// The row.
+
+/// There's a row of tabs once there's more than one.
+pub fn State.strip_on(s: State) -> bool {
+    if s.page != .Threads && s.page != .New { return false }
+    let n = if s.board_at(s.board_key()) is .Some(i) { s.boards[i].tabs.len() } else { 0 }
+    n > 1 || n == 1 && s.page == .New && s.fresh_tab
+}
+
+/// Where the name of the thread in front is typed, when that's in its tab.
+pub fn State.tab_name_id(s: State) -> ui.Id {
+    let key = ""
+    for t in s.strip_tabs() { if t.front { key = t.key.clone() } }
+    ui.Id.root().child("window").child("strip").child("tabs").child("at-$key").child("tab").child("name")
+}
+
+/// How far down a chat begins: under the tabs, and under its own name when there's another one beside it.
+pub fn State.heads_h(s: State, beside: bool) -> f32 { if beside && s.strip_on() { TOP_H * 2.0 } else { TOP_H } }
+
+fn State.strip_tabs(s: State) -> Vec<StripTab> {
+    let out: Vec<StripTab> = []
+    let .Some(i) = s.board_at(s.board_key()) else { return out }
+    let b = s.boards[i]
+    let new = s.page == .New
+    let keys: Vec<u64> = []
+    for k in 0..b.tabs.len() {
+        let t = b.tabs[k].front() ?? continue
+        if k == b.at && new && !s.fresh_tab { out.push(StripTab { at: .Some(k), key: "new", title: "New thread", status: .Idle, parts: 1, front: true }); continue }
+        // A thread can be in two tabs.
+        let twice: u64 = 0
+        for x in keys { if x == t { twice += 1 } }
+        keys.push(t)
+        out.push(StripTab { at: .Some(k), key: "t$t-$twice", title: s.threads[t].title.clone(), status: loudest([s.threads[x].status for x in b.tabs[k].threads()]), parts: b.tabs[k].threads().len(), front: k == b.at && !new })
+        if k == b.at && new && s.fresh_tab { out.push(StripTab { at: .None, key: "new", title: "New thread", status: .Idle, parts: 1, front: true }) }
+    }
+    out
+}
+
+/// What a tab with more than one chat says: whichever matters most.
+fn loudest(all: Vec<gush.core.Status>) -> gush.core.Status {
+    for x in [gush.core.Status.NeedsYou, gush.core.Status.Failed, gush.core.Status.Working, gush.core.Status.Finished] { if all.contains(x) { return x } }
+    .Idle
+}
+
+/// How wide the row is and each tab in it, in a window of `w` with `side` of the right side showing.
+priv fn State.strip_size(s: State, w: f32, side: f32, count: u64) -> (f32, f32) {
+    let room = w - SIDE_W - side - std.num.max(0.0, caption_w() + TOGGLE_W - side)
+    let tabs = room - STRIP_LEFT - PLUS_W - (if s.tools_in_strip() { TOOLS_W } else { 0.0 })
+    (room, std.f32.floor(std.f32.clamp(tabs / std.num.max(1, count).to_f32(), 12.0, TAB_W)))
+}
+
+/// With one chat on screen its buttons are in the row of tabs. Beside another they're with its own name.
+priv fn State.tools_in_strip(s: State) -> bool { s.page == .Threads && s.panes.len() == 1 }
+
+pub fn strip(s: State, mut v: ui.View<Msg>, w: f32, side: f32) {
+    if !s.strip_on() { return }
+    let l = s.look
+    let all = s.strip_tabs()
+    let (room, each) = s.strip_size(w, side, all.len())
+    // The right side covers all of it in a small window.
+    if room < 60.0 { return }
+    v.row("strip", ui.Box { w: .Fixed { pt: SIDE_W + room }, h: .Fixed { pt: TOP_H }, pad: ui.Insets { left: SIDE_W, top: 0.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.stack("tabs", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: TOP_H } }) { mut v =>
+            // The one in your hand is drawn last, over the others.
+            for held in [false, true] {
+                for k in 0..all.len() {
+                    let mine = s.tab_held is .Some(h) && all[k].at == .Some(h.at)
+                    if mine != held { continue }
+                    let to = STRIP_LEFT + k.to_f32() * each
+                    if s.tab_held is .Some(h) && mine { to = std.f32.clamp(to + h.x - h.from, 2.0, STRIP_LEFT + all.len().to_f32() * each) }
+                    let x = v.spring("x-${all[k].key}", to, TOUCH)
+                    v.row("at-${all[k].key}", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => tab(s, mut v, all[k], each - 2.0, mine) }
+                }
+            }
+            let end = v.spring("x-plus", STRIP_LEFT + all.len().to_f32() * each + 2.0, TOUCH)
+            v.row("plus", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: end, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => tool(s, mut v, "b", "plus", "New tab${s.keys_for(.NewTab)}", false, l.sheet, .NewTab) }
+            if s.tools_in_strip() {
+                v.row("tools", ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, justify: .End, gap: TOOL_GAP, pad: ui.Insets { left: std.num.max(0.0, room - TOOLS_W), top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v => chat_tools(s, mut v, 0) }
+            }
+        }
+    }
+}
+
+/// " (Ctrl+T)" behind what a button does.
+pub fn State.keys_for(s: State, a: gush.core.Action) -> str { let k = s.settings.keys(a).said(); if k.is_empty() { "" } else { " ($k)" } }
+
+priv fn tab(s: State, mut v: ui.View<Msg>, t: StripTab, wide: f32, held: bool) {
+    let l = s.look
+    let font = ui.Font.sized(13.0, if t.front { TEXT_MEDIUM } else { TEXT })
+    let naming = t.front && s.page == .Threads && s.panes.len() == 1 && s.naming_thread is .Some(_)
+    let over = v.hover_within(v.scope_id().child("tab"))
+    let cross = wide >= TAB_LITTLE && (over || t.front) && !naming
+    let back = if held { l.tint(l.sheet, 0.13) } else { l.picked(l.sheet, t.front) }
+    let st = v.style(arrives(ui.Style { radius: 8.0, bg: .Some(back), hover_bg: .Some(if t.front || held { back } else { l.glass(l.sheet, 0.06) }), animate: true, transition: .Curve(TOUCH.enter), clip_children: true }))
+    let little = wide < 40.0
+    v.row("tab", ui.Box { w: .Fixed { pt: std.num.max(8.0, wide) }, h: .Fixed { pt: TAB_H }, align: .Center, gap: 6.0, pad: ui.Insets { left: if little { 2.0 } else { 10.0 }, top: 0.0, right: 4.0, bottom: 0.0 }, style: st }) { mut v =>
+        if naming && s.naming_thread is .Some((_, text)) {
+            let typing = v.style(ui.Style { font, color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(back.with_alpha(0.0)), pad: ui.Insets.xy(0.0, 0.0) })
+            v.field("name", "The thread's name", text, ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: typing }) { move typed => .ThreadCalled(move typed) }
+            v.on_key(.Enter, ui.Mods {}, .ThreadNamed(true))
+            v.on_key(.Escape, ui.Mods {}, .ThreadNamed(false))
+            return
+        }
+        // Pressing the one in front changes its name, as pressing a name does anywhere else.
+        if t.at is .Some(at) { v.on_click(if t.front && s.page == .Threads { if s.panes.len() == 1 { .NameThread(0) } else { .Nothing } } else { .GoTab(at) }) }
+        v.describe_label(t.title)
+        let room = wide - 21.0
+        if t.status != .Idle { mark(s, mut v, "m", t.status, 16.0); room -= MARK_W + 6.0 }
+        if t.parts > 1 { icon(s, mut v, "p", "columns-2", .Faint); room -= ICON_PT + 6.0 }
+        if cross { room -= 29.0 }
+        if !little {
+            v.text_box("t", fit(mut v, t.title, font, room), .Hug, .Hug, v.style(ui.Style { font, color: .Some(if t.front { l.ink } else { l.quiet }) }))
+            v.space()
+        }
+        if cross { small_tool(s, mut v, "x", "x", "Close this tab", .CloseTab(t.at)) }
+    }
+}
+
+/// Where the row can be pressed, for the bar at the top of the window: x and width of each part.
+pub fn State.strip_presses(s: State, w: f32, side: f32) -> [(f32, f32); 2] {
+    let n = s.strip_tabs().len()
+    let (room, each) = s.strip_size(w, side, n)
+    if room < 60.0 { return [(SIDE_W, 0.0), (SIDE_W, 0.0)] }
+    [(SIDE_W, STRIP_LEFT + n.to_f32() * each + PLUS_W), if s.tools_in_strip() { (SIDE_W + room - TOOLS_W, TOOLS_W) } else { (SIDE_W, 0.0) }]
+}
+
+/// Which tab is at `x`, and how wide each is.
+priv fn State.tab_under(s: State, x: f32) -> Option<(u64, f32)> {
+    let all = s.strip_tabs()
+    let side = if s.page == .Threads { s.layout(s.win_w).panel } else { 0.0 }
+    let (_, each) = s.strip_size(s.win_w, side, all.len())
+    let k = (x - SIDE_W - STRIP_LEFT) / each
+    if k < 0.0 || k >= all.len().to_f32() { return .None }
+    if all[k.to_u64()].at is .Some(at) { .Some((at, each)) } else { .None }
+}
+
+/// Follows a tab that's dragged to another place. True when something changed.
+pub fn follow_tab(w: ui.Scene<Msg>, mut s: State, pressed: Option<(f32, f32)>, let_go: bool) -> bool {
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let .Some(h) = s.tab_held else {
+        let .Some(from) = pressed else { return false }
+        if let_go || s.over != .None || !s.strip_on() || s.naming_thread is .Some(_) || from.1 >= TOP_H || std.f32.abs(x - from.0) < 6.0 || std.f32.abs(x - from.0) < std.f32.abs(y - from.1) { return false }
+        let .Some((at, _)) = s.tab_under(from.0) else { return false }
+        s.tab_held = .Some(TabHeld { at, from: from.0, x })
+        return true
+    }
+    if let_go || w.eph.press.is_none() { s.tab_held = .None; s.changed = true; return true }
+    if x == h.x { return false }
+    let next = TabHeld { at: h.at, from: h.from, x }
+    let i = s.board_at(s.board_key()) ?? { s.tab_held = .None; return true }
+    let .Some((_, each)) = s.tab_under(SIDE_W + STRIP_LEFT + 1.0) else { s.tab_held = .None; return true }
+    let n = s.boards[i].tabs.len()
+    // Past the middle of its neighbour it takes that place.
+    let by = std.f32.round((x - h.from) / each)
+    let to = std.f32.clamp(h.at.to_f32() + by, 0.0, (n - 1).to_f32()).to_u64()
+    if to != h.at { s.boards[i].move_tab(h.at, to); next.from += (to.to_f32() - h.at.to_f32()) * each; next.at = to }
+    s.tab_held = .Some(next)
+    true
+}
+
+/// The middle button opens a thread in a tab of its own, and closes a tab.
+pub fn middle_press(w: ui.Scene<Msg>, s: State) -> Msg {
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    if s.over != .None { return .Nothing }
+    if y < TOP_H { return if s.strip_on() && s.tab_under(x) is .Some((at, _)) { .CloseTab(.Some(at)) } else { .Nothing } }
+    let .Some(view) = w.rect_of(list_id()) else { return .Nothing }
+    if x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h { return .Nothing }
+    for i in 0..s.threads.len() {
+        if w.rect_of(list_id().child("p${s.threads[i].project}").child("rows").child("all").child("t$i")) is .Some(r) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return .OpenInTab(i) }
+    }
+    .Nothing
+}

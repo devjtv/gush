@@ -140,7 +140,7 @@ fn project(s: State, mut v: ui.View<Msg>, at: u64) {
     let under = !r.small && (r.branch && !p.look.branch.is_empty() || r.pulls && p.look.pull() is .Some(_))
     v.col("p$at", ui.Box { gap: 1.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
         v.row("head", ui.Box { h: .Fixed { pt: if r.small { 34.0 } else { 48.0 } }, align: .Center, pad: ui.Insets { left: EDGE_W, top: 0.0, right: TOOL_END, bottom: 0.0 }, style: row }) { mut v =>
-            v.on_click(.Fold(at))
+            v.on_click(.GoProject(at))
             v.on_right_click(.ShowProject(at))
             v.describe_label("${p.name}: ${gush.core.counted(open.len(), "thread")}")
             v.row("lead", ui.Box { w: .Fixed { pt: first }, h: .Fixed { pt: first }, align: .Center, justify: .Center }) { mut v => if r.logo { logo(s, mut v, "logo", at, first) } else { arrow(s, mut v, "fold", !p.folded) } }
@@ -260,7 +260,7 @@ priv fn row_tool(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, 
 }
 
 /// A button that fits in a row without making it taller or moving what's beside it.
-priv fn small_tool(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, move msg: Msg) {
+pub fn small_tool(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, move msg: Msg) {
     let l = s.look
     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(l.glass(l.ground, 0.10)), pressed_bg: .Some(l.glass(l.ground, 0.16)) })
     v.row(key, ui.Box { w: .Fixed { pt: SMALL_TOOL }, h: .Fixed { pt: SMALL_TOOL }, align: .Center, justify: .Center, style: st }) { mut v =>

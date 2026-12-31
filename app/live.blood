@@ -28,6 +28,7 @@ pub fn begin(look: Look, desk: gush.core.Desk, computer: gush.core.Computer) -> 
         })
     }
     for id in desk.shown { if s.thread_called(id) is .Some(at) && s.is_open(at) { s.panes.push(at) } }
+    s.take_boards(desk.boards, desk.front)
     if s.panes.is_empty() && s.newest_open(.None) is .Some(at) { s.panes = [at] }
     s
 }
@@ -44,7 +45,7 @@ pub fn State.desk(s: State) -> gush.core.Desk {
             permission: t.permission.clone(), at_ms: t.at_ms, seen: t.seen, draft: t.draft.clone(), files: t.files.clone(), closed: t.closed
             on: if t.computer == 0 { "" } else { s.computers[t.computer].name.clone() }
         } for t in s.threads if !s.computers[t.computer].gone]
-        shown: [s.threads[at].id.clone() for at in s.panes]
+        shown: [s.threads[at].id.clone() for at in s.panes], boards: s.kept_boards(), front: s.board.clone()
     }
 }
 
@@ -113,9 +114,8 @@ fn State.send_live(mut s: State, text: str) {
         s.fresh.files = []
         s.threads.push(move t)
         at = s.threads.len() - 1
-        s.page = .Threads
-        s.panes = [at]
-        s.focus = 0
+        let own = s.fresh_tab
+        s.show_thread(at, own)
     }
     let id = s.threads[at].id.clone()
     // It waits until the agent is free. An older engine takes it at once, and keeps it to itself.

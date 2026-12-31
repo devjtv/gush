@@ -69,6 +69,14 @@ pub struct State {
     /// Threads side by side, left to right.
     pub panes: Vec<u64> = []
     pub focus: u64 = 0
+    /// Every project's tabs, and the key of the project whose tabs are in front.
+    pub boards: Vec<gush.core.Board> = []
+    pub board: str = ""
+    /// The thread that hasn't begun gets a tab of its own, and doesn't take the place of what's open.
+    pub fresh_tab: bool = false
+    pub tab_held: Option<TabHeld> = .None
+    /// How far above its end each chat was when it left the screen.
+    pub downs: Vec<(str, f32)> = []
     /// The right side: whether it's open, which tab, and how wide someone made it.
     pub side_open: bool = false
     pub tab: Tab = .Changes
@@ -292,6 +300,13 @@ pub struct State {
 pub enum Msg {
     Open(u64)
     OpenBeside(u64)
+    OpenInTab(u64)
+    NewTab
+    GoTab(u64)
+    /// None is the thread that hasn't begun.
+    CloseTab(Option<u64>)
+    /// Its tabs come back or, when they're here already, its threads fold away.
+    GoProject(u64)
     ClosePane(u64)
     CloseThread(u64)
     /// The agent's own terminal in place of the chat, or back. `sure` also stops what it's doing.
@@ -530,9 +545,9 @@ pub fn update(mut s: State, move msg: Msg) {
     s.changed = true
     // Files and the site aren't there yet for real projects.
     if s.live && (msg is .ShowTab(t) && !s.tabs().contains(t) || msg is .OpenTab(o) && !s.tabs().contains(o)) { return }
-    if msg is .Open(_) | .OpenBeside(_) | .Send(_) | .Answer { .. } | .Choose { s.to_end = true }
-    if msg is .Open(_) | .OpenBeside(_) | .Send(_) | .Answer { .. } | .Choose | .ShowPage(_) | .NewIn(_) | .ToggleSearch | .CloseOver | .AskKeys(_) | .Do(_) | .Pick(_) | .PickIn { .. } | .Picked(_) | .Focus(_) | .ChooseModel | .PickModel(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .MakeDefault(_) | .BringBack(_) | .OpenHow(_) | .UseAccount { .. } | .ShowAccounts | .FoldUsage | .NameAccount | .GoOnWith { .. } | .WaitForLimit(_) | .StopWaiting { .. } | .TryAgain(_) { s.to_field = true }
-    if msg is .Draft { .. } | .Write { .. } | .Send(_) | .Open(_) | .Focus(_) { s.typing = .None; s.shell_waits = false }
+    if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .Send(_) | .Answer { .. } | .Choose { s.to_end = true }
+    if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Send(_) | .Answer { .. } | .Choose | .ShowPage(_) | .NewIn(_) | .ToggleSearch | .CloseOver | .AskKeys(_) | .Do(_) | .Pick(_) | .PickIn { .. } | .Picked(_) | .Focus(_) | .ChooseModel | .PickModel(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .MakeDefault(_) | .BringBack(_) | .OpenHow(_) | .UseAccount { .. } | .ShowAccounts | .FoldUsage | .NameAccount | .GoOnWith { .. } | .WaitForLimit(_) | .StopWaiting { .. } | .TryAgain(_) { s.to_field = true }
+    if msg is .Draft { .. } | .Write { .. } | .Send(_) | .Open(_) | .OpenInTab(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Focus(_) { s.typing = .None; s.shell_waits = false }
     let project = s.site_project()
     let first = s.page == .Welcome
     let (was_over, was_page, was_at) = (s.over, s.page, s.at)
@@ -541,20 +556,21 @@ pub fn update(mut s: State, move msg: Msg) {
     let shuts = msg is .MenuQuery(_) | .Move { .. } | .NudgeEffort(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .UseAgent(_) | .PickModel(_) | .Pick(_) | .PickIn { .. }
     match move msg {
         .Open(id) => {
-            s.page = .Threads
             s.over = .None
             s.threads[id].closed = false
-            // One that's open already is simply gone to, instead of being there twice.
-            if s.panes.is_empty() { s.panes.push(id) } else if s.panes.find_index({ p => p == id }) is .Some(there) { s.focus = there } else { s.panes[s.focus] = id }
+            s.show_thread(id, false)
             if s.threads[id].status == .Finished { s.threads[id].status = .Idle }
         }
         .OpenBeside(id) => {
             s.threads[id].closed = false
-            if s.panes.len() < 3 && !s.panes.contains(id) { s.panes.push(id); s.focus = s.panes.len() - 1 }
+            s.show_beside(id)
         }
-        .ClosePane(at) => {
-            if s.panes.len() > 1 { s.panes = [s.panes[i] for i in 0..s.panes.len() if i != at]; s.focus = 0; s.to_field = true }
-        }
+        .OpenInTab(id) => { s.threads[id].closed = false; s.over = .None; s.show_thread(id, true) }
+        .NewTab => s.new_tab()
+        .GoTab(at) => s.go_tab(at)
+        .CloseTab(at) => s.close_tab(at)
+        .GoProject(at) => if s.moving is .None { if s.show_project(at) { s.projects[at].folded = false } else { s.projects[at].folded = !s.projects[at].folded } }
+        .ClosePane(at) => s.close_pane(at)
         .Focus(at) => s.focus = at
         .CloseThread(at) => s.close_thread(at)
         .FlipTerminal { thread, sure } => { s.flip_terminal(thread, sure); s.typing = if s.in_terminal(thread) { .Some(.Agent) } else { .None }; s.to_field = true }
@@ -609,7 +625,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .JoinHere => { s.show_join = true; s.joining.placing = ""; s.to_field = true }
         // Everything of that computer, in the list.
         .OnlyOn(name) => s.settings.list.filter = gush.core.ListFilter { computers: [move name] }
-        .ShowPage(p) => { if p == .Computers { if s.joining.step == .Closed { s.joining.step = .Typing }; s.machines_ms = 0 }; s.page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = false }
+        .ShowPage(p) => { s.fresh_tab = false; if p == .Computers { if s.joining.step == .Closed { s.joining.step = .Typing }; s.machines_ms = 0 }; s.page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = false }
         .ToggleSide => { s.side_open = !s.side_open; s.type_in_shell() }
         .ShowTab(t) => { s.tab = t; s.asking = .None; s.type_in_shell() }
         .OpenTab(t) => { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
@@ -648,7 +664,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Adding(text) => { s.adding = move text; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = !s.adding.trim().is_empty(); s.to_row = true }
         .ChooseFolder { source } => if !s.choosing { s.as_source = source; s.ask_folder = true }
         .AddFound(at) => s.choose_candidate(at)
-        .NewIn(at) => { s.projects[at].awake = true; s.fresh.project = at; s.page = .New; s.over = .None }
+        .NewIn(at) => { s.fresh_tab = false; s.projects[at].awake = true; s.fresh.project = at; s.page = .New; s.over = .None }
         .Join(step) => match step {
             .Closed | .Typing => { s.joining = Joining { step: if step == .Typing || s.page == .Computers { .Typing } else { .Closed }, offers: s.joining.offers.clone(), read: s.joining.read, kind: s.joining.kind }; s.to_field = true }
             .Looking => s.join_computer(false)
@@ -710,7 +726,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .UseAccount { agent, account } => { s.settings.use_account(agent, account); s.forget_causes(agent); if s.over == .Accounts { s.over = .None } }
         .AccountDo { agent, account, what } => s.account_do(agent, account, what)
         .AccountCalled(text) => if s.renaming is .Some((a, id, _)) { s.renaming = .Some((a, id.clone(), text.clone())) }
-        .NameThread(pane) => if pane < s.panes.len() { s.focus = pane; let t = s.panes[pane]; s.naming_thread = .Some((s.threads[t].id.clone(), s.threads[t].title.clone())); s.to_field = true }
+        .NameThread(pane) => if pane < s.panes.len() && s.tab_held is .None { s.focus = pane; let t = s.panes[pane]; s.naming_thread = .Some((s.threads[t].id.clone(), s.threads[t].title.clone())); s.to_field = true }
         .ThreadCalled(text) => if s.naming_thread is .Some((id, _)) { s.naming_thread = .Some((id.clone(), text.clone())) }
         .ThreadNamed(stays) => s.name_thread(stays)
         .Find(what) => s.find_do(what)
@@ -841,7 +857,10 @@ pub fn update(mut s: State, move msg: Msg) {
         .Do(a) => match a {
             .Search => update(mut s, .ToggleSearch)
             .NewThread => update(mut s, .ShowPage(.New))
-            .CloseThread => if s.page == .Threads && !s.panes.is_empty() { let at = s.shown(); s.close_thread(at) }
+            .NewTab => s.new_tab()
+            .NextTab => s.step_tab(true)
+            .PreviousTab => s.step_tab(false)
+            .CloseThread => if s.closes_tab() { s.close_front() } else if s.page == .Threads && !s.panes.is_empty() { let at = s.shown(); s.close_thread(at) }
             .RightSide => update(mut s, .ToggleSide)
             .Changes => update(mut s, .OpenTab(.Changes))
             .Terminal => update(mut s, .OpenTab(.Terminal))
@@ -860,6 +879,7 @@ pub fn update(mut s: State, move msg: Msg) {
     // Going anywhere else is a fine way out of the first start too.
     if first && s.page != .Welcome { s.settings.welcomed = true }
     s.obey()
+    if s.page == .Threads { s.keep_board() }
     s.offer_names(typed)
     if s.page == .New { s.fit_agent() }
     if s.over != .None { s.last_over = s.over }
@@ -896,9 +916,8 @@ priv fn State.send(mut s: State) {
         s.fresh.files = []
         s.threads.push(move t)
         at = s.threads.len() - 1
-        s.page = .Threads
-        s.panes = [at]
-        s.focus = 0
+        let new = s.fresh_tab
+        s.show_thread(at, new)
     }
     s.threads[at].draft = ""
     s.threads[at].files = []
@@ -1080,6 +1099,7 @@ pub fn State.field_id(s: State) -> ui.Id {
         .Threads => if s.typing == .Some(.Shell) && s.shell_shown() { parts.child("panel").child("full").child("body").child("${s.tab.title()}${s.shown()}").child("term") }
         else if !s.panes.is_empty() && s.in_terminal(s.shown()) { parts.child("panes").child("pane${s.focus}").child("body").child("term") }
         else if s.find is .Some(_) { s.find_id() }
+        else if s.naming_thread is .Some(_) && s.strip_on() && s.panes.len() == 1 { s.tab_name_id() }
         else if s.naming_thread is .Some(_) { parts.child("panes").child("pane${s.focus}").child("body").child("head${s.shown()}").child("name") }
         else { box_id(parts.child("panes").child("pane${s.focus}").child("body").child("write")) }
         .AddProject => parts.child("add").child("mid").child("box").child("line").child("text")

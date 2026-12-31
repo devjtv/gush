@@ -53,7 +53,7 @@ pub fn State.set_computers(mut s: State, all: Vec<gush.link.FarComputer>) {
         if all.any({ c => c.name == s.computers[i].name }) { continue }
         s.computers[i].gone = true
         s.far[i - 1] = FarEngine {}
-        for at in 0..s.threads.len() { if s.threads[at].computer == i { s.threads[at].closed = true; s.threads[at].status = .Idle; if s.panes.contains(at) { s.leave(at) } } }
+        for at in 0..s.threads.len() { if s.threads[at].computer == i { s.threads[at].closed = true; s.threads[at].status = .Idle; s.leave(at) } }
         let name = s.computers[i].name.clone()
         for p in 0..s.projects.len() { s.projects[p].places = [x.clone() for x in s.projects[p].places if x.on != name] }
         if s.fresh.computer == i { s.fresh.computer = 0 }

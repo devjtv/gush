@@ -31,6 +31,9 @@ pub struct Desk {
     pub threads: Vec<KeptThread> = []
     /// The threads on screen, left to right.
     pub shown: Vec<str> = []
+    /// Every project's tabs, and the key of the project that's in front.
+    pub boards: Vec<KeptBoard> = []
+    pub front: str = ""
 }
 
 pub fn Desk.text(d: Desk) -> str { std.json.encode(d) }

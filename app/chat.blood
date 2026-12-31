@@ -14,9 +14,16 @@ pub fn pane(s: State, mut v: ui.View<Msg>, at: u64, width: f32, spot: Spot) {
     let talk = v.style(arrives(ui.Style {}))
     let gap = v.style(ui.Style { bg: .Some(l.line) })
     v.row("pane$at", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: edge }) { mut v =>
-        if !spot.first { v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: gap }) }
+        if !spot.first { v.col("beside", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill }) { mut v =>
+            if s.strip_on() { v.spacer("tabs", .Fill, .Fixed { pt: TOP_H }) }
+            v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: gap })
+        } }
         v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            header(s, mut v, at, t, width, if spot.corner { spot.room } else { 0.0 })
+            // With tabs, a chat by itself has its name and its buttons up there.
+            if s.strip_on() {
+                v.spacer("tabs", .Fill, .Fixed { pt: TOP_H })
+                if !(spot.first && spot.corner) || s.panes.len() > 1 { header(s, mut v, at, t, width, 0.0) }
+            } else { header(s, mut v, at, t, width, if spot.corner { spot.room } else { 0.0 }) }
             let read = read_w(width)
             if s.in_terminal(id) { leaving(s, mut v, id); terminal(s, mut v, id, .Agent); return }
             find_box(s, mut v, t, at)
@@ -74,8 +81,6 @@ priv fn header(s: State, mut v: ui.View<Msg>, at: u64, t: gush.core.Thread, widt
     let font = ui.Font.sized(14.0, TEXT_BOLD)
     let title = v.style(ui.Style { font, color: .Some(if front { l.ink } else { l.quiet }) })
     let small = v.style(ink(13.0, TEXT, l.faint))
-    let more = v.style(ink(12.5, TEXT_MEDIUM, l.finished))
-    let less = v.style(ink(12.5, TEXT_MEDIUM, l.failed))
     let added: u64 = 0
     let removed: u64 = 0
     for c in t.changes { added += c.added; removed += c.removed }
@@ -107,21 +112,34 @@ priv fn header(s: State, mut v: ui.View<Msg>, at: u64, t: gush.core.Thread, widt
         if both { v.text_box("p", project, .Hug, .Hug, small) }
         v.space()
         v.row("tools", ui.Box { w: .Hug, align: .Center, gap: TOOL_GAP }) { mut v =>
-            if !t.changes.is_empty() {
-                let on = s.side_open && s.tab == .Changes && s.focus == at
-                let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.08)), bg: if on { .Some(l.tint(l.sheet, 0.10)) } else { .None } })
-                v.row("changes", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-                    v.on_click(.ChangesOf(at))
-                    v.describe_label("Changes")
-                    icon(s, mut v, "i", "file-diff", .Quiet)
-                    if added > 0 || removed == 0 { v.text_box("a", "+$added", .Hug, .Hug, more) }
-                    if removed > 0 { v.text_box("r", "−$removed", .Hug, .Hug, less) }
-                }
-            }
-            term_button(s, mut v, s.panes[at])
+            if !split && !s.strip_on() { tool(s, mut v, "tab", "plus", "New tab${s.keys_for(.NewTab)}", false, l.sheet, .NewTab) }
+            chat_tools(s, mut v, at)
             if split { tool(s, mut v, "close", "x", "Close this side", false, l.sheet, .ClosePane(at)) }
         }
     }
+}
+
+/// What belongs to a chat at the top: its changes, and its terminal.
+pub fn chat_tools(s: State, mut v: ui.View<Msg>, at: u64) {
+    let l = s.look
+    let t = s.threads[s.panes[at]]
+    let more = v.style(ink(12.5, TEXT_MEDIUM, l.finished))
+    let less = v.style(ink(12.5, TEXT_MEDIUM, l.failed))
+    let added: u64 = 0
+    let removed: u64 = 0
+    for c in t.changes { added += c.added; removed += c.removed }
+    if !t.changes.is_empty() {
+        let on = s.side_open && s.tab == .Changes && s.focus == at
+        let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.08)), bg: if on { .Some(l.tint(l.sheet, 0.10)) } else { .None } })
+        v.row("changes", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+            v.on_click(.ChangesOf(at))
+            v.describe_label("Changes")
+            icon(s, mut v, "i", "file-diff", .Quiet)
+            if added > 0 || removed == 0 { v.text_box("a", "+$added", .Hug, .Hug, more) }
+            if removed > 0 { v.text_box("r", "−$removed", .Hug, .Hug, less) }
+        }
+    }
+    term_button(s, mut v, s.panes[at])
 }
 
 /// Between the chat and the agent's own terminal. It isn't there before the conversation has begun.

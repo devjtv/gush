@@ -1,0 +1,165 @@
+/// What's on screen in a project: tabs, and in each one up to four parts beside and below each other. Only the rules are here. A
+/// chat is known by its number, and those stay the same for as long as the window is open.
+namespace gush.core
+
+/// The most parts in one tab.
+pub const MOST_PARTS: u64 = 4
+
+@derive(Copy, Eq, std.Show)
+pub struct Pane { pub thread: u64, pub share: u64 = 100 }
+
+/// Parts below each other. `share` is how wide it is, compared to the others beside it.
+@derive(Eq, std.Show)
+pub struct Column { pub parts: Vec<Pane>, pub share: u64 = 100 }
+
+/// `at` is the part someone is in, counted from the top of the first column.
+@derive(Eq, std.Show)
+pub struct BoardTab { pub columns: Vec<Column> = [], pub at: u64 = 0 }
+
+/// `project` is the project's key.
+@derive(Eq, std.Show)
+pub struct Board { pub project: str, pub tabs: Vec<BoardTab> = [], pub at: u64 = 0 }
+
+pub fn tab_of(threads: Vec<u64>, at: u64) -> BoardTab { BoardTab { columns: [Column { parts: [Pane { thread: t }] } for t in threads], at } }
+
+/// Every thread in it, in order.
+pub fn BoardTab.threads(t: BoardTab) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in t.columns { for p in c.parts { out.push(p.thread) } }
+    out
+}
+
+pub fn BoardTab.front(t: BoardTab) -> Option<u64> { let all = t.threads(); if t.at < all.len() { .Some(all[t.at]) } else { .None } }
+
+/// The column and the place in it of a part.
+priv fn BoardTab.spot(t: BoardTab, at: u64) -> Option<(u64, u64)> {
+    let left = at
+    for c in 0..t.columns.len() {
+        let n = t.columns[c].parts.len()
+        if left < n { return .Some((c, left)) }
+        left -= n
+    }
+    .None
+}
+
+/// Shows a thread in the part someone is in.
+pub fn BoardTab.put(mut t: BoardTab, thread: u64) {
+    if t.spot(t.at) is .Some((c, r)) { t.columns[c].parts[r].thread = thread } else { t.columns = [Column { parts: [Pane { thread }] }]; t.at = 0 }
+}
+
+/// Opens a thread at the right of the part someone is in. False when it's there already, or there's no room.
+pub fn BoardTab.beside(mut t: BoardTab, thread: u64) -> bool {
+    let all = t.threads()
+    if all.contains(thread) || all.len() >= MOST_PARTS { return false }
+    let c = if t.spot(t.at) is .Some((c, _)) { c + 1 } else { 0 }
+    let left: Vec<Column> = [t.columns[i].clone() for i in 0..c]
+    let share = if left.is_empty() { 100 } else { left[c - 1].share }
+    left.push(Column { parts: [Pane { thread }], share })
+    for i in c..t.columns.len() { left.push(t.columns[i].clone()) }
+    t.columns = move left
+    if t.threads().find_index({ x => x == thread }) is .Some(i) { t.at = i }
+    true
+}
+
+/// Takes a part away. The one before it is next.
+pub fn BoardTab.take(mut t: BoardTab, at: u64) {
+    let .Some((c, r)) = t.spot(at) else { return }
+    t.columns[c].parts = [t.columns[c].parts[i] for i in 0..t.columns[c].parts.len() if i != r]
+    t.columns = [x.clone() for x in t.columns if !x.parts.is_empty()]
+    if t.at > at || t.at == at && at > 0 { t.at -= 1 }
+}
+
+pub fn Board.tab_with(b: Board, thread: u64) -> Option<u64> { b.tabs.find_index({ t => t.threads().contains(thread) }) }
+
+/// Goes to a thread, or shows it in the part someone is in when it isn't open yet.
+pub fn Board.open(mut b: Board, thread: u64) {
+    if b.at >= b.tabs.len() { b.new_tab(thread); return }
+    // The tab someone is in goes first, since a thread can be in more than one.
+    let i: Option<u64> = if b.tabs[b.at].threads().contains(thread) { .Some(b.at) } else { b.tab_with(thread) }
+    if i is .Some(i) {
+        b.at = i
+        if b.tabs[i].threads().find_index({ x => x == thread }) is .Some(n) { b.tabs[i].at = n }
+        return
+    }
+    b.tabs[b.at].put(thread)
+}
+
+/// A tab of its own, right after the one someone is in.
+pub fn Board.new_tab(mut b: Board, thread: u64) {
+    let i = if b.tabs.is_empty() { 0 } else { std.num.min(b.at, b.tabs.len() - 1) + 1 }
+    let all: Vec<BoardTab> = [b.tabs[k].clone() for k in 0..i]
+    all.push(tab_of([thread], 0))
+    for k in i..b.tabs.len() { all.push(b.tabs[k].clone()) }
+    b.tabs = move all
+    b.at = i
+}
+
+/// Closing the tab someone is in goes to the one after it, or before it at the end.
+pub fn Board.close_tab(mut b: Board, i: u64) {
+    if i >= b.tabs.len() { return }
+    b.tabs = [b.tabs[k].clone() for k in 0..b.tabs.len() if k != i]
+    if b.at > i || b.at >= b.tabs.len() && b.at > 0 { b.at -= 1 }
+}
+
+/// Puts a tab at another place in the row.
+pub fn Board.move_tab(mut b: Board, from: u64, to: u64) {
+    if from >= b.tabs.len() || to >= b.tabs.len() || from == to { return }
+    let order: Vec<u64> = [k for k in 0..b.tabs.len() if k != from]
+    let next: Vec<u64> = [order[k] for k in 0..to]
+    next.push(from)
+    for k in to..order.len() { next.push(order[k]) }
+    b.at = next.find_index({ k => k == b.at }) ?? b.at
+    b.tabs = [b.tabs[k].clone() for k in next]
+}
+
+/// Takes a thread out of every tab, and closes those that had nothing else.
+pub fn Board.forget(mut b: Board, thread: u64) {
+    let i = b.tabs.len()
+    while i > 0 {
+        i -= 1
+        while b.tabs[i].threads().find_index({ t => t == thread }) is .Some(n) { b.tabs[i].take(n) }
+        if b.tabs[i].columns.is_empty() { b.close_tab(i) }
+    }
+}
+
+// How it's kept. A thread is written down by its id, since its number is another one next time.
+
+@derive(Eq, std.Show, std.Json)
+pub struct KeptPart { pub thread: str, pub share: u64 = 100 }
+@derive(Eq, std.Show, std.Json)
+pub struct KeptColumn { pub parts: Vec<KeptPart> = [], pub share: u64 = 100 }
+@derive(Eq, std.Show, std.Json)
+pub struct KeptTab { pub columns: Vec<KeptColumn> = [], pub at: u64 = 0 }
+@derive(Eq, std.Show, std.Json)
+pub struct KeptBoard { pub project: str, pub tabs: Vec<KeptTab> = [], pub at: u64 = 0 }
+
+priv fn name_in(ids: Vec<str>, t: u64) -> str { if t < ids.len() { ids[t].clone() } else { "" } }
+
+/// `ids` says what each number stands for.
+pub fn Board.keep(b: Board, ids: Vec<str>) -> KeptBoard {
+    KeptBoard { project: b.project.clone(), at: b.at, tabs: [KeptTab { at: t.at, columns: [KeptColumn { share: c.share, parts: [KeptPart { thread: name_in(ids, p.thread), share: p.share } for p in c.parts] } for c in t.columns] } for t in b.tabs] }
+}
+
+/// What was kept, without the threads that `find` doesn't know any more. Nothing in it is taken on trust: someone may have changed the file.
+pub fn KeptBoard.board(k: KeptBoard, find: |str| -> Option<u64>) -> Board {
+    let b = Board { project: k.project.clone() }
+    for i in 0..k.tabs.len() {
+        let t = BoardTab {}
+        let seen: Vec<u64> = []
+        for c in k.tabs[i].columns {
+            let parts: Vec<Pane> = []
+            for p in c.parts {
+                let .Some(n) = find(p.thread) else { continue }
+                if seen.contains(n) || seen.len() >= MOST_PARTS { continue }
+                seen.push(n)
+                parts.push(Pane { thread: n, share: std.num.clamp(p.share, 10, 1000) })
+            }
+            if !parts.is_empty() { t.columns.push(Column { parts: move parts, share: std.num.clamp(c.share, 10, 1000) }) }
+        }
+        if t.columns.is_empty() { continue }
+        t.at = std.num.min(k.tabs[i].at, seen.len() - 1)
+        if i <= k.at { b.at = b.tabs.len() }
+        b.tabs.push(move t)
+    }
+    b
+}

@@ -138,7 +138,7 @@ fn State.take_thread(mut s: State, t: gush.core.ListedThread, computer: u64, pro
     s.threads[at].effort = t.effort.clone()
     s.threads[at].permission = t.permission.clone()
     s.threads[at].seen = std.num.max(s.threads[at].seen, t.seen)
-    if t.closed && !s.threads[at].closed && s.panes.contains(at) { s.leave(at) }
+    if t.closed && !s.threads[at].closed { s.leave(at) }
     s.threads[at].closed = t.closed
 }
 

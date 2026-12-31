@@ -14,9 +14,11 @@ What it does that Gush doesn't, best first. Features only: no code or branding i
 10. Done 2026-12-31: rename a thread, by clicking its name.
 11. Done 2026-12-31: notifications and a sound from the system, while Gush is behind another window. Not tried by hand on Mac and Linux.
 
+12. Tabs and splits for each project (`core/board.blood` has the rules, `app/tabs.blood` the row). Done 2026-12-31: tabs. Next: parts
+    below each other, resizing and dragging them; then a terminal, changes and files as parts.
+
 ## Later
-Pin and snooze; own copy of the project per thread with a setup script; Ctrl+Tab between
-recent threads; asking about selected text; dev server found by its port; checks for agent versions that don't work.
+Pin and snooze; own copy of the project per thread with a setup script; asking about selected text; dev server found by its port; checks for agent versions that don't work.
 
 ## Traps it warns about
 - Claude: Stop drops messages that weren't read yet. A message waits behind a tool that runs in front.
