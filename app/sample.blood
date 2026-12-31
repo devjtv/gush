@@ -371,3 +371,14 @@ priv fn prompt_row() -> gush.core.TermRow {
     runs.push(gush.core.TermRun { at, to: at + 1, text: "\u{e0b0}", ink: last })
     gush.core.TermRow { at: 0, runs }
 }
+
+/// Hundreds of messages in one chat, for measuring.
+pub fn State.long_chat(mut s: State, at: u64) {
+    let had = [i.clone() for i in s.threads[at].items if !(i is .Ask { .. }) && !(i is .Helper(_))]
+    let all: Vec<gush.core.Item> = []
+    for n in 0..120 {
+        all.push(.You { text: "Question ${n + 1}: what about the sailing after that one, and does the same go for the way back?" })
+        for i in had { all.push(i.clone()) }
+    }
+    s.threads[at].items = move all
+}

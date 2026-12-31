@@ -16,7 +16,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 .SiteSettings => site_settings(s, mut v, room)
                 .AddProject => add_project(s, mut v, room)
                 .Settings => preferences(s, mut v, room)
-                .Welcome => welcome(s, mut v, room)
+                .Welcome => welcome(s, mut v, room, h)
                 .Threads => {
                     let lay = s.layout(w)
                     let full = s.panel_w(w)

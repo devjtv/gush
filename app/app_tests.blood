@@ -772,3 +772,10 @@ test "letters that aren't settled go when the caret moves" {
 test "dates another program wrote down can be anything" {
     assert !past_when(1_700_000_000_000, 1).is_empty() && !past_when(9_000_000_000_000, 1).is_empty()
 }
+
+test "themes with a scene begin with Blood" {
+    let all = scenic()
+    assert theme(all[0]).name == "Blood"
+    assert all.len() == THEMES - PLAIN
+    for i in PLAIN..THEMES { assert all.contains(i) }
+}

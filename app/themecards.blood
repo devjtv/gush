@@ -3,16 +3,44 @@ namespace gush
 
 priv const CARD_W: f32 = 116.0
 priv const CARD_H: f32 = 60.0
+priv const GROUP_NAME_H: f32 = 26.0
+priv const BETWEEN_GROUPS: f32 = 10.0
 /// The part of a small picture that's the sidebar.
 pub const SMALL_W: f32 = 68.0
 priv const SMALL_H: f32 = SMALL_W * SCENE_H / SIDE_W
 
-/// As many side by side as fit, four at most.
+priv fn side_by_side(room: f32) -> u64 { std.num.clamp(((room + 4.0) / (CARD_W + 10.0)).to_u64(), 1, 4) }
+
+/// How tall they all are together.
+pub fn cards_tall(room: f32) -> f32 {
+    let each = side_by_side(room)
+    let rows = (PLAIN + each - 1) / each + (THEMES - PLAIN + each - 1) / each
+    rows.to_f32() * (CARD_H + 32.0) + 2.0 * GROUP_NAME_H + BETWEEN_GROUPS
+}
+
+/// The plain colours, then the ones with a scene. As many side by side as fit, four at most.
 pub fn theme_cards(s: State, mut v: ui.View<Msg>, inward: f32, room: f32) {
-    let each = std.num.clamp(((room - inward + 4.0) / (CARD_W + 10.0)).to_u64(), 1, 4)
-    for r in 0..(THEMES + each - 1) / each {
-        v.row("themes$r", ui.Box { h: .Fixed { pt: CARD_H + 32.0 }, gap: 4.0, pad: ui.Insets { left: inward, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            for i in r * each..std.num.min(THEMES, (r + 1) * each) { card(s, mut v, i) }
+    let each = side_by_side(room - inward)
+    let base: Vec<u64> = [i for i in 0..PLAIN]
+    theme_group(s, mut v, "base", "Base themes", base, each, inward)
+    v.spacer("between", .Fixed { pt: 1.0 }, .Fixed { pt: BETWEEN_GROUPS })
+    theme_group(s, mut v, "scenic", "Scenic themes", scenic(), each, inward)
+}
+
+/// The ones with a scene as they're shown: Blood is first. Their numbers stay, since the app's icons go by them.
+pub fn scenic() -> Vec<u64> {
+    let first = theme_named("Blood")
+    let all: Vec<u64> = [first]
+    for i in PLAIN..THEMES { if i != first { all.push(i) } }
+    all
+}
+
+priv fn theme_group(s: State, mut v: ui.View<Msg>, key: str, says: str, all: Vec<u64>, each: u64, inward: f32) {
+    let name = v.style(ink(12.5, TEXT_MEDIUM, s.look.faint))
+    v.row("$key-name", ui.Box { h: .Fixed { pt: GROUP_NAME_H }, align: .Center, pad: ui.Insets { left: inward + 3.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v => v.text_box("t", says, .Hug, .Hug, name) }
+    for r in 0..(all.len() + each - 1) / each {
+        v.row("$key$r", ui.Box { h: .Fixed { pt: CARD_H + 32.0 }, gap: 4.0, pad: ui.Insets { left: inward, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            for i in r * each..std.num.min(all.len(), (r + 1) * each) { card(s, mut v, all[i]) }
         }
     }
 }

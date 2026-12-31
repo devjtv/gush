@@ -6,16 +6,21 @@ namespace gush
 pub fn State.welcome_steps(s: State) -> u64 { if s.agents().len() == 1 { 1 } else { 2 } }
 /// Four themes side by side.
 priv const WELCOME_W: f32 = 500.0
-/// Both steps are this tall, so nothing jumps between them.
-priv const STEP_H: f32 = 350.0
+/// The choice between light and dark, with the gap under it.
+priv const COLOURS_H: f32 = 50.0
+/// What's above and below the step, with some room to the window's edges.
+priv const AROUND_STEP: f32 = 190.0
 priv const AGENT_H: f32 = 44.0
 
 pub const COLOURS: [str; 3] = ["System", "Light", "Dark"]
 pub fn colours_of(at: u64) -> gush.core.Colours { match at { 0 => .System, 1 => .Light, _ => .Dark } }
 pub fn colours_at(s: State) -> u64 { match s.settings.colours { .System => 0, .Light => 1, .Dark => 2 } }
 
-pub fn welcome(s: State, mut v: ui.View<Msg>, width: f32) {
+pub fn welcome(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
     let l = s.look
+    // Both steps are this tall, so nothing jumps between them. In a low window it scrolls.
+    let tall = COLOURS_H + cards_tall(WELCOME_W)
+    let high = std.num.min(tall, height - AROUND_STEP)
     let bg = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
     let head = v.style(ink(24.0, TEXT_BOLD, l.ink))
     let small = v.style(ink(13.0, TEXT, l.quiet))
@@ -30,7 +35,7 @@ pub fn welcome(s: State, mut v: ui.View<Msg>, width: f32) {
             v.spacer("s1", .Fill, .Fixed { pt: 6.0 })
             v.text("more", if ask && none { "None is on this computer yet. You can add more later in Settings." } else if ask { "New threads start with it. You can pick another for any thread." } else { "You can change this later in Settings." }, small)
             v.spacer("s2", .Fill, .Fixed { pt: 20.0 })
-            v.col("body", ui.Box { h: .Fixed { pt: STEP_H } }) { mut v =>
+            v.scroll("body", ui.Box { h: .Fixed { pt: high } }) { mut v =>
                 if ask && none { for a in AGENTS { missing_row(s, mut v, a, WELCOME_W) } } else if ask { for i in 0..s.agents().len() { agent_row(s, mut v, i) } } else {
                     choices(l, mut v, "colours", COLOURS, colours_at(s), |i: u64| -> Msg { .SetColours(colours_of(i)) })
                     v.spacer("s3", .Fill, .Fixed { pt: 16.0 })
@@ -38,6 +43,7 @@ pub fn welcome(s: State, mut v: ui.View<Msg>, width: f32) {
                 }
             }
         }
+        v.spacer("s4", .Fill, .Fixed { pt: 16.0 })
         v.row("ways", ui.Box { w: .Fixed { pt: WELCOME_W }, h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
             if s.step > 0 { button(l, mut v, "back", "Back", false, l.sheet, .BackAStep) }
             v.space()

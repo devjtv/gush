@@ -948,9 +948,9 @@ if "--chat" in sys.argv:
         for n in list(os.environ):
             if n.upper() not in need and not (real == "Pi" and n.upper() == "OPENROUTER_API_KEY" and "openrouter/" in " ".join(sys.argv)): c.cdll.msvcrt._wputenv(n + "="); del os.environ[n]
     c.cdll.msvcrt._wputenv("PATH=" + here + ";" + os.environ["PATH"]); os.environ["PATH"] = here + ";" + os.environ["PATH"]
-themes = [a for a in sys.argv[4:] if a != "--busy"] if "--cost" in sys.argv else [None]
+themes = [a for a in sys.argv[4:] if a not in ("--busy", "--long")] if "--cost" in sys.argv else [None]
 for theme in themes:
-    if theme: print(theme); more[:] = ["--theme", theme] + ([] if "--busy" in sys.argv else ["--idle"])
+    if theme: print(theme); more[:] = ["--theme", theme] + ([] if "--busy" in sys.argv else ["--idle"]) + (["--long"] if "--long" in sys.argv else [])
     t = threading.Thread(target=work); t.start(); t.join()
 if "--chat" in sys.argv:
     t = threading.Thread(target=work); t.start(); t.join()
