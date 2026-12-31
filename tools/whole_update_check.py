@@ -20,7 +20,9 @@ class Page(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_): pass
 page = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page); threading.Thread(target=page.serve_forever, daemon=True).start()
 
-to = os.path.join(ROOT, "Programs", "Gush"); gush = os.path.join(to, "gush.exe"); store = os.path.join(ROOT, "data"); os.makedirs(store)
+to = os.path.join(ROOT, "Programs", "Gush"); gush = os.path.join(to, "gush.exe"); store = os.path.join(ROOT, "data"); os.makedirs(store); work = os.path.join(ROOT, "ferry"); os.makedirs(work)
+open(os.path.join(store, "settings.json"), "w").write('{"welcomed":true,"colours":"Dark","agent":"Claude"}')
+json.dump({"projects": [{"name": "ferry", "folder": work, "awake": True}]}, open(os.path.join(store, "desk.json"), "w"))
 env = {n: v for n, v in os.environ.items() if not n.startswith(("CLAUDE", "GUSH_")) and "KEY" not in n and "TOKEN" not in n}
 env.update(GUSH_DATA=store, GUSH_UPDATES="http://127.0.0.1:%d" % page.server_port)
 def run(*a): return subprocess.run([gush, *a], env=env, capture_output=True, text=True, encoding="utf-8", timeout=90, creationflags=0x08000000).stdout.strip()
@@ -45,7 +47,7 @@ try:
     block = c.create_unicode_buffer("\0".join("%s=%s" % x for x in env.items()) + "\0\0")
     ok("its window starts", k.CreateProcessW(os.path.join(to, "gush-window.exe"), None, None, None, False, 0x400, block, ROOT, c.byref(si), c.byref(pi)))
     began = time.time(); start = None; none = 0.0; last = began; swapped = False
-    while time.time() - began < 90:
+    while time.time() - began < 60:
         now = windows(desk); t = time.time()
         if start is None and now: start = now[0]; print("        window there after %.1f s" % (t - began))
         elif start and not now: none += t - last

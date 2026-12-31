@@ -337,6 +337,7 @@ project's own files (`core/project.blood` says which file wins). A new window in
   `holder/words.blood`, and `HOLDER` goes up. A new field with a default needs neither.
 - `checks "engine replaced"` replaces the engine 50 times while agents talk. `tools/live_check.py ... --chat --swap` does the window.
 - `.\build.ps1 release "What's new"` makes a release, and `tools/release.py` explains it.
+- `python tools/whole_update_check.py OLDER NEWER VERSION` does a whole update with two real packages on Windows, window and all.
 - `python tools/update_check.py out/gush.exe` goes forwards and back with made-up releases, and tries every download that can go wrong.
 
 ## Passwords
