@@ -79,6 +79,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         v.key(.Escape, ui.Mods {}, .CloseOver)
     }
+    give_letters(s, mut v)
 }
 
 /// How long the window says how large everything is, after someone changed that with the keys.

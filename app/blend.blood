@@ -103,5 +103,5 @@ pub fn State.has_beat(s: State) -> bool { s.live || !(s.blend is .None) || s.art
 pub fn State.any_working(s: State) -> bool {
     for t in s.threads { if t.status == .Working { return true } }
     for p in s.projects { if p.site.run is .Some(r) && r.status == .Working { return true } }
-    false
+    s.shows_updating()
 }

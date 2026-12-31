@@ -186,9 +186,13 @@ pub fn keep_picture(mut s: State, data: str) needs { std.sys.Fs } {
         s.send_look(folder_of, bytes.view_of())
         return
     }
-    let .Some(at) = s.project_in(folder_of) else { return }
+    if !folder_of.starts_with(PROJECT_PICTURE) { return }
+    let .Some(at) = s.project_keyed(folder_of[PROJECT_PICTURE.len()..folder_of.len()]) else { return }
     let bytes = std.sys.Fs.read_regular_bounded(from, MOST_PICTURE) catch { std.sys.IoError { .. } => std.bytes.Bytes.new() }
     let .Some(small) = small_picture(bytes.view_of()) else { s.menu = ProjectMenu { project: at, x: s.menu.x, y: s.menu.y, placed: true, note: "That file isn't a picture Gush can show. PNG, JPEG, SVG, WebP and ICO work." }; s.over = .Project; return }
+    s.choose_picture(at, "", std.enc.base64_str(small.view_of(), .Standard))
+    // On this computer it's a file of Gush's own.
+    if s.projects[at].folder.is_empty() { return }
     let folder = gush.link.join(data, "pictures")
     let to = gush.link.join(folder, "${std.enc.hex_str(std.crypto.sha256(small.view_of()))[0..24]}.png")
     let good = make_folder(folder)

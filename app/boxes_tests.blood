@@ -1,0 +1,16 @@
+namespace gush
+
+priv fn box_press_at(from: u64, upto: u64, clicks: u64) -> BoxPress { BoxPress { id: ui.Id.none(), from, upto, clicks, x: 10.0, y: 5.0, at_ns: 1_000, held: true } }
+
+test "dragging in a box selects letters, then whole words after two clicks, then everything" {
+    let text = std.bytes.of_str("one two three")
+    let t = text.view_of()
+    assert dragged(box_press_at(4, 4, 1), t, 9) == (4, 9) && dragged(box_press_at(4, 4, 1), t, 1) == (4, 1)
+    assert dragged(box_press_at(4, 7, 2), t, 5) == (4, 7) && dragged(box_press_at(4, 7, 2), t, 10) == (4, 13) && dragged(box_press_at(4, 7, 2), t, 1) == (7, 0)
+    assert dragged(box_press_at(4, 4, 3), t, 2) == (0, 13)
+}
+
+test "only a quick press at the same place goes on from the last one" {
+    let p = box_press_at(0, 0, 1)
+    assert goes_on(p, p.id, 12.0, 6.0, 400_000_000) && !goes_on(p, p.id, 19.0, 6.0, 400_000_000) && !goes_on(p, p.id, 12.0, 6.0, 900_000_000)
+}

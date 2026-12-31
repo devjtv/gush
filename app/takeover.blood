@@ -25,6 +25,9 @@ const LEFT_MS: u64 = 600_000
 priv const LOAD_MS: u64 = 25_000
 priv const WAIT_MS: u64 = 600_000
 priv const SHOW_MS: u64 = 6000
+/// How often the old window says that it's still there, and how long the new one does without.
+priv const BEAT_MS: u64 = 2000
+priv const SILENT_MS: u64 = 20_000
 priv const LATER_MS: u64 = 60_000
 /// The new one waits this long for the chats on screen, and this long with them drawn before it's seen.
 priv const FILL_MS: u64 = 4000
@@ -76,13 +79,13 @@ pub struct OnScreen {
 }
 
 /// The old window, on its way out.
-pub struct Leaving { pub folder: str, pub began_ms: u64, pub ready: u64 = 0, pub gone_ms: u64 = 0 }
+pub struct Leaving { pub folder: str, pub began_ms: u64, pub ready: u64 = 0, pub gone_ms: u64 = 0, pub beats: u64 = 0, pub beat_ms: u64 = 0 }
 
 @derive(Copy, Eq)
 pub enum Arrival { Loading, Ready, Unseen }
 
 /// The new window, before anyone sees it.
-pub struct Arriving { pub folder: str, pub from: WindowPlace, pub step: Arrival = .Loading, pub since_ms: u64 = 0, pub screen: OnScreen = OnScreen {} }
+pub struct Arriving { pub folder: str, pub from: WindowPlace, pub step: Arrival = .Loading, pub since_ms: u64 = 0, pub beat: str = "", pub beat_ms: u64 = 0, pub screen: OnScreen = OnScreen {} }
 
 pub struct Swap {
     /// The version that's in place on this computer now, and one that couldn't take over.
@@ -260,6 +263,13 @@ pub fn State.step_in(mut s: State, host: u64, data: str) -> Option<u64> needs { 
     if a.since_ms == 0 { a.since_ms = s.now_ms }
     // It was called off.
     if a.step != .Unseen && !(std.sys.Fs.exists(gush.link.join(a.folder, "old.json")) ?? false) { s.swap.over = true; return .Some(1) }
+    // The window before this one can be gone without a word, such as when someone closed it. Then this one leaves too: it would
+    // wait for ever, unseen but with an icon of its own.
+    if a.step != .Unseen {
+        let beat = note_in(a.folder, "beat")
+        if a.beat_ms == 0 || beat != a.beat { a.beat = beat; a.beat_ms = s.now_ms }
+        if s.now_ms > a.beat_ms + (if a.beat.is_empty() { WAIT_MS + LOAD_MS } else { SILENT_MS }) { std.sys.Fs.remove_tree(a.folder) ?? (); s.swap.over = true; return .Some(1) }
+    }
     match a.step {
         .Loading => if s.is_filled() || s.now_ms > a.since_ms + FILL_MS {
             if !write(gush.link.join(a.folder, "ready"), "${std.sys.Process.pid()}") { s.swap.over = true; return .Some(1) }
@@ -289,7 +299,8 @@ pub fn State.step_in(mut s: State, host: u64, data: str) -> Option<u64> needs { 
 
 /// One step of the old window. How soon it wants the next, in milliseconds.
 pub fn State.step_out(mut s: State, host: u64, data: str, env: Vec<str>) -> Option<u64> needs { Stand, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if s.swap.arriving is .Some(_) { return .None }
+    // One that leaves without ever having been seen starts nothing.
+    if s.swap.over || s.swap.arriving is .Some(_) { return .None }
     let .Some(l) = std.mem.take(mut s.swap.leaving) else {
         if s.now_ms > s.swap.looked_ms + 2000 { s.swap.looked_ms = s.now_ms; s.swap.placed = version_there(data) }
         let there = s.swap.placed
@@ -313,6 +324,7 @@ pub fn State.step_out(mut s: State, host: u64, data: str, env: Vec<str>) -> Opti
         s.swap.leaving = .Some(l)
         return .Some(10)
     }
+    if s.now_ms >= l.beat_ms + BEAT_MS { l.beat_ms = s.now_ms; l.beats += 1; let _ = write(gush.link.join(l.folder, "beat"), "${l.beats}") }
     if l.ready == 0 { l.ready = std.num.parse_u64(note_in(l.folder, "ready")) ?? 0 }
     if s.now_ms > l.began_ms + (if l.ready == 0 { LOAD_MS } else { WAIT_MS }) { s.not_now(l.folder); return .None }
     if l.ready > 0 && s.is_alone(STILL_MS) {

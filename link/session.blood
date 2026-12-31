@@ -71,6 +71,7 @@ pub fn Session.ask(mut s: Session, message: ToEngine) {
         .Past { .. } => if s.ready && s.level >= 9 { s.put(message) },
         .Files { .. } | .Skills { .. } => if s.ready && s.level >= 16 { s.put(message) },
         .Machine => if s.ready && s.level >= 20 { s.put(message) },
+        .ProjectPicture { .. } => if s.ready && s.level >= 22 { s.put(message) },
         .Find { .. } | .Fetch { .. } => if s.ready && s.level >= 19 { s.put(message) },
         .Computer { .. } => if s.ready && s.level >= 17 { s.put(message) },
         .Account { .. } => if s.ready && s.level >= 10 { s.put(message) },

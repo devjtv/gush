@@ -118,6 +118,9 @@ priv fn pose(mut s: State, screen: str) {
         "holds" => { s.page = .AddProject; s.holds = .Some(("C:\\Sites", 12)) }
         "updated" => { s.updates.mine = ["Updates take over again by themselves. Opening the Computers page used to hold them up.", "Threads show a small sign for what they're doing"]; s.updates.said = .Some(Told { version: gush.core.VERSION, done: true, until_ms: s.now_ms + 60_000 }) }
         "update" => { s.page = .Settings; s.open_row = "news"; s.updates.newest = gush.core.next_version(gush.core.VERSION); s.updates.news = [gush.core.WhatsNew { version: s.updates.newest.clone(), lines: ["Gush keeps itself up to date", "Threads show a small sign for what they're doing, and nothing when they're quiet"] }] }
+        "update-check" => { s.page = .Settings; s.updates.newest = gush.core.VERSION.clone() }
+        "update-checks" => { s.page = .Settings; s.updates.doing = .Looking }
+        "update-busy" => { s.page = .Settings; s.updates.newest = gush.core.next_version(gush.core.VERSION); s.updates.doing = .Getting }
         "update-asks" | "update-later" | "update-works" | "update-failed" => {
             s.settings.updates = .AskMe
             s.updates.can = true

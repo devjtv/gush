@@ -130,21 +130,27 @@ pub fn State.say_updated(mut s: State, from: str) {
     s.updates.next_ms = s.now_ms
 }
 
+/// Whether something on the screen moves because of an update: the button in the settings, or the card.
+pub fn State.shows_updating(s: State) -> bool {
+    let works = s.updates.doing == .Getting || s.is_placed() && s.swap.now
+    s.page == .Settings && (works || s.updates.doing == .Looking) || works && s.updates.asked
+}
+
 pub fn State.update_line(s: State) -> str {
     let u = s.updates
     match u.doing {
-        .Looking => return "Looking for a newer one…"
+        .Looking => return "Checking for updates…"
         .Getting => return "Downloading ${u.newest}…"
         .Nothing => {}
     }
     if s.is_placed() {
         let why = s.in_the_way()
-        return if !why.is_empty() { "${s.swap.placed} is here, and waits because $why." } else if s.swap.missed { "${s.swap.placed} is here, but its window didn't come up. Gush tries again in a minute." }
-            else { "${s.swap.placed} is here. It takes over when you pause for a moment." }
+        return if !why.is_empty() { "${s.swap.placed} is ready, and waits because $why." } else if s.swap.missed { "${s.swap.placed} is ready, but its window didn't come up. Gush tries again in a minute." }
+            else { if s.swap.now { "Everything stays open, and your agents carry on." } else { "${s.swap.placed} is ready. Gush updates when you pause for a moment." } }
     }
     if !u.trouble.is_empty() { return u.trouble.clone() }
     if s.has_newer() { return if u.can { "${u.newest} is out" } else { "${u.newest} is out. This one was built here, so it doesn't change itself." } }
-    if u.newest.is_empty() { "" } else { "This is the newest" }
+    if u.newest.is_empty() { "" } else { "Gush is up to date" }
 }
 
 /// The rows about it in the settings.
@@ -154,7 +160,6 @@ pub fn update_rows(s: State, mut v: ui.View<Msg>, room: f32) {
     let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
     let small = v.style(ink(12.5, TEXT, l.faint))
     let line = s.update_line()
-    let busy = u.doing != .Nothing || s.is_placed()
     let news: Vec<str> = if s.has_newer() { gush.core.all_lines(u.news) } else { u.mine.clone() }
     let open = s.open_row == "news" && !news.is_empty()
     v.row("version", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 56.0 }, align: .Center, gap: BUTTON_GAP, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
@@ -163,9 +168,11 @@ pub fn update_rows(s: State, mut v: ui.View<Msg>, room: f32) {
             if !line.is_empty() { v.text("s", fit(mut v, line, ui.Font.sized(12.5, TEXT), room - 200.0), small) }
         }
         if !news.is_empty() { button(l, mut v, "news", if open { "Hide what's new" } else { "What's new" }, false, l.sheet, .OpenRow("news")) }
-        if s.is_placed() { button(l, mut v, "now", "Switch now", true, l.sheet, .SwitchNow) }
-        else if s.has_newer() && u.can && !busy { button(l, mut v, "get", "Update now", true, l.sheet, .GetUpdate) }
-        else if !busy { button(l, mut v, "look", "Look now", false, l.sheet, .LookForUpdate) }
+        if u.doing == .Looking { busy_button(s, mut v, "looks", "Checking") }
+        else if u.doing == .Getting || s.is_placed() && s.swap.now { busy_button(s, mut v, "works", "Updating") }
+        else if s.is_placed() { button(l, mut v, "now", "Update now", true, l.sheet, .SwitchNow) }
+        else if s.has_newer() && u.can { button(l, mut v, "get", "Update now", true, l.sheet, .GetUpdate) }
+        else { button(l, mut v, "look", "Check for updates", false, l.sheet, .LookForUpdate) }
     }
     if open {
         v.col("lines", ui.Box { w: .Fixed { pt: room }, gap: 5.0, pad: ui.Insets { left: ROW_PAD, top: 0.0, right: ROW_PAD, bottom: 10.0 } }) { mut v =>

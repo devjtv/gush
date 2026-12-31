@@ -80,6 +80,9 @@ pub struct State {
     pub carry: Option<Carry> = .None
     /// A line between chats is being dragged, how often that began or ended, and which one was taken last and when.
     pub split_held: bool = false
+    /// The last press in a small text box.
+    pub box_press: Option<BoxPress> = .None
+    pub box_lines: Vec<BoxLine> = []
     pub split_n: u64 = 0
     pub split_last: Option<(u64, u64)> = .None
     /// How far above its end each chat was when it left the screen.

@@ -188,6 +188,18 @@ pub fn pick_logo(at: LogoPlace, word: str) -> (str, str) needs { std.sys.Fs } fa
     keep_logo(at.data, path)?
 }
 
+/// A picture for a project here that was chosen at another computer.
+fn Hub.take_logo(mut h: Hub, conn: u64, folder: str, data: str) needs { std.sys.Fs, std.sys.Clock } {
+    let at = h.lists.list.project_at(folder) ?? return
+    let bytes = if data.len() > gush.core.MOST_LOOK { [] } else { std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { std.Malformed { .. } => [] } }
+    let to = gush.link.join(gush.link.join(h.data, "pictures"), "${std.enc.hex_str(std.crypto.sha256(bytes.view_of()))[0..24]}.png")
+    let good = bytes.len() > 8 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' && (try std.sys.Fs.make_dir_all(gush.link.join(h.data, "pictures"))).is_ok() && (try std.sys.Fs.write_atomic(to, bytes.view_of())).is_ok()
+    if !good { h.say(conn, .Problem { thread: "", text: "That picture couldn't be kept for ${h.lists.list.projects[at].name}." }); return }
+    h.lists.list.projects[at].picture = to
+    h.picture_changed(folder)
+    h.list_changed(h.lists.list.projects[at].folder.clone())
+}
+
 /// Which picture a project shows, in words.
 pub fn logo_said(folder: str, picture: str) -> str needs { std.sys.Fs } {
     if picture == gush.core.ITS_LETTERS { return "the letters of its name" }

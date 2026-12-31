@@ -1,0 +1,127 @@
+namespace gush
+
+// Selecting with the mouse in the small text boxes: names, searches, addresses. Blood puts the caret where they're pressed
+// and does the rest only by keyboard. The box for messages is Gush's own and has its own rules, in writing.blood.
+
+/// A press in a text box: which one, and what it chose there. `from` and `upto` are the same for a single click.
+@derive(Copy)
+pub struct BoxPress { id: ui.Id, from: u64, upto: u64, clicks: u64, x: f32, y: f32, at_ns: u64, held: bool }
+
+/// What's chosen when a press at `from..upto` has been dragged to `at`: where it began, and where the caret is. After two
+/// clicks it goes on by whole words.
+fn dragged(p: BoxPress, text: [u8], at: u64) -> (u64, u64) {
+    if p.clicks >= 3 { return (0, text.len) }
+    if p.clicks < 2 { return (p.from, at) }
+    if at < p.from { (p.upto, ui.edit_run(text, 0, text.len, at).0) }
+    else if at > p.upto { (p.from, ui.edit_run(text, 0, text.len, ui.edit_step(text, 0, text.len, at, false, .Grapheme)).1) }
+    else { (p.from, p.upto) }
+}
+
+/// Whether a press at this place and time goes on from the one before it.
+fn goes_on(before: BoxPress, id: ui.Id, x: f32, y: f32, now_ns: u64) -> bool {
+    before.id == id && now_ns >= before.at_ns && now_ns - before.at_ns < 450_000_000 && std.f32.abs(before.x - x) <= 4.0 && std.f32.abs(before.y - y) <= 4.0
+}
+
+/// The words in a box.
+priv fn words_of(w: ui.Scene<Msg>, id: ui.Id) -> Vec<u8> {
+    for f in w.slab.v.fields {
+        if f.id != id || f.value_len == 0 { continue }
+        for m in w.slab.v.decl.marks {
+            if m.node == f.node && m.value_len == f.value_len { return std.bytes.of_str(std.text.from_utf8_lossy(w.slab.v.decl.bytes.view_of()[m.value_at.to_u64()..(m.value_at + m.value_len).to_u64()])) }
+        }
+    }
+    []
+}
+
+/// The place in a box's words that's nearest to the pointer.
+priv fn place_at(w: ui.Scene<Msg>, id: ui.Id, x: f32) -> Option<u64> {
+    for f in w.slab.v.fields {
+        if f.id != id { continue }
+        if f.value_len == 0 { return .Some(0) }
+        for d in w.routing.displayed.fields {
+            if d.target.owner.key != id.bits { continue }
+            let from = f.first_stop.to_u64()
+            let upto = from + f.stop_count.to_u64()
+            if upto > w.slab.v.field_stops.len() || from == upto { return .None }
+            let stops = [(w.slab.v.field_stops[i].byte, w.slab.v.field_stops[i].x) for i in from..upto]
+            return .Some(nearest(stops.view_of(), x - d.text_rect.x - d.slide_dx))
+        }
+    }
+    .None
+}
+
+/// A box's words and where each letter ends. Blood only measures the boxes it's given itself, and else takes all letters for
+/// equally wide.
+pub struct BoxLine { id: ui.Id, size: f32, face: u8, line: ui.TextField }
+
+/// Measures the boxes on the screen that changed. True when there were any, so they have to be drawn once more.
+pub fn State.learn_boxes(mut s: State, w: ui.Scene<Msg>, host: u64) -> bool needs { ui.WindowHost } {
+    let kept: Vec<BoxLine> = []
+    let new = false
+    for f in w.slab.v.fields {
+        if !(f.kind is .SingleLine) || f.value_len == 0 { continue }
+        let font = w.slab.v.decl.font[f.node.to_u64()]
+        let text = std.text.from_utf8_lossy(words_of(w, f.id).view_of())
+        if s.box_lines.find_index({ b => b.id == f.id && b.size == font.effective_pt() && b.face == font.face && b.line.value == text }) is .Some(i) { kept.push(s.box_lines[i].clone()); continue }
+        let line = ui.TextField {}
+        line.set(text)
+        // Blood moves a long line along by itself, so here it lies flat.
+        line.layout(host, ui.FieldFont { size: font.effective_pt(), face: font.face }, 1_000_000.0)
+        kept.push(BoxLine { id: f.id, size: font.effective_pt(), face: font.face, line })
+        new = true
+    }
+    s.box_lines = kept
+    new
+}
+
+/// Tells Blood where the letters are, once everything's drawn.
+pub fn give_letters(s: State, mut v: ui.View<Msg>) {
+    for i in 0..v.fields.len() {
+        if v.fields[i].stop_count > 0 || v.fields[i].value_len == 0 { continue }
+        let id = v.fields[i].id
+        for b in s.box_lines {
+            if b.id != id || b.line.value.len() != v.fields[i].value_len.to_u64() { continue }
+            v.fields[i].first_stop = v.field_stops.len().to_u32()
+            v.fields[i].stop_count = b.line.append_stops(mut v.field_stops)
+        }
+    }
+}
+
+/// Whether the pointer is on this box.
+priv fn on_box(w: ui.Scene<Msg>, id: ui.Id, x: f32, y: f32) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// Selects what was dragged over. `was` is what was selected before this press, for a click with Shift. True when something
+/// changed.
+pub fn follow_box(mut w: ui.Scene<Msg>, mut s: State, went_down: Option<ui.engine.HostEvent>, let_go: bool, was: Option<(ui.Id, u64)>) -> bool {
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let now = w.eph.caret
+    if went_down is .Some(e) {
+        s.box_press = if now is .Some(c) && on_box(w, c.field, x, y) {
+            let at = c.at.to_u64()
+            let clicks: u64 = if s.box_press is .Some(b) && goes_on(b, c.field, x, y, e.t_ns) { b.clicks % 3 + 1 } else { 1 }
+            let p = BoxPress { id: c.field, from: at, upto: at, clicks, x, y, at_ns: e.t_ns, held: true }
+            if ui.engine.mac_mods(e.mods).shift && was is .Some(b) && b.0 == c.field { p.from = b.1; p.clicks = 1 }
+            else if clicks == 2 {
+                let text = words_of(w, c.field)
+                let (from, upto) = ui.edit_run(text.view_of(), 0, text.len(), at)
+                p.from = from
+                p.upto = upto
+            }
+            .Some(p)
+        } else { .None }
+    }
+    let .Some(p) = s.box_press else { return false }
+    if !p.held { return false }
+    if let_go { let done = p; done.held = false; s.box_press = .Some(done) }
+    // Something else took the keyboard, such as a menu.
+    if !(now is .Some(c) && c.field == p.id) { s.box_press = .None; return false }
+    let at = place_at(w, p.id, x) ?? return false
+    let text = words_of(w, p.id)
+    // A click that didn't move chose its place already.
+    if p.clicks == 1 && p.from == p.upto && std.f32.abs(x - p.x) < 2.0 && w.eph.selection.is_none() { return false }
+    let (from, to) = dragged(p, text.view_of(), std.num.min(at, text.len()))
+    if from == to { w.eph.caret_to(p.id, to.to_u32()) } else { w.eph.select(p.id, from.to_u32(), to.to_u32()) }
+}

@@ -923,6 +923,15 @@ priv fn chosen_picture(mut w: Window, p: Place, found: str) needs { Everything }
         while !came && std.sys.Clock.now() < until { for m in w.client.wait(50_000_000) { if m is .Logo { logo } && logo.folder == p.work { came = logo.data == wanted } } }
         make_sure(came, "the picture '$picture' never came")?
     }
+    // One that comes from another computer. Something that's no picture changes nothing.
+    let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAfbLI3wAAAABJRU5ErkJggg=="
+    w.client.ask(.ProjectPicture { folder: p.work.clone(), data: "bm9wZSwgbm90IGEgcGljdHVyZQ==" })
+    w.client.ask(.ProjectPicture { folder: p.work.clone(), data: dot.clone() })
+    let shows = false
+    let last = std.sys.Clock.now() + 15 * SECOND
+    while !shows && std.sys.Clock.now() < last { for m in w.client.wait(50_000_000) { if m is .Logo { logo } && logo.folder == p.work { shows = logo.data == dot } } }
+    make_sure(shows, "a picture from another computer never came")?
+    w.client.ask(.List { ask: .Project { project: gush.core.ListedProject { folder: p.work.clone(), name: "work", awake: true } } })
     std.sys.Fs.remove(gush.link.join(p.work, "mine.svg")) ?? ()
 }
 

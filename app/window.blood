@@ -32,6 +32,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
             let (slot, name) = FONT_FILES[0]
             let _ = sh.font(slot, "${s.art.folder}/fonts/$name.ttf", 0)
             s.widths = Widths {}
+            s.box_lines = []
             w.invalidate()
         }
         // A menu opens where the pointer is.
@@ -47,6 +48,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
             // A jump to a part that wasn't drawn: that comes first, so nothing empty is ever shown.
             if see_blocks(w, mut s) { w.invalidate(); let _ = w.step_host_with(s, mut sh, draw); keep_in_view(mut w, mut s, mut talks); let _ = see_blocks(w, mut s) }
         }
+        if s.learn_boxes(w, sh.host_handle()) { w.invalidate(); let _ = w.step_host_with(s, mut sh, draw) }
         let active = w.wants_frame()
         let wait = if active { calm_wait(std.sys.Clock.now() - used_at, sh.host_handle()) } else { 0 }
         // One more when everything has come to rest, or the screen keeps asking for frames.
@@ -60,15 +62,19 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         if cursor == .Text && on_link { cursor = .Pointer } else { on_link = false }
         if cursor != was_cursor { let _ = ui.WindowHost.set_cursor(sh.host_handle(), cursor.raw()); was_cursor = cursor }
         for i in 0..32 { events.set(i, nothing) }
+        let was_chosen: Option<(ui.Id, u64)> = if w.eph.selection is .Some(c) { .Some((c.field, c.anchor.to_u64())) } else if w.eph.caret is .Some(c) { .Some((c.field, c.at.to_u64())) } else { .None }
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
         if !sh.poll_inputs_with(16, mut into, mut w, mut s, ui.OutlineText {}, draw, on) { return }
         // Whoever holds a button down is busy with the window, also without moving.
         if (w.eph.pointer_x, w.eph.pointer_y) != was_at || !(w.eph.press.is_none()) && std.sys.Clock.now() - used_at < 60_000_000_000 { s.swap.used_ms = std.num.max(s.swap.used_ms, s.now_ms) }
         if (w.eph.pointer_x, w.eph.pointer_y) != was_at { was_at = (w.eph.pointer_x, w.eph.pointer_y); if mark_pointed(w, mut s) { w.invalidate() } }
-        if follow_pick(mut w, mut s, sh.host_handle()) { w.invalidate() }
-        for i in 0..32 { let k = events.get(i).kind; if k != 0 && k != ui.engine.EV_TICK { used_at = std.sys.Clock.now(); break } }
+        let went_down: Option<ui.engine.HostEvent> = .None
+        for i in 0..32 { let e = events.get(i); if e.kind == ui.engine.EV_DOWN && (e.mods >> ui.engine.BUTTON_SHIFT) & 3 == 0 { went_down = .Some(e) } }
         let let_go = false
         for i in 0..32 { if events.get(i).kind == BUTTON_UP { let_go = true } }
+        if follow_box(mut w, mut s, went_down, let_go, was_chosen) { w.invalidate() }
+        if follow_pick(mut w, mut s, sh.host_handle()) { w.invalidate() }
+        for i in 0..32 { let k = events.get(i).kind; if k != 0 && k != ui.engine.EV_TICK { used_at = std.sys.Clock.now(); break } }
         if follow_tab(w, mut s, pressed, let_go) || follow_carry(w, mut s, pressed, let_go) { w.invalidate() }
         for i in 0..32 { let e = events.get(i); if e.kind == ui.engine.EV_DOWN && (e.mods >> ui.engine.BUTTON_SHIFT) & 3 == 2 { ui.dispatch_with(mut w, mut s, middle_press(w, s), draw, on) } }
         if follow_move(mut w, mut s, mut pressed, let_go) { w.invalidate() }

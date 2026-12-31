@@ -218,7 +218,10 @@ pub fn logo(s: State, mut v: ui.View<Msg>, key: str, at: u64, size: f32) {
     let l = s.look
     let p = s.projects[at]
     let round = size * 7.0 / 30.0
-    let .Some((n, tone)) = s.art.logos.find(if p.folder.is_empty() && !p.places.is_empty() { "${p.places[0].on}:${p.places[0].folder}" } else { p.folder.clone() }) else {
+    // Its own first. One without a logo here can have it on another computer.
+    let found: Option<(u64, Tone)> = if p.folder.is_empty() { .None } else { s.art.logos.find(p.folder) }
+    if p.folder.is_empty() || p.picture != gush.core.ITS_LETTERS { for x in p.places { if found is .None { found = s.art.logos.find("${x.on}:${x.folder}") } } }
+    let .Some((n, tone)) = found else {
         let tile = v.style(ui.Style { bg: .Some(l.tint(l.ground, 0.10)), radius: round })
         let text = v.style(ink(if size > 24.0 { 12.0 } else { 8.5 }, TEXT_BOLD, l.quiet))
         v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: tile }) { mut v => v.text_box("t", gush.core.letters(p.name), .Hug, .Hug, text); v.decorative() }

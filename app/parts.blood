@@ -147,6 +147,17 @@ pub fn button(l: Look, mut v: ui.View<Msg>, key: str, label: str, strong: bool, 
     }
 }
 
+/// A button whose work is being done: it says so, moves, and can't be pressed.
+pub fn busy_button(s: State, mut v: ui.View<Msg>, key: str, label: str) {
+    let l = s.look
+    let box = v.style(ui.Style { radius: 8.0, bg: .Some(l.tint(l.sheet, 0.05)) })
+    let text = v.style(ink(13.0, TEXT_MEDIUM, l.quiet))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(13.0, 0.0), style: box }) { mut v =>
+        mark(s, mut v, "m", .Working, 32.0)
+        v.text_box("t", label, .Hug, .Hug, text)
+    }
+}
+
 /// A button that's only words until you point at it, for things used now and then.
 pub fn quiet_button(l: Look, mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let over = v.hover_within(v.scope_id().child(key))

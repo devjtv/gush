@@ -17,6 +17,50 @@ pub struct ProjectMenu {
     pub note: str = ""
 }
 
+/// What `picture_for` begins with when it's about a project. Its key comes after that.
+pub const PROJECT_PICTURE: str = "project:"
+
+/// A picture for a project on another computer that still has to go there. With `data` it's a file, and else `word` says it.
+pub struct FarPicture { pub folder: str, pub word: str, pub data: str }
+
+/// What was chosen for its picture. A project that's only on another computer has that written down there.
+fn State.picture_of(s: State, at: u64) -> str {
+    let p = s.projects[at]
+    if !p.folder.is_empty() || p.places.is_empty() { return p.picture.clone() }
+    let c = s.computers.find_index({ c => c.name == p.places[0].on }) ?? return ""
+    if c == 0 { return "" }
+    for x in s.far[c - 1].projects { if x.folder == p.places[0].folder { return x.picture.clone() } }
+    ""
+}
+
+/// Someone chose what a project looks like. That goes for every computer it's on. One that's away hears it when it's back.
+pub fn State.choose_picture(mut s: State, at: u64, word: str, data: str) {
+    if !s.projects[at].folder.is_empty() && data.is_empty() { s.projects[at].picture = word.clone() }
+    for x in s.projects[at].places.clone() {
+        let c = s.computers.find_index({ c => c.name == x.on }) ?? continue
+        if c == 0 || s.computers[c].gone { continue }
+        s.far[c - 1].pictures.retain({ p => p.folder != x.folder })
+        s.far[c - 1].pictures.push(FarPicture { folder: x.folder.clone(), word: word.clone(), data: data.clone() })
+    }
+}
+
+/// Sends what waits for this computer.
+pub fn State.send_far_pictures(mut s: State, c: u64) {
+    for p in std.mem.take(mut s.far[c - 1].pictures) {
+        // One that can't take a file yet gets it once it's up to date.
+        if !p.data.is_empty() {
+            if s.far[c - 1].level < TAKES_PICTURES { s.far[c - 1].pictures.push(p.clone()) } else { s.ask_on(c, .ProjectPicture { folder: p.folder.clone(), data: p.data.clone() }) }
+            continue
+        }
+        let k = s.far[c - 1].projects.find_index({ x => x.folder == p.folder }) ?? continue
+        if s.far[c - 1].projects[k].picture == p.word { continue }
+        s.far[c - 1].projects[k].picture = p.word.clone()
+        let project = s.far[c - 1].projects[k].clone()
+        s.tell_far_project(c, project)
+    }
+}
+
+priv const TAKES_PICTURES: u64 = 22
 priv const MENU_W: f32 = 236.0
 priv const MENU_ROW: f32 = 32.0
 
@@ -27,11 +71,10 @@ fn State.project_lines(s: State, at: u64) -> Vec<MenuLine> {
     let p = s.projects[at]
     let out: Vec<MenuLine> = [MenuLine { does: .NewIn(at), icon: "plus", says: "New thread" }, MenuLine { does: .ProjectDo(.Rename), icon: "pencil", says: "Rename" }]
     let remove = MenuLine { does: .ProjectDo(.Remove), icon: "x", says: if s.menu.sure { "Click again, its files stay" } else { "Remove from Gush" }, bad: s.menu.sure }
-    // On another computer only, there's no list here that could keep its name.
-    if p.folder.is_empty() { return [out[0].clone(), remove] }
+    let picture = s.picture_of(at)
     if s.chooses || !s.live { out.push(MenuLine { does: .ProjectDo(.Picture), icon: "upload", says: "Choose a picture" }) }
-    if !p.picture.is_empty() { out.push(MenuLine { does: .ProjectDo(.Found), icon: "undo-2", says: "Use the logo in its folder" }) }
-    if p.picture != gush.core.ITS_LETTERS { out.push(MenuLine { does: .ProjectDo(.Letters), icon: "type", says: "Use its letters, ${gush.core.letters(p.name)}" }) }
+    if !picture.is_empty() { out.push(MenuLine { does: .ProjectDo(.Found), icon: "undo-2", says: "Use the logo in its folder" }) }
+    if picture != gush.core.ITS_LETTERS { out.push(MenuLine { does: .ProjectDo(.Letters), icon: "type", says: "Use its letters, ${gush.core.letters(p.name)}" }) }
     let rows = s.listed_projects()
     if rows.find_index({ r => r == at }) is .Some(i) {
         if i > 0 { out.push(MenuLine { does: .ProjectDo(.Up), icon: "arrow-up", says: "Move up" }) }
@@ -50,9 +93,9 @@ pub fn State.project_do(mut s: State, what: ProjectDo) {
         .Rename => { s.menu.name = .Some(s.projects[at].name.clone()); s.to_field = true; return }
         .Save => if s.menu.name is .Some(text) && !text.trim().is_empty() { s.projects[at].name = text.trim().clone() }
         // The answer comes later, and the list may have changed by then.
-        .Picture => if !s.choosing { s.picture_for = s.projects[at].folder.clone(); s.ask_file = .Some(NEW_ONE) }
-        .Letters => s.projects[at].picture = gush.core.ITS_LETTERS.clone()
-        .Found => s.projects[at].picture = ""
+        .Picture => if !s.choosing { s.picture_for = "$PROJECT_PICTURE${s.projects[at].key()}"; s.ask_file = .Some(NEW_ONE) }
+        .Letters => s.choose_picture(at, gush.core.ITS_LETTERS, "")
+        .Found => s.choose_picture(at, "", "")
         .Sleep => s.projects[at].awake = false
         .Up => s.step_project(at, true)
         .Down => s.step_project(at, false)

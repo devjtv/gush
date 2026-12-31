@@ -357,3 +357,34 @@ test "one of another computer's projects is picked from what's there" {
     update(mut s, .PlaceIt)
     assert s.commands.len() == 2 && s.commands[1][2] == "~/other"
 }
+
+test "a project that's only on another computer has the whole menu, and its picture is kept there" {
+    let s = with_hub()
+    s.live = true
+    s.chooses = true
+    s.take_far("hub", .Ready { old: false, level: 22 })
+    from_hub(mut s, gush.core.ListNews { whole: true, projects: [named_there("/home/me/pier", "pier"), named_there("/home/me/ferry", "ferry")] })
+    let pier = s.projects.find_index({ p => p.name == "pier" }) ?? 99
+    s.projects[pier].awake = true
+    let says = [l.says.clone() for l in s.project_lines(pier)]
+    for want in ["New thread", "Rename", "Choose a picture", "Use the logo in its folder", "Use its letters, PI", "Put to sleep", "Remove from Gush"] { assert says.contains(want) }
+    s.far[0].asks = []
+    update(mut s, .ShowProject(pier))
+    update(mut s, .ProjectDo(.Letters))
+    s.send_far()
+    let sent = projects_sent(s)
+    assert sent.len() == 1 && sent[0].folder == "/home/me/pier" && sent[0].picture == gush.core.ITS_LETTERS && s.picture_of(pier) == gush.core.ITS_LETTERS
+    // One that's on both gets it in both places.
+    update(mut s, .ShowProject(0))
+    update(mut s, .ProjectDo(.Letters))
+    s.send_far()
+    assert s.projects[0].picture == gush.core.ITS_LETTERS && projects_sent(s).any({ p => p.folder == "/home/me/ferry" && p.picture == gush.core.ITS_LETTERS })
+    // A picture waits for a computer that can't take one yet.
+    s.far[0].level = 21
+    s.choose_picture(pier, "", "abc")
+    s.send_far()
+    assert !s.far[0].asks.any({ a => a is .ProjectPicture { .. } })
+    s.far[0].level = 22
+    s.send_far()
+    assert s.far[0].asks.any({ a => a is .ProjectPicture { folder, data } && folder == "/home/me/pier" && data == "abc" }) && s.far[0].pictures.is_empty()
+}

@@ -77,7 +77,7 @@ test "someone who wants the new one gets it, or hears why not" {
     s.swap.placed = "99.0.0"
     s.over = .Search
     update(mut s, .SwitchNow)
-    assert s.is_alone(700) && s.update_line().contains("when you pause")
+    assert s.is_alone(700) && s.update_line().starts_with("Everything stays open")
     s.threads[0].sending = ["m1"]
     assert !s.is_alone(700) && s.update_line().contains("because a message is on its way")
     s.threads[0].sending = []
@@ -163,4 +163,19 @@ test "what was left open for a long time doesn't hold an update back, half-typed
     s.page = .Threads
     s.naming_thread = .Some((s.threads[0].id.clone(), "Low"))
     assert !s.is_alone(4000)
+}
+
+test "the button's ring turns while it checks and updates" {
+    let s = shared_window()
+    s.page = .Settings
+    for t in mut s.threads { t.status = .Idle }
+    for p in mut s.projects { p.site.run = .None }
+    let still = s.any_working()
+    s.updates.doing = .Looking
+    assert !still && s.any_working() && s.update_line() == "Checking for updates…"
+    s.updates.doing = .Nothing
+    s.swap.placed = gush.core.next_version(gush.core.VERSION)
+    assert !s.any_working()
+    update(mut s, .SwitchNow)
+    assert s.any_working() && s.swap.now
 }

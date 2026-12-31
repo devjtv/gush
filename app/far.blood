@@ -17,6 +17,8 @@ pub struct FarEngine {
     /// Its projects as it last said.
     pub projects: Vec<gush.core.ListedProject> = []
     pub sent: Vec<(str, u64)> = []
+    /// Pictures for its projects that still have to go there.
+    pub pictures: Vec<FarPicture> = []
     pub count: u64 = 0
     pub watched: Vec<str> = []
     /// How full the plans there are, once a thread there was on screen.
@@ -266,13 +268,18 @@ priv fn State.send_far_names(mut s: State, c: u64) {
             if s.far[c - 1].projects[k].name == name { continue }
             s.far[c - 1].projects[k].name = name
             let project = s.far[c - 1].projects[k].clone()
-            s.far[c - 1].count += 1
-            let count = s.far[c - 1].count
-            s.far[c - 1].sent = [(y.0.clone(), y.1) for y in s.far[c - 1].sent if y.0 != x.folder]
-            s.far[c - 1].sent.push((x.folder.clone(), count))
-            s.ask_on(c, .List { ask: .Project { project }, change: count })
+            s.tell_far_project(c, project)
         }
     }
+}
+
+/// Changes a project in the list on another computer.
+fn State.tell_far_project(mut s: State, c: u64, project: gush.core.ListedProject) {
+    s.far[c - 1].count += 1
+    let count = s.far[c - 1].count
+    s.far[c - 1].sent = [(y.0.clone(), y.1) for y in s.far[c - 1].sent if y.0 != project.folder]
+    s.far[c - 1].sent.push((project.folder.clone(), count))
+    s.ask_on(c, .List { ask: .Project { project: project.clone() }, change: count })
 }
 
 // What goes out
@@ -300,6 +307,7 @@ pub fn State.send_far(mut s: State) {
             s.ask_on(c, .List { ask: .Thread { thread: mine }, change: n })
         }
         s.send_far_names(c)
+        s.send_far_pictures(c)
         let want: Vec<str> = []
         for p in 0..s.projects.len() { if !s.is_asleep(p) { let f = s.folder_on(p, c); if !f.is_empty() { want.push(f) } } }
         if want == s.far[c - 1].watched { continue }

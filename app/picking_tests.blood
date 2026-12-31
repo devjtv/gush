@@ -58,6 +58,9 @@ test "a double press takes the word, also right behind it" {
 
 test "projects come before threads in the search" {
     let s = sample(Look.graphite())
+    // Before anything is typed there are only the things to do.
+    assert s.hits().len() == 5 && s.hits().all({ h => h.thread is .None && h.project is .None })
+    s.query = "o"
     let hits = s.hits()
     let first = hits.find_index({ h => h.thread is .Some(_) }) ?? 0
     assert first > 0 && hits[0].note.starts_with("Project")

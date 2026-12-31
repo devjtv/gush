@@ -12,6 +12,8 @@
         --chat --tabs                                                       tabs: opening, going to, dragging, naming and closing them, and still there next time
         --chat --splits                                                     chats beside and below each other: dragging them there, and the lines between them
         --chat --four                                                       what it costs when one chat writes, and when four beside each other do
+        --chat --fields                                                     selecting, copying and replacing words in a small text box
+        --chat --left                                                       the old window goes away in the middle of an update: nothing may stay behind
         --chat --menu                                                       a project's own menu: name, picture and letters
         --chat --models                                                     choosing from 450 models, by hand and by typing
         --chat --writing                                                    a message of many lines, and messages that wait
@@ -181,6 +183,8 @@ def work():
             elif "--looks" in sys.argv: looks(hwnd, shot, click, text, key)
             elif "--find" in sys.argv: finding(hwnd, shot, click, text, key)
             elif "--empty" in sys.argv: shot("e%d-no-projects" % len(chats)); chats.append(1)
+            elif "--fields" in sys.argv: fields(hwnd, shot, click, drag, text, key)
+            elif "--left" in sys.argv: left_over(hwnd, text)
             elif "--four" in sys.argv: four(hwnd, shot, click, text, key)
             elif "--splits" in sys.argv: splits(hwnd, shot, click, drag, text, key)
             elif "--tabs" in sys.argv: tabs(hwnd, shot, click, drag, text, key)
@@ -193,7 +197,7 @@ def work():
             elif "--models" in sys.argv: models(hwnd, shot, click, text, key)
             elif "--accounts" in sys.argv: accounts(shot, click, text, key)
             elif "--on" in sys.argv: on_host(shot, click, text, key)
-            elif "--far" in sys.argv: far(shot, click, hover, text, key)
+            elif "--far" in sys.argv: hub["window"] = hwnd; far(shot, click, hover, text, key)
             elif "--past" in sys.argv: past(shot, click, text, key)
             elif "--names" in sys.argv: names(shot, click, hover, text, key)
             elif "--tell" in sys.argv: telling(hwnd, shot, click, text, key)
@@ -211,7 +215,7 @@ def work():
             elif "--motion" in sys.argv: motion(frames, click, text, key)
             else: steps(shot, click, hover, text, key, drag)
         except Exception as e: fails.append("the check itself broke: %r" % e)
-        code = w.DWORD(); k.GetExitCodeProcess(pi.p, c.byref(code)); code.value != 259 and fails.append("the program stopped by itself: %d" % code.value)
+        code = w.DWORD(); k.GetExitCodeProcess(pi.p, c.byref(code)); code.value != 259 and "--left" not in sys.argv and fails.append("the program stopped by itself: %d" % code.value)
         u.PostMessageW(hwnd, 0x10, 0, 0)
         if k.WaitForSingleObject(pi.p, 5000) != 0: fails.append("didn't close when asked")
     finally:
@@ -309,6 +313,23 @@ def four(hwnd, shot, click, text, key):
     for vk in (0xDC, 0xBD): held_shift(hwnd, vk); time.sleep(0.7); text("count 1500 25"); key(0x0D, 1.0)
     click(500, 300, 0.4); click(500, 864, 0.4); held_shift(hwnd, 0xBD); time.sleep(0.7); text("count 1500 25"); key(0x0D, 2.0)
     shot("r1-four"); costs("four chats write", 5); shot("r2-later")
+
+def fields(hwnd, shot, click, drag, text, key):
+    """Selecting in a small text box: by dragging both ways, two and three clicks, and Shift, and typing over it."""
+    if chats: return
+    from PIL import Image
+    chats.append(1); click(60, -26, 0.8); text("sam@studio.example.com"); y = 386
+    def blue(name):
+        shot(name); im = Image.open(os.path.join(out, name + ".png")).convert("RGB").crop((400, y - 12, 900, y + 12))
+        hits = [i % 500 for i, (r, g, b) in enumerate(im.getdata()) if b > 120 and b > r + 60]
+        xs = [x for x in set(hits) if hits.count(x) > 12]; return (min(xs) + 400, max(xs) + 400) if xs else (0, 0)
+    def want(name, a, b): got = blue(name); (abs(got[0] - a) > 6 or abs(got[1] - b) > 6) and fails.append("%s: selected %s, not about %d to %d" % (name, got, a, b))
+    want("f1-typed", 0, 0); drag(440, y, 520, y); time.sleep(0.4); want("f2-dragged", 440, 520)
+    drag(540, y, 470, y); time.sleep(0.4); want("f3-back", 470, 540)
+    click(480, y, 0.6); want("f4-clicked", 0, 0)
+    click(480, y, 0.06); click(480, y, 0.6); got = blue("f5-word"); (got[0] < 455 or got[1] > 510 or got[0] == 0) and fails.append("two clicks chose %s" % (got,))
+    time.sleep(0.6); [click(480, y, 0.06) for _ in range(3)]; time.sleep(0.5); got = blue("f6-all"); (got[0] > 436 or got[1] < 590) and fails.append("three clicks chose %s" % (got,))
+    text("new"); want("f7-typed-over", 0, 0)
 
 def held_shift(hwnd, vk):
     """Ctrl and Shift with a key, for this window only."""
@@ -549,6 +570,11 @@ def far(shot, click, hover, text, key):
     # Taking a computer out asks first, and the cross is there without looking for it.
     a = shot("j5-before-out"); click(1112, 307, 0.6); hover(700, 700); b = shot("j5-asks-out"); a != b or fails.append("the cross did nothing"); json.load(open(os.path.join(os.environ["GUSH_DATA"], "computers.json"), encoding="utf-8")) or fails.append("it was taken out without asking")
     click(130, 115, 1.2); shot("j6-opened"); text("and from here"); key(0x0D, 2.0); shot("j7-answered"); "you said: and from here" in said() or fails.append("it didn't get there: " + said())
+    # Everything in a project's menu works for one that's only over there. Its list is where that's kept.
+    click(75, 73, 0.7, True); shot("j7-menu"); click(130, 193, 2.0); shot("j7-letters")
+    theirs = json.load(open(os.path.join(hub["env"]["GUSH_DATA"], "list.json"), encoding="utf-8"))["projects"]; [p.get("picture") for p in theirs if p["name"] == "ferry"] == ["letters"] or fails.append("its letters weren't kept there: %r" % theirs)
+    click(75, 73, 0.7, True); click(130, 127, 0.5); held(hub["window"], 0x41); text("harbour boats"); key(0x0D, 2.5); shot("j7-renamed")
+    theirs = json.load(open(os.path.join(hub["env"]["GUSH_DATA"], "list.json"), encoding="utf-8"))["projects"]; any(p["name"] == "harbour boats" for p in theirs) or fails.append("its name didn't get there: %r" % theirs)
     # Cut in the middle of an answer. What's written meanwhile arrives once it's back.
     text("count 80 50"); key(0x0D, 1.5)
     cut(); text("written while away"); key(0x0D, 0.3); shot("j8-cut")
@@ -816,6 +842,20 @@ def dropping(hwnd, shot, click, text, key):
     Image.new("RGB", (900, 500), (40, 160, 60)).save(a); Image.new("RGB", (64, 64), (250, 180, 40)).save(os.path.join(place, "logo.png")); text("look a.png a.png"); key(0x0D, 3.5); shot("p5-again")
     seen = shot("p5b-logo"); seen.count(bytes((40, 180, 250))) > 200 or fails.append("the project's new logo doesn't show by itself")
     click(420, 300, 0.8); shot("p6-pressed"); key(0x1B, 0.5)
+
+def left_over(hwnd, text):
+    """The old window is gone before the new one took its place, as when someone closes it. The new one leaves, and starts nothing."""
+    if chats: return
+    chats.append(1); data = os.environ["GUSH_DATA"]; os.makedirs(os.path.join(data, "updates"), exist_ok=True)
+    open(os.path.join(data, "updates", "updates.json"), "w").write('{"now":"9.9.1"}'); root = os.path.join(data, "takeover"); t = time.time(); there = []
+    def running():
+        ask = "Get-CimInstance Win32_Process -Filter \"Name='%s'\" | %% { if ($_.CommandLine -like '*%s*') { $_.ProcessId } }" % (os.path.basename(exe), os.path.basename(data))
+        return subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, text=True).stdout.split()
+    # It says something is typed, so the old one waits with the new one ready.
+    while time.time() - t < 25 and not there: u.PostMessageW(hwnd, 0x102, ord("a"), 1) if os.path.isdir(root) and os.listdir(root) else None; time.sleep(0.05); there = [f for f in (os.listdir(root) if os.path.isdir(root) else []) if os.path.exists(os.path.join(root, f, "ready")) and os.path.exists(os.path.join(root, f, "beat"))]
+    if not there: fails.append("no new window got ready"); return
+    waits = running(); k.TerminateProcess(started[0], 1); print("    waiting:", waits); len(waits) == 1 or fails.append("%d windows were waiting" % len(waits))
+    time.sleep(28); now = running(); now and fails.append("still there: %s" % now); os.listdir(root) and fails.append("left behind: %s" % os.listdir(root))
 
 def swapping(desk, hwnd, use, shot, click, text, key):
     """A newer Gush is in place. The new window comes exactly over the old one, with everything that was on screen."""

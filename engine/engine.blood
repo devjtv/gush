@@ -490,6 +490,7 @@ fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) nee
         },
         .Computer { ask } => h.ask_computer(conn, ask),
         .Machine => h.want_machine(conn),
+        .ProjectPicture { folder, data } => h.take_logo(conn, folder, data),
         .Account { ask } => h.ask_account<T>(conn, ask, std.sys.Clock.now()),
         .HandOver { notes } => h.want_handover(conn, notes),
         .Shutdown => {
