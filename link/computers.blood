@@ -72,8 +72,8 @@ pub fn ssh_words(c: FarComputer, command: str, talks: Talks) -> Vec<str> {
 /// can name threads the way they're called here.
 pub fn far_command(c: FarComputer, place: str, words: Vec<str>) -> str {
     if c.system == "windows" {
-        let all = std.text.join([windows_word(w) for w in words], " ")
-        return "cmd /d /s /c \"set \"GUSH_PLACE=$place\"&\"%LOCALAPPDATA%\\Programs\\Gush\\gush.exe\" $all\""
+        let called = if is_plain_word(place) { place.clone() } else { "" }
+        return "cmd /d /s /c \"set \"GUSH_PLACE=$called\"&\"%LOCALAPPDATA%\\Programs\\Gush\\gush.exe\" ${windows_words(words)}\""
     }
     // `env` instead of the shell's own way, because that differs between shells.
     "env PATH=\"$$HOME/.local/bin:$$PATH\" GUSH_PLACE=${posix_word(place)} gush ${std.text.join([posix_word(w) for w in words], " ")}"
@@ -82,20 +82,28 @@ pub fn far_command(c: FarComputer, place: str, words: Vec<str>) -> str {
 /// One word for any Unix shell, whatever is in it.
 pub fn posix_word(w: str) -> str { "'${w.replace("'", "'\\''")}'" }
 
-/// One word for Windows. Its shell would fill in %names% even inside quotes, so the percent sign is split off.
-pub fn windows_word(w: str) -> str {
-    let out = "\""
-    let slashes: u64 = 0
-    for c in w.chars() {
-        if c == 92 { slashes += 1; continue }
-        // Backslashes count only before a quote.
-        for _ in 0..(if c == 34 { slashes * 2 + 1 } else { slashes }) { out.push("\\") }
-        slashes = 0
-        if c == 37 { out.push("\"^%\"") } else if c == 10 || c == 13 { out.push(" ") } else { std.text.push_scalar(mut out, c) }
-    }
-    for _ in 0..slashes * 2 { out.push("\\") }
-    out.push("\"")
-    out
+/// The words for `gush` on a Windows computer. ssh there goes through its shell, mostly twice, and quotes don't hold either of
+/// them back. So anything but plain words travels packed, in letters that mean nothing to any shell.
+pub fn windows_words(words: Vec<str>) -> str {
+    if words.all({ w => !w.is_empty() && is_plain_word(w) }) { return std.text.join([w.clone() for w in words], " ") }
+    let bytes = std.bytes.of_str(std.json.encode(words))
+    let out: Vec<u8> = Vec.filled(std.enc.base64_encoded_len(bytes.len(), .UrlNoPad), 0u8)
+    let _ = std.enc.base64_encode_into(bytes, .UrlNoPad, mut out)
+    "$PACKED ${std.text.from_utf8_lossy(out.view_of())}"
+}
+
+/// The first word when the rest is packed.
+pub const PACKED: str = "packed-words"
+
+/// The words again, or nothing when that's not what it is.
+pub fn unpacked(text: str) -> Option<Vec<str>> {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .UrlNoPad) catch { std.Malformed { .. } => return .None }
+    let words: Option<Vec<str>> = try std.json.decode<Vec<str>>(std.text.from_utf8_lossy(bytes.view_of()))
+    if words is .Some(w) && !w.is_empty() && w[0] != PACKED { .Some(w.clone()) } else { .None }
+}
+
+priv fn is_plain_word(w: str) -> bool {
+    std.bytes.of_str(w).all({ c => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '/' || c == ':' })
 }
 
 /// The program and words for a `Client` that reaches that computer's engine.

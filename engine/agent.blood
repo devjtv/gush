@@ -167,7 +167,7 @@ priv fn run_agent<T: Speaks + std.Storable>(orders: std.sync.Channel<ToAgent>, s
 fn ready_program(launch: gush.harness.Launch, folder: str, data: str, env: Vec<str>) -> gush.holder.Program needs { std.sys.Fs } fails { Trouble } {
     let ready = with_helper(launch, data)?
     let found = find_program(ready, env)?
-    gush.holder.Program { program: found.program.clone(), args: found.args.clone(), raw: found.raw.clone(), env: env_for(found.program, env, launch), folder: folder.clone() }
+    gush.holder.Program { program: found.program.clone(), args: found.args.clone(), raw: found.raw.clone(), env: env_for(found.program, env, ready), folder: folder.clone() }
 }
 
 /// What a program gets: everything there is, its own folder on the PATH, and what the agent needs from us.
@@ -189,8 +189,10 @@ fn start_program(launch: gush.harness.Launch, folder: str, data: str, env: Vec<s
     cmd.args = found.args.clone()
     cmd.raw_win_args = found.raw.clone()
     cmd.cwd = folder.clone()
-    cmd.env = .Some(env_for(found.program, env, launch))
+    cmd.env = .Some(env_for(found.program, env, ready))
     let options = std.sys.SpawnOptions.piped()
+    // Nobody reads what it complains about, and a full pipe would stop it.
+    options.stderr = .Null
     // On Windows this puts it in a job, and elsewhere in a group, that ends as one.
     options.own_group = true
     std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Trouble { why: "${launch.program} didn't start" } }
@@ -203,8 +205,8 @@ fn with_helper(asked: gush.harness.Launch, data: str) -> gush.harness.Launch nee
     let path = gush.link.join(gush.link.private_folder(data), out.helper)
     std.sys.Fs.write_atomic(path, std.bytes.of_str(out.helper_text)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't write $path" } }
     out.args = [if a == gush.harness.HELPER { path.clone() } else { a.clone() } for a in out.args]
-    // Inside JSON, so a Windows path needs its strokes doubled.
-    out.env = [gush.harness.EnvVar { name: v.name.clone(), value: v.value.replace(gush.harness.HELPER, path.replace("\\", "\\\\")) } for v in out.env]
+    // Inside JSON, so a Windows path needs its strokes doubled, and a quote in a folder's name one before it.
+    out.env = [gush.harness.EnvVar { name: v.name.clone(), value: v.value.replace(gush.harness.HELPER, path.replace("\\", "\\\\").replace("\"", "\\\"")) } for v in out.env]
     out
 }
 

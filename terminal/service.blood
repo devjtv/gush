@@ -42,6 +42,8 @@ fn service(c: ServiceCommand) -> u8 needs { Everything } fails { Wrong } {
     if !(c is .Status) && std.sys.Env.var_non_empty(gush.core.THREAD_ENV) is .Some(_) { fail Wrong { why: "Only a person decides what starts with this computer. They can run: gush service on" } }
     let own = std.sys.Process.self_path() catch { _ => fail Wrong { why: "Gush can't find its own program." } }
     let s = Starts { own, data: if std.sys.Env.var_non_empty("GUSH_DATA") is .Some(_) { data_folder()? } else { "" } }
+    // These mean something in the files this goes into, whatever is around them.
+    for bad in ["%", "\"", "\n", "\r"] { if s.own.contains(bad) || s.data.contains(bad) { fail Wrong { why: "Gush can't start with the computer from a folder with a quote or a percent sign in its name." } } }
     match std.os.target() {
         .Windows => on_windows(c, s)?
         .MacOs => with_file(c, "Library/LaunchAgents/$MAC_NAME.plist", plist_text(s), "when you log in")?

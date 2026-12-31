@@ -797,7 +797,8 @@ fn Window.on_screen(w: Window) -> str {
 
 fn Window.sees(mut w: Window, text: str, seconds: u64) needs { Everything } fails { Wrong } {
     let until = std.sys.Clock.now() + seconds * SECOND
-    while !w.on_screen().contains(text) {
+    // A long folder can break what's looked for over two lines.
+    while !w.on_screen().contains(text) && !w.on_screen().replace("\n", "").contains(text) {
         if std.sys.Clock.now() > until { fail Wrong { what: "no \"$text\" in $seconds s; over: ${w.over}; ${w.problems}; it shows: ${w.on_screen()}" } }
         w.look(SECOND / 50)
     }
@@ -984,6 +985,11 @@ priv fn changes(p: Place) -> str needs { Everything } fails { Wrong } {
     make_sure(put(p, "a.txt", "one\nTWO\n"), "couldn't write the file")?
     let lines = repo_said(mut w, .Lines { path: "a.txt", fresh: false })?
     make_sure(lines is .Lines { lines: all, .. } && [l.kind for l in all] == [.Same, .Removed, .Added], "the lines were $lines")?
+    // Only what's in the project: not the engine's own key, whichever way someone asks for it.
+    for way in ["../data/private/engine.json", gush.link.join(gush.link.private_folder(p.data), "engine.json"), "x/../../data/private/engine.json"] {
+        let outside = repo_said(mut w, .Lines { path: way.clone(), fresh: true })?
+        make_sure(outside is .Lines { lines: none, note, .. } && none.is_empty() && note.contains("isn't in this project"), "it showed a file outside the project: $way")?
+    }
     let _ = repo_said(mut w, .Commit { says: "Second", paths: ["a.txt"], fresh: [] })?
     git_for(p, ["remote", "add", "origin", server])?
     let third = looked(mut w)?

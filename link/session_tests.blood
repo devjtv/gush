@@ -28,8 +28,8 @@ test "after a lost connection it asks for what it misses and repeats what may be
     let _ = sending(mut s)
     let _ = feed(mut s, welcome)
     let again: Vec<str> = [
-        write_line(ToEngine.Order { order: .Follow { thread: "t", after: 2 } }),
         write_line(ToEngine.Order { order: .Send { thread: "t", id: "m2", text: "two" } }),
+        write_line(ToEngine.Order { order: .Follow { thread: "t", after: 2 } }),
     ]
     assert sending(mut s) == again
 }
@@ -47,4 +47,24 @@ test "an entry shows once, and a hole is asked about instead of shown" {
     assert sending(mut s) == [write_line(ToEngine.Order { order: .Follow { thread: "t", after: 5 } })]
     s.order(.Unfollow { thread: "t" })
     assert feed(mut s, entry(6, .Notice { text: "" })).is_empty()
+}
+
+test "what was asked without a connection goes out in that order, and is repeated until it's confirmed" {
+    let s = Session.new()
+    s.order(.Follow { thread: "t", after: 5 })
+    let setup = gush.core.Setup { thread: "t", agent: .Claude, folder: "/p" }
+    let asked: Vec<gush.core.Order> = [.Close { thread: "t" }, .Open(setup), .Send { thread: "t", id: "m", text: "go" }]
+    for o in asked { s.order(o) }
+    let welcome = "${write_line(FromEngine.Welcome { gush: VERSION })}\n"
+    let lines = [write_line(ToEngine.Order { order: o.clone() }) for o in asked]
+    let follow = write_line(ToEngine.Order { order: .Follow { thread: "t", after: 5 } })
+    s.begin()
+    let _ = sending(mut s)
+    let _ = feed(mut s, welcome)
+    assert sending(mut s) == [lines[0].clone(), lines[1].clone(), lines[2].clone(), follow.clone()]
+    // Lost again before the engine said anything. Closing isn't repeated: that would end what may be running by now.
+    s.begin()
+    let _ = sending(mut s)
+    let _ = feed(mut s, welcome)
+    assert sending(mut s) == [lines[1].clone(), lines[2].clone(), follow]
 }

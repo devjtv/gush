@@ -48,7 +48,8 @@ priv fn of_file(s: State, path: str) -> Shot {
 /// The pictures among some files, without those that can't be read.
 fn State.shots_of(s: State, files: Vec<str>) -> Vec<Shot> {
     let out: Vec<Shot> = []
-    for f in files { if gush.core.is_picture(f) { let one = of_file(s, f); if !s.shots.no_good(one.key) { out.push(move one) } } }
+    // Never from another computer in the network: just looking would tell it who's here.
+    for f in files { if gush.core.is_picture(f) && !f.starts_with("\\\\") && !f.starts_with("//") { let one = of_file(s, f); if !s.shots.no_good(one.key) { out.push(move one) } } }
     out
 }
 
@@ -76,7 +77,7 @@ fn State.wanted_shots(s: State) -> Vec<Shot> {
             i -= 1
             let some = match s.threads[t].items[i] {
                 .Steps { steps, .. } => s.shots_in(t, steps.view_of())
-                .You { text } => s.shots_of(gush.core.without_files(text).1)
+                .You { text } => if s.threads[t].computer == 0 { s.shots_of(gush.core.without_files(text).1) } else { [] }
                 _ => []
             }
             n += some.len()

@@ -23,7 +23,7 @@ fn keep_pictures(mut news: Vec<gush.core.Happening>, setup: gush.core.Setup, dat
     }
 }
 
-fn full_path(folder: str, path: str) -> str { if path.starts_with("/") || path[0..std.num.min(3, path.len())].contains(":") { path.clone() } else { gush.link.join(folder, path) } }
+fn full_path(folder: str, path: str) -> str { if path.starts_with("/") || (path.len() >= 2 && path.byte(1) == ':') { path.clone() } else { gush.link.join(folder, path) } }
 
 fn keep_picture(path: str, folder: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
     let file = std.sys.Fs.read_regular_bounded(path, MOST_FILE) catch { std.sys.IoError { .. } => return .None }

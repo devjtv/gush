@@ -122,6 +122,8 @@ priv fn State.take_project(mut s: State, p: gush.core.ListedProject) {
 
 /// `project` is where it goes when it's new to this window.
 fn State.take_thread(mut s: State, t: gush.core.ListedThread, computer: u64, project: u64) {
+    // One computer has no say in another's threads.
+    if s.thread_called(t.id) is .Some(had) && s.threads[had].computer != computer { return }
     let at = s.thread_called(t.id) ?? {
         // Someone started it somewhere else.
         s.threads.push(gush.core.Thread { id: t.id.clone(), title: "", project, agent: t.agent, model: "", effort: "", permission: "", computer, status: .Idle, when: "", at_ms: t.at_ms })

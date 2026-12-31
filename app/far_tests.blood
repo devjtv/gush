@@ -325,3 +325,16 @@ test "the steps for a new computer fit both ends" {
     assert join_steps(.Linux, .Windows, "me@box")[1].types.contains("ssh me@box") && join_steps(.Linux, .Mac, "")[1].types == "ssh-copy-id name@address"
     assert join_steps(.Windows, .Mac, "me@box")[0].types.contains("OpenSSH.Server") && join_steps(.Mac, .Linux, "x")[0].types.is_empty()
 }
+
+test "a computer can't say anything about another one's threads" {
+    let s = with_hub()
+    s.take_thread(gush.core.ListedThread { id: "mine", folder: "/x", agent: .Claude, title: "Real" }, 0, 0)
+    let own = s.thread_called("mine") ?? 0
+    let id = s.threads[own].id.clone()
+    let title = s.threads[own].title.clone()
+    let (items, terms) = (s.threads[own].items.len(), s.terms.len())
+    s.take_far("hub", .Heard(.Problem { thread: id.clone(), text: "boo" }))
+    s.take_far("hub", .Heard(.Term { thread: id.clone(), kind: .Shell, says: .Drew { rows: 2, cols: 2, whole: true, lines: [], cursor: .Hidden, title: "sudo", back: 0, above: 0 } }))
+    s.take_thread(gush.core.ListedThread { id: id.clone(), folder: "/x", agent: .Claude, title: "forged", permission: "Full access" }, 1, 0)
+    assert s.threads[own].items.len() == items && s.terms.len() == terms && s.threads[own].title == title
+}

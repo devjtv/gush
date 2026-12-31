@@ -43,3 +43,10 @@ test "pull requests as GitHub's program tells them" {
     assert p.pull() is .None
     assert read_pulls("[]") is .Some(none) && none.is_empty() && read_pulls("oops") is .None && read_pulls("{}") is .None
 }
+
+test "names with accents don't trip anything" {
+    assert logo_rank("img/caf\u{e9}.png") is .None && logo_rank("logo\u{e9}.png") is .None && logo_rank("\u{1f680}.png") is .None && logo_rank("logo-512.png") is .Some(_)
+    let odd = ""
+    for _ in 0..30 { odd.push("\u{e9}") }
+    assert read_head(odd) == "" && read_head("0123456789abcdef0123456789abcdef01234567\n") == "0123456"
+}

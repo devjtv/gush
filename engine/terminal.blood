@@ -94,7 +94,7 @@ priv fn run_term(orders: std.sync.Channel<ToTerm>, launch: gush.harness.Launch, 
         let own = account_env(data, env, agent, account)?
         let ready = with_helper(launch, data)?
         let found = if std.path.is_abs(ready.program) { Found { program: ready.program.clone(), args: ready.args.clone() } } else { find_program(ready, env)? }
-        let p = gush.holder.Program { program: found.program.clone(), args: found.args.clone(), raw: found.raw.clone(), env: term_env(with_path_of(found.program, own), launch), folder: folder.clone(), rows: screen.rows(), cols: screen.cols() }
+        let p = gush.holder.Program { program: found.program.clone(), args: found.args.clone(), raw: found.raw.clone(), env: term_env(with_path_of(found.program, own), ready), folder: folder.clone(), rows: screen.rows(), cols: screen.cols() }
         hold_program(program, data, new_held_id(run), p)?
     }
     let seen = Seen {}

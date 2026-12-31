@@ -251,8 +251,9 @@ pub fn without_files(text: str) -> (str, Vec<str>) {
 pub fn threads_in(text: str) -> Vec<Callable> { without_threads(files_off(text).0).1 }
 
 priv fn files_off(text: str) -> (str, Vec<str>) {
-    let parts = text.split(FILES_HEAD)
-    if parts.len() != 2 { return (text.clone(), []) }
+    // The last one: someone can write the same words themselves.
+    let at = text.rfind(FILES_HEAD) ?? return (text.clone(), [])
+    let parts = [text[0..at].clone(), text[at + FILES_HEAD.len()..text.len()].clone()]
     let files: Vec<str> = []
     for f in parts[1].split("\n- ") { if f.contains("\n") || f.trim().is_empty() { return (text.clone(), []) }; files.push(f.clone()) }
     (parts[0].clone(), files)

@@ -124,6 +124,7 @@ priv fn pulls_of(j: ProjectJob) -> gush.core.ProjectLook needs { std.sys.Process
 priv fn run_quiet(found: Found, folder: str, env: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process } {
     let cmd = std.sys.command(found.program)
     cmd.args = found.args.clone()
+    cmd.raw_win_args = found.raw.clone()
     cmd.cwd = folder.clone()
     cmd.timeout_ns = limit_ns
     let own = env.filter { e => !sets(e, "GH_PROMPT_DISABLED") && !sets(e, "NO_COLOR") && !sets(e, "GH_NO_UPDATE_NOTIFIER") }

@@ -95,14 +95,6 @@ pub fn Session.order(mut s: Session, order: gush.core.Order) {
         return
     }
     match order {
-        .Open(setup) => {
-            s.opened.push(setup.clone())
-            keep = true
-        },
-        .Send { thread, .. } => if s.has.contains(thread) {
-            s.unsure.push(order.clone())
-            keep = true
-        },
         .Follow { thread, after } => {
             s.has.insert(thread.clone(), after)
             keep = true
@@ -111,9 +103,18 @@ pub fn Session.order(mut s: Session, order: gush.core.Order) {
             let _ = s.has.remove(thread)
             keep = true
         },
-        .BringBack(_) | .TakeBack { .. } | .SendNow { .. } | .Pause { .. } | .Answer { .. } | .Stop { .. } | .Close { .. } | .Repo { .. } | .Term { .. } => {},
+        .Open(_) | .Send { .. } | .BringBack(_) | .TakeBack { .. } | .SendNow { .. } | .Pause { .. } | .Answer { .. } | .Stop { .. } | .Close { .. } | .Repo { .. } | .Term { .. } => {},
     }
-    if s.ready { s.put(.Order { order: order.clone() }) } else if !keep { s.held.push(.Order { order: order.clone() }) }
+    if s.ready { s.watch_for(order); s.put(.Order { order: order.clone() }) } else if !keep { s.held.push(.Order { order: order.clone() }) }
+}
+
+/// Remembers what the engine has to confirm, so it can be said again when the connection is lost before that.
+priv fn Session.watch_for(mut s: Session, order: gush.core.Order) {
+    match order {
+        .Open(setup) => s.opened.push(setup.clone()),
+        .Send { thread, .. } => if s.has.contains(thread) { s.unsure.push(order.clone()) },
+        _ => {},
+    }
 }
 
 /// Takes in what the engine sent. Entries come out once each and in order.
@@ -160,12 +161,16 @@ priv fn Session.remember(mut s: Session, thread: str, kind: gush.core.TermKind, 
 priv fn Session.welcome(mut s: Session) {
     s.ready = true
     for setup in s.opened.clone() { s.put(.Order { order: .Open(setup.clone()) }) }
+    for message in s.unsure.clone() { s.put(.Order { order: message.clone() }) }
+    // In the order they were said: closing a thread and then sending to it is something else than the other way round.
+    for message in std.mem.take(mut s.held) {
+        if message is .Order { order } { s.watch_for(order) }
+        s.put(message)
+    }
     for (thread, after) in s.has.clone().into_entries() { s.put(.Order { order: .Follow { thread: thread.clone(), after } }) }
     if s.level >= 5 { for o in s.terms.clone() { s.put(.Order { order: o.clone() }) } }
     if s.level >= 7 && s.projects is .Some(p) { s.put(p.clone()) }
     if s.level >= 11 && s.lists { s.put(.List { ask: .Watch }) }
-    for message in s.unsure.clone() { s.put(.Order { order: message.clone() }) }
-    for message in std.mem.take(mut s.held) { s.put(message) }
 }
 
 priv fn Session.is_new(mut s: Session, e: gush.core.Entry) -> bool {

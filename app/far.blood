@@ -125,6 +125,16 @@ pub fn State.move_fresh(mut s: State, computer: u64) {
 
 // What comes in
 
+/// Whether what a computer says is about a thread that's on it.
+priv fn State.is_from(s: State, at: u64, m: gush.link.FromEngine) -> bool {
+    let id = match m {
+        .Entry { entry } => entry.thread.clone()
+        .Problem { thread, .. } | .Repo { thread, .. } | .Term { thread, .. } | .Picture { thread, .. } => thread.clone()
+        _ => return true
+    }
+    s.thread_called(id) is .Some(t) && s.threads[t].computer == at
+}
+
 pub fn State.take_far(mut s: State, on: str, news: FarNews) {
     let at: u64 = 0
     for i in 1..s.computers.len() { if s.computers[i].name == on && !s.computers[i].gone { at = i } }
@@ -173,7 +183,13 @@ pub fn State.take_far(mut s: State, on: str, news: FarNews) {
             // Accounts are only added and changed on this computer.
             .AccountSays { .. } => {}
             .Problem { thread, text, .. } if s.thread_called(thread) is .None => s.trouble = "$on: $text"
-            _ => s.hear([m.clone()])
+            // Only about its own threads. One computer has no say in what happens on another.
+            .Status { status } => {
+                let own = status.clone()
+                own.threads.retain({ x => s.thread_called(x.setup.thread) is .Some(t) && s.threads[t].computer == at })
+                s.hear([.Status { status: own }])
+            }
+            _ => if s.is_from(at, m) { s.hear([m.clone()]) }
         }
     }
 }

@@ -33,3 +33,16 @@ test "where programs are: the shell's list first, whatever its settings print ar
     assert joined_path("no such option", "/usr/bin:/bin") == "/usr/bin:/bin"
     assert joined_path("<gush-path><gush-path>", "/bin") == "/bin"
 }
+
+test "an agent hears where its file from Gush is, in its settings as well" {
+    if !on_windows() { return }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bin")?
+        std.sys.Fs.make_dir_all(gush.link.private_folder("/d"))?
+        std.sys.write_text("/bin/opencode.exe", "x")?
+        let launch = gush.harness.Launch { program: "opencode", args: [], env: [gush.harness.EnvVar { name: "RULES", value: "[\"${gush.harness.HELPER}\"]" }], helper: "inside.md", helper_text: "hello" }
+        let p = ready_program(launch, "/", "/d", ["PATH=/bin"])?
+        let rules = env_value(p.env, "RULES")
+        assert !rules.contains(gush.harness.HELPER) && rules.contains("inside.md") && std.json.decode<Vec<str>>(rules)?.len() == 1
+    }
+}

@@ -103,6 +103,8 @@ priv fn Hub.caller_of(h: Hub, id: str) -> gush.toolbox.Caller needs { std.sys.Fs
         // What was chosen for its next message counts already when it's less.
         if h.threads[at].later is .Some(next) { permission = gush.toolbox.at_most(permission, next.permission) }
     }
+    // Never more than whoever started it has by now.
+    for up in l.above(id) { if h.places.lookup(up) is .Some(at) { permission = gush.toolbox.at_most(permission, h.threads[at].setup.permission) } }
     gush.toolbox.Caller { thread: id.clone(), project: folder, computer: "", permission, depth: l.above(id).len(), allowed, working, started, messages, limits: read_choices(h.data).subagents }
 }
 
@@ -292,7 +294,15 @@ priv fn Hub.try_call<T: Speaks>(mut h: Hub, move w: Pending, late: bool) -> Opti
             for name in threads { if h.thread_named(name) is .Some(t) { found.push(t) } else { h.reply_to<T>(w, no_thread(name)); return .None } }
             if found.any({ t => t.id == w.asker }) { h.reply_to<T>(w, .Refused { why: "That's your own thread." }); return .None }
             let own = h.caller_of(w.asker)
-            for t in found { if !yes && gush.toolbox.may_look(own, t.folder) is .Ask { why, remember } { return .Some(h.raise(move w, "Let ${h.name_of(own.thread)} follow a thread in another project?", t.title, why, remember)) } }
+            // One question about all of them, so a yes to one isn't a yes to one nobody saw.
+            let (which, reasons, covers): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+            for t in found {
+                let .Ask { why, remember } = gush.toolbox.may_look(own, t.folder) else { continue }
+                which.push(t.title.clone())
+                for x in why { if !reasons.contains(x) { reasons.push(x.clone()) } }
+                for x in remember { if !covers.contains(x) { covers.push(x.clone()) } }
+            }
+            if !yes && !which.is_empty() { return .Some(h.raise(move w, "Let ${h.name_of(own.thread)} follow ${if which.len() == 1 { "a thread" } else { "${which.len()} threads" }} in ${if covers.len() > 1 { "other projects" } else { "another project" }}?", std.text.join(which, "\n"), reasons, covers)) }
             let over = gush.toolbox.wait_is_over([h.status_of(t) for t in found], all)
             if !over && !late { return .Some(w) }
             for t in found { let _ = h.find(t.id) }
@@ -640,12 +650,14 @@ fn Hub.agent_may(mut h: Hub, asker: str, order: gush.core.Order) -> str needs { 
             ""
         }
         .Send { thread, .. } => {
-            let .Some(t) = h.thread_named(thread) else { return "" }
+            let .Some(t) = h.thread_named(thread) else { return if h.find(thread) is .Some(_) { "" } else { "There's no such thread." } }
             let to = h.target_of(t)
             if gush.toolbox.may_send(own, to) is .Refuse { why } { why } else { "" }
         }
         .Stop { thread } | .SendNow { thread, .. } | .Close { thread } => if h.lists.list.above(thread).contains(asker) { "" } else { "You can only stop agents you started. A person can stop this one in the window." }
-        .Follow { .. } | .Unfollow { .. } | .Repo { .. } => ""
+        .Follow { .. } | .Unfollow { .. } => ""
+        // That's the window's way. An agent has git, which goes by what it may do itself.
+        .Repo { .. } => "Use git for that."
         .Answer { .. } => "Only a person can answer that. Tell them what waits for them."
         .BringBack(_) | .TakeBack { .. } | .Pause { .. } | .Term { .. } => "Only a person can do that."
     }

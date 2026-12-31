@@ -18,10 +18,17 @@ test "words arrive on a Unix computer as they were" {
 }
 
 test "words arrive on a Windows computer as they were" {
-    assert windows_word("plain") == "\"plain\""
-    assert windows_word("say \"hi\"") == "\"say \\\"hi\\\"\""
-    assert windows_word("C:\\a\\") == "\"C:\\a\\\\\""
-    assert !windows_word("%PATH%").contains("%P")
+    assert windows_words(["ls", "--on", "C:/a"]) == "ls --on C:/a"
+    for nasty in ["a & whoami & b", "a\" & whoami & \"b", "%PATH%", "x^y|z>q", "it's\ntwo", "zoë 漢字", "", "C:\\a\\"] {
+        let line = windows_words(["send", "t3", nasty.clone()])
+        let parts = line.split(" ")
+        assert parts.len() == 2 && parts[0] == PACKED && parts.all({ p => is_plain_word(p) })
+        assert unpacked(parts[1]) == .Some(["send", "t3", nasty.clone()])
+    }
+    // Packed in packed would go on for ever.
+    assert unpacked("nonsense!") is .None && unpacked(windows_words([PACKED, "x y"]).split(" ")[1]) is .None
+    let c = FarComputer { name: "box", host: "box", system: "windows" }
+    assert far_command(c, "a\"&b", ["ls"]).contains("GUSH_PLACE=\"&")
 }
 
 test "ssh gets its options before the computer, and a program never has to answer it" {

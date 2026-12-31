@@ -52,7 +52,7 @@ pub fn read_head(text: str) -> str {
     let t = text.trim()
     let start = "ref: refs/heads/"
     if t.starts_with(start) { return t[start.len()..t.len()].clone() }
-    if t.len() >= 40 && !t.contains(" ") { t[0..7].clone() } else { "" }
+    if t.len() >= 40 && !std.bytes.of_str(t).any({ b => !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') }) { t[0..7].clone() } else { "" }
 }
 
 /// The number of changed files and unpushed commits in `git status --porcelain=v2 --branch`.
@@ -139,7 +139,7 @@ pub fn logo_rank(path: str) -> Option<u64> {
     let kind: u64 = match file[dot + 1..file.len()] { "svg" => 0, "png" => 1, "webp" => 2, "ico" => 3, "jpg" | "jpeg" => 5, _ => return .None }
     // "icon-512x512" and "logo_2" are still an icon and a logo, but "logo-dark-footer" is probably for something else.
     let base = name
-    while !base.is_empty() && "0123456789x-_@.".contains(base[base.len() - 1..base.len()]) && base != "x" { base = base[0..base.len() - 1].clone() }
+    while !base.is_empty() && base.byte(base.len() - 1) < 0x80 && "0123456789x-_@.".contains(base[base.len() - 1..base.len()]) && base != "x" { base = base[0..base.len() - 1].clone() }
     let what: u64 = match base { "icon" | "app-icon" | "appicon" | "app_icon" | "site-icon" => 0, "apple-touch-icon" => 1, "logo" | "logomark" | "logo-mark" | "logo-icon" => 2, "favicon" => 3, "android-chrome" => 4, _ => return .None }
     .Some((parts.len() - 1) * 12 + what + kind)
 }

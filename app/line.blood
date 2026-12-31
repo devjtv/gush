@@ -138,10 +138,23 @@ priv fn run_beside(program: str, words: Vec<str>, env: Vec<str>) -> bool needs {
 
 priv fn desk_path(data: str) -> str { gush.link.join(data, "desk.json") }
 
-pub fn read_kept(data: str) -> gush.core.Desk needs { std.sys.Fs, std.sys.Stdio } {
+pub fn read_kept(data: str) -> gush.core.Desk needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let path = desk_path(data)
     if !(std.sys.Fs.exists(path) ?? false) { return gush.core.Desk {} }
-    let text = std.sys.Fs.read_text(path) ?? ""
+    // Another window may be writing it this very moment.
+    let got: Option<str> = .None
+    for _ in 0..40 {
+        got = (try std.sys.Fs.read_text(path)).ok()
+        if got is .Some(_) { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let .Some(text) = got else {
+        // Moved, so an empty list doesn't take its place.
+        let aside = gush.link.join(data, "desk-unreadable.json")
+        let kept = if (try std.sys.Fs.rename(path, aside)).is_ok() { "It's kept as $aside." } else { "It couldn't be moved aside either." }
+        std.sys.Stdio.eprintln("Gush couldn't open its list of projects and threads. $kept")
+        return gush.core.Desk {}
+    }
     gush.core.read_desk(text) catch { std.json.Bad { .. } => {
         let aside = gush.link.join(data, "desk-unreadable.json")
         let kept = if write(aside, text) { "It's kept as $aside." } else { "A copy couldn't be kept." }

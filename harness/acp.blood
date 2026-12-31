@@ -365,13 +365,16 @@ priv fn agy_helper(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -> boo
     true
 }
 
+/// What OpenCode calls its own tools. For those the title is the command or the file, which can be anything.
+priv const OWN_KINDS: [str; 6] = ["execute", "edit", "delete", "move", "read", "fetch"]
+
 /// Which of Gush's own tools a question is about, or "". Names alone would be easy to borrow, so the whole shape has to fit.
 priv fn acp_our_tool(t: Talk, call: std.json.Value) -> str {
     if !t.tools.any() { return "" }
     let tool = match t.setup.agent {
         .OhMyPi => { let title = text_at(call, ["title"]); if title.starts_with("gush/") && text_at(call, ["toolCallId"]).starts_with("omp-side:") { title["gush/".len()..title.len()].clone() } else { "" } }
         .Antigravity => if text_at(call, ["name"]) == "call_mcp_tool" && text_at(call, ["rawInput", "ServerName"]) == "gush" { text_at(call, ["rawInput", "ToolName"]) } else { "" }
-        .OpenCode => { let title = text_at(call, ["title"]); if title.starts_with("gush_") { title["gush_".len()..title.len()].clone() } else { "" } }
+        .OpenCode => { let title = text_at(call, ["title"]); if title.starts_with("gush_") && !OWN_KINDS.any({ k => k == text_at(call, ["kind"]) }) { title["gush_".len()..title.len()].clone() } else { "" } }
         _ => ""
     }
     if our_tools().contains(tool) { tool } else { "" }

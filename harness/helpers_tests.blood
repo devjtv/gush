@@ -115,7 +115,8 @@ test "a question about Gush's own tools is answered at once, and only that" {
     let ask = "{\"method\":\"session/request_permission\",\"id\":7,\"params\":{\"sessionId\":\"s1\",\"toolCall\":CALL,$options}}"
     let omp = "{\"toolCallId\":\"omp-side:1\",\"title\":\"gush/start_thread\",\"kind\":\"other\"}"
     let agy = "{\"toolCallId\":\"c\",\"name\":\"call_mcp_tool\",\"title\":\"MCP Tool start_thread\",\"rawInput\":{\"ServerName\":\"gush\",\"ToolName\":\"start_thread\"}}"
-    for (a, call) in [(gush.core.Agent.OhMyPi, omp), (gush.core.Agent.Antigravity, agy)] {
+    let open = "{\"toolCallId\":\"c\",\"title\":\"gush_start_thread\",\"kind\":\"other\",\"rawInput\":{}}"
+    for (a, call) in [(gush.core.Agent.OhMyPi, omp), (gush.core.Agent.Antigravity, agy), (gush.core.Agent.OpenCode, open)] {
         let t = Talk.with(a_setup(a), OUR)
         let _ = t.hello()
         let _ = hear(mut t, ["{\"id\":1,\"result\":{}}", ACP_READY.replace("build", "default")])
@@ -123,6 +124,8 @@ test "a question about Gush's own tools is answered at once, and only that" {
         let h = t.take(ask.replace("CALL", call))
         assert h.happenings.is_empty() && h.replies.len() == 1 && h.replies[0].contains("\"optionId\":\"y\"")
         for other in [call.replace("start_thread", "delete_all"), call.replace("gush", "gusher")] { assert t.take(ask.replace("CALL", other)).happenings.any({ x => x is .Asked { .. } }) }
+        // A command or a file can be called anything.
+        if a == .OpenCode { for kind in ["execute", "edit"] { assert t.take(ask.replace("CALL", call.replace("other", kind))).happenings.any({ x => x is .Asked { .. } }) } }
         // An agent that was given none has no reason to ask.
         let without = ready(a)
         let _ = without.say("m1", "go")

@@ -2,8 +2,23 @@
 namespace gush.terminal
 
 /// The whole program, for agents that `T` can talk with. `first` is the first word after its name.
+/// Runs this program with the words another computer packed.
+priv fn as_packed() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let words: Option<Vec<str>> = if args.len() == 2 { gush.link.unpacked(args[1]) } else { .None }
+    let .Some(all) = words else { hint("gush: these words didn't arrive whole."); return FAILED }
+    let own = std.sys.Process.self_path() ?? ""
+    if own.is_empty() { hint("gush: it can't find its own program."); return FAILED }
+    let cmd = std.sys.RawCommand { argv: [as_bytes(own)], cwd: "" }
+    for w in all { cmd.argv.push(as_bytes(w)) }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: false }
+    let ended = std.sys.run_raw_inherit(cmd, options) catch { std.sys.IoError { .. } => return FAILED }
+    if ended is .Code { code } { code } else { FAILED }
+}
+
 pub fn program<T: gush.engine.Speaks + std.Storable>(first: str) -> u8
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, pty.PtySys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys } {
+    if first == gush.link.PACKED { return as_packed() }
     let there = run_there() catch { Wrong { why } => { hint(why); return FAILED } }
     if there is .Some(code) { return code }
     if first.is_empty() { return just_gush() catch { Wrong { why } => { hint(why); return FAILED } } }
@@ -109,6 +124,7 @@ fn renew_engine(program: str, data: str, gently: bool) -> bool needs { Everythin
 }
 
 priv fn engine(c: EngineCommand) -> u8 needs { Everything } fails { Wrong } {
+    if c is .Stop | .Restart(_) { only_a_person()? }
     let data = data_folder()?
     let own = std.sys.Process.self_path() catch { _ => fail Wrong { why: "Gush can't find its own program." } }
     try {

@@ -6,7 +6,18 @@ param([switch]$Remove, [string]$To = (Join-Path $env:LOCALAPPDATA "Programs\Gush
 $ErrorActionPreference = "Stop"
 $menu = if ($NoPath) { "" } else { Join-Path ([Environment]::GetFolderPath("Programs")) "Gush.lnk" }
 
-function Get-UserPath { @(([Environment]::GetEnvironmentVariable("Path", "User") -split ";") | Where-Object { $_ }) }
+# As it's written, so an entry like %USERPROFILE%\bin stays one.
+function Get-UserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
+    $all = if ($key) { $key.GetValue("Path", "", "DoNotExpandEnvironmentNames"); $key.Close() } else { "" }
+    @(($all -split ";") | Where-Object { $_ })
+}
+function Set-UserPath([string[]]$All) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    $key.SetValue("Path", ($All -join ";"), "ExpandString"); $key.Close()
+    # Tells the programs that are open. Setting any variable this way does.
+    [Environment]::SetEnvironmentVariable("GUSH_PATH_CHANGED", "1", "User"); [Environment]::SetEnvironmentVariable("GUSH_PATH_CHANGED", $null, "User")
+}
 
 # A program that's open can't be overwritten, but it can be moved aside.
 function Move-Aside([string]$Folder) {
@@ -27,11 +38,14 @@ if ($Remove) {
     if (-not (Get-ChildItem $To -Force)) { Remove-Item $To }
     if (-not $NoPath) {
         if (Test-Path $menu) { Remove-Item $menu }
-        [Environment]::SetEnvironmentVariable("Path", ((Get-UserPath | Where-Object { $_ -ne $To }) -join ";"), "User")
+        Set-UserPath @(Get-UserPath | Where-Object { $_ -ne $To })
     }
     Write-Host "Gush is gone. Your threads and settings are still there."
     exit 0
 }
+
+# The copy inside the installed Gush would put it in its own place, and lose it on the way.
+if ([IO.Path]::GetFullPath($PSScriptRoot).TrimEnd("\") -eq [IO.Path]::GetFullPath($To).TrimEnd("\")) { Write-Host "Gush is already installed here. To put a newer one in its place: gush update now"; exit 1 }
 
 # Nothing is touched before every file is known to be whole.
 $sums = Join-Path $PSScriptRoot "SHA256SUMS"
@@ -51,7 +65,7 @@ Write-Host "Installed Gush in $To."
 if (-not $NoPath) {
     $shell = New-Object -ComObject WScript.Shell
     $link = $shell.CreateShortcut($menu); $link.TargetPath = Join-Path $To "gush-window.exe"; $link.WorkingDirectory = $env:USERPROFILE; $link.Description = "One window for every coding agent"; $link.Save()
-    if ((Get-UserPath) -notcontains $To) { [Environment]::SetEnvironmentVariable("Path", ((@(Get-UserPath) + $To) -join ";"), "User"); Write-Host "Open a new terminal, so it finds gush." }
+    if ((Get-UserPath) -notcontains $To) { Set-UserPath (@(Get-UserPath) + $To); Write-Host "Open a new terminal, so it finds gush." }
 }
 if ((& (Join-Path $To "gush.exe") engine status | Select-Object -First 1) -like "running*") { Write-Host "An older Gush is still running. When its agents are done: gush engine restart" }
 Write-Host "Start with: gush --help"

@@ -34,12 +34,14 @@ fn repo_task(jobs: std.sync.Channel<RepoJob>, done: std.sync.Channel<RepoDone>, 
 
 fn git(j: RepoJob, args: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process, std.sys.Fs } {
     let no = GitSaid { ok: false, out: "", err: "Git isn't installed, or Gush can't find it." }
-    // Names are taken as they are: a file called "*.txt" is only that file.
-    let all: Vec<str> = ["--literal-pathspecs", "-c", "core.quotepath=off", "-c", "color.ui=false"]
+    // Names are taken as they are: a file called "*.txt" is only that file. And a project someone downloaded can name programs of
+    // its own to run, only because Gush looks at it.
+    let all: Vec<str> = ["--literal-pathspecs", "-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never"]
     for a in args { all.push(a.clone()) }
     let .Ok(found) = (try find_program(gush.harness.Launch { program: "git", args: all }, j.env)) else { return no }
     let cmd = std.sys.command(found.program)
     cmd.args = found.args.clone()
+    cmd.raw_win_args = found.raw.clone()
     cmd.cwd = j.folder.clone()
     cmd.timeout_ns = limit_ns
     let env = j.env.filter { e => !sets(e, "GIT_TERMINAL_PROMPT") && !sets(e, "GIT_OPTIONAL_LOCKS") && !sets(e, "GIT_DIR") && !sets(e, "GIT_WORK_TREE") && !sets(e, "GIT_INDEX_FILE") }
@@ -98,6 +100,15 @@ priv fn read_new(path: str) -> Result<str, str> needs { std.sys.Fs } {
     .Ok(std.text.from_utf8_lossy(all))
 }
 
+/// Whether a name git gave is a file in the project itself: no way out of it, and no link to somewhere else.
+fn is_inside(root: str, path: str) -> bool needs { std.sys.Fs } {
+    let plain = path.replace("\\", "/")
+    if plain.is_empty() || plain.starts_with("/") || std.path.is_abs_in(std.path.host_flavor(), path) || plain.split("/").any({ p => p == ".." }) { return false }
+    let at = std.sys.Fs.resolve(gush.link.join(root, path)) ?? return false
+    let up = std.sys.Fs.resolve(root) ?? return false
+    at.replace("\\", "/").starts_with("${up.replace("\\", "/")}/")
+}
+
 priv fn no_lines(path: str, note: str) -> gush.core.RepoSays { .Lines { path: path.clone(), lines: [], note: note.clone() } }
 
 priv fn lines_of(j: RepoJob, path: str, fresh: bool) -> gush.core.RepoSays needs { std.sys.Process, std.sys.Fs } {
@@ -105,6 +116,7 @@ priv fn lines_of(j: RepoJob, path: str, fresh: bool) -> gush.core.RepoSays needs
     if !top.ok { return no_lines(path, complaint_of(top)) }
     let root = top.out.trim().clone()
     if fresh {
+        if !is_inside(root, path) { return no_lines(path, "It isn't in this project") }
         return match read_new(gush.link.join(root, path)) {
             .Ok(text) => .Lines { path: path.clone(), lines: gush.core.new_lines(text), note: "" },
             .Err(why) => no_lines(path, why),
@@ -166,13 +178,13 @@ priv fn push(j: RepoJob) -> str needs { std.sys.Process, std.sys.Fs } {
     let remote = git(j, ["config", "--get", "branch.$branch.remote"], LOOK_NS).out.trim().clone()
     let there = git(j, ["config", "--get", "branch.$branch.merge"], LOOK_NS).out.trim().clone()
     if !remote.is_empty() && !there.is_empty() {
-        let sent = git(j, ["push", "-q", remote, "HEAD:$there"], PUSH_NS)
+        let sent = git(j, ["push", "-q", "--", remote, "HEAD:$there"], PUSH_NS)
         return if sent.ok { "" } else { push_trouble(sent) }
     }
     let all = [r.trim().clone() for r in git(j, ["remote"], LOOK_NS).out.lines() if !r.trim().is_empty()]
     if all.is_empty() { return "This project has no server to push to." }
     let to = if all.contains("origin") { "origin" } else { all[0].clone() }
-    let sent = git(j, ["push", "-q", "-u", to, "HEAD:refs/heads/$branch"], PUSH_NS)
+    let sent = git(j, ["push", "-q", "-u", "--", to, "HEAD:refs/heads/$branch"], PUSH_NS)
     if sent.ok { "" } else { push_trouble(sent) }
 }
 

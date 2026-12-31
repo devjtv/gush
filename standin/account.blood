@@ -203,7 +203,18 @@ fn accounts(p: Place) -> str needs { Everything } fails { Wrong } {
     make_sure(w.says_of("a3")? == .Failed { why: "The sign-in didn't work: access was refused" }, "a refusal went unnoticed")?
     make_sure([e.name.clone() for e in std.sys.Fs.list(gush.link.join(gush.link.private_folder(p.data), "accounts")) ?? []] == ["claude-a1"], "a folder was left behind")?
 
-    // Taken out: signed out, its folder gone, and everything behind the links still there.
+    // Taken out: signed out, its folder gone, and everything behind the links still there. One that an add-on made deep inside too.
+    let deep = gush.link.join(place, "cache/of/addons")
+    make_sure((try std.sys.Fs.make_dir_all(deep)).is_ok(), "couldn't make a folder deep inside")?
+    let link = gush.link.join(deep, "tides")
+    let there = gush.link.join(first, "skills")
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("cmd.exe")
+        cmd.raw_win_args = .Some("/d /s /c \"mklink /J \"${link.replace("/", "\\")}\" \"${there.replace("/", "\\")}\"\"")
+        let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        make_sure(ran is .Some(_), "cmd didn't start")?
+    } else { make_sure((try std.sys.Fs.symlink(there, link)).is_ok(), "couldn't link")? }
+    make_sure(std.sys.Fs.exists(gush.link.join(link, "tides/SKILL.md")) ?? false, "couldn't make a link deep inside")?
     w.client.ask(.Account { ask: .Remove { agent: .Claude, account: "a1" } })
     make_sure(w.says_of("a1")? == .Removed, "it wasn't taken out")?
     make_sure(!(std.sys.Fs.exists(place) ?? true), "its folder is still there")?

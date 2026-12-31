@@ -2,6 +2,8 @@
 namespace gush.terminal
 
 fn connect() -> u8 needs { Everything, std.tasks.Tasks } fails { Wrong } {
+    // Whoever comes in this way counts as a person.
+    only_a_person()?
     let data = data_folder()?
     let own = std.sys.Process.self_path() catch { _ => fail Wrong { why: "Gush can't find its own program." } }
     let _ = gush.engine.start_engine(own, data) catch { gush.engine.Trouble { why } => fail Wrong { why: "The engine couldn't be started: $why." } }
@@ -35,6 +37,11 @@ priv fn pass_lines(move fd: std.os.Fd) needs { Everything, std.tasks.Tasks } {
         inward.join_ok()
     }
     std.sys.Net.close_quiet(move fd)
+}
+
+/// Stops an agent inside Gush from doing what only a person may.
+fn only_a_person() needs { std.sys.Env } fails { Wrong } {
+    if std.sys.Env.var_non_empty(gush.core.THREAD_ENV) is .Some(_) { fail Wrong { why: "You're an agent running inside Gush. Only a person can do that." } }
 }
 
 /// `gush tools`: started by an agent inside Gush, and speaks MCP with it for the engine. Nothing else may be written to its

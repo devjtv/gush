@@ -63,16 +63,20 @@ pub struct TermView {
     pub above: u64 = 0
 }
 
+/// No terminal is larger than this. What another computer says is only believed up to here.
+priv const MOST_TERM: u64 = 2000
+
 /// Takes in what changed. News for another size than what's kept is only good when it's whole.
 pub fn TermView.take(mut v: TermView, says: TermSays) {
     let .Drew { rows, cols, whole, lines, cursor, title, back, above } = says else { return }
+    if rows > MOST_TERM || cols > MOST_TERM { return }
     if whole {
         v.lines = [TermRow { at, runs: [] } for at in 0..rows]
         v.rows = rows
         v.cols = cols
     }
     if rows != v.rows || cols != v.cols { return }
-    for l in lines { if l.at < v.lines.len() { v.lines[l.at] = l.clone() } }
+    for l in lines { if l.at < v.lines.len() && l.runs.all({ r => r.at <= r.to && r.to <= cols }) { v.lines[l.at] = l.clone() } }
     v.cursor = cursor
     v.title = title.clone()
     v.back = back

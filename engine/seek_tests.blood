@@ -9,3 +9,8 @@ test "what git says becomes one thing to do" {
 test "any project name makes a folder name" {
     assert plain_name("My: site/2") == "My- site-2" && plain_name("..") == "project" && plain_name("ferry") == "ferry"
 }
+
+test "a picture's path may have any letters" {
+    assert full_path("/p", "\u{1f680}.png") == gush.link.join("/p", "\u{1f680}.png") && full_path("/p", "ab\u{e9}.png") == gush.link.join("/p", "ab\u{e9}.png")
+    assert full_path("/p", "C:/x.png") == "C:/x.png" && full_path("/p", "/x.png") == "/x.png" && full_path("/p", "") == gush.link.join("/p", "")
+}

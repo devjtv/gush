@@ -134,6 +134,7 @@ fn computer_called(all: Vec<gush.link.FarComputer>, name: str) -> gush.link.FarC
 // Adding one
 
 fn computer(c: ComputerCommand) -> u8 needs { Everything } fails { Wrong } {
+    if !(c is .Ls(_)) { only_a_person()? }
     let data = data_folder()?
     let all = gush.link.read_computers(data)
     match c {

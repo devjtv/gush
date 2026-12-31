@@ -81,16 +81,23 @@ fn account_env(data: str, env: Vec<str>, agent: gush.core.Agent, account: str) -
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)) is .Ok(s) && s.kind is .Dir }
 
 /// Windows only lets administrators make ordinary links. A junction does the same for folders, and everyone may make one.
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(s) && s.kind is .Symlink }
+
 priv fn make_link(link: str, there: str, env: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
     let couldn_t = "couldn't share $there with this account"
-    if !on_windows() { std.sys.Fs.symlink(there, link) catch { std.sys.IoError { .. } => fail Trouble { why: couldn_t } }; return }
+    if !on_windows() {
+        // Another thread that starts at the same time may have made it just before.
+        std.sys.Fs.symlink(there, link) catch { std.sys.IoError { .. } => if !is_link(link) { fail Trouble { why: couldn_t } } }
+        return
+    }
     // These mean something to `cmd`, also between quotes.
     if link.contains("%") || there.contains("%") || link.contains("\"") || there.contains("\"") { fail Trouble { why: couldn_t } }
     let system = env_value(env, "SystemRoot")
     let cmd = std.sys.command(if system.is_empty() { "cmd.exe" } else { gush.link.join(gush.link.join(system, "System32"), "cmd.exe") })
     cmd.raw_win_args = .Some("/d /s /c \"mklink /J \"${link.replace("/", "\\")}\" \"${there.replace("/", "\\")}\"\"")
+    // What counts is whether it's there now, also when another thread that starts at the same time made it.
     let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
-    if ran is .None || !((try std.sys.Fs.lstat(link)) is .Ok(s) && s.kind is .Symlink) { fail Trouble { why: couldn_t } }
+    if ran is .None || !is_link(link) { fail Trouble { why: couldn_t } }
 }
 
 /// Copied each time, so a change to the settings counts for every account.
@@ -102,17 +109,26 @@ priv fn copy_settings(agent: gush.core.Agent, name: str, first: str, folder: str
     std.sys.Fs.write_atomic(to, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't write $to" } }
 }
 
-/// Removes an added account's folder, and nothing behind its links. The links go first, one by one, and if any is left nothing
-/// else is touched.
+/// Takes away every link in a folder, without following one. Says whether all are gone for certain.
+priv fn unlink(folder: str) -> bool needs { std.sys.Fs } {
+    let to_see: Vec<str> = [folder.clone()]
+    while (try to_see.pop()).ok() is .Some(at) {
+        let .Ok(inside) = (try std.sys.Fs.list(at)) else { return false }
+        for e in inside {
+            let path = gush.link.join(at, e.name)
+            let .Ok(s) = (try std.sys.Fs.lstat(path)) else { return false }
+            if s.kind is .Symlink { if (try std.sys.Fs.remove(path)).is_err() { return false } } else if s.kind is .Dir { to_see.push(path) }
+        }
+    }
+    true
+}
+
+/// Removes an added account's folder, and nothing behind its links. The links go first, one by one and however deep they are, and
+/// if any is left nothing else is touched.
 fn remove_folder(folder: str) needs { std.sys.Fs } fails { Trouble } {
     let still = "its folder couldn't be removed: $folder"
-    for e in std.sys.Fs.list(folder) ?? [] {
-        let path = gush.link.join(folder, e.name)
-        if (try std.sys.Fs.lstat(path)) is .Ok(s) && s.kind is .Symlink { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => fail Trouble { why: still } } }
-    }
-    for e in std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return } {
-        if !((try std.sys.Fs.lstat(gush.link.join(folder, e.name))) is .Ok(s) && !(s.kind is .Symlink)) { fail Trouble { why: still } }
-    }
+    if (try std.sys.Fs.list(folder)).is_err() { return }
+    if !unlink(folder) { fail Trouble { why: still } }
     std.sys.Fs.remove_tree(folder) catch { std.sys.IoError { .. } => fail Trouble { why: still } }
 }
 

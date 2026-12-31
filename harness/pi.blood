@@ -7,17 +7,24 @@ namespace gush.harness
 
 priv const PI_GATE: str = r#"// Gush's own: Pi has no setting for asking first, so this asks before a tool changes files or runs something.
 // Gush won't send Pi any work until it has heard that this is loaded.
-import { realpathSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, basename, join } from "node:path";
 
 // Where a path really leads, also when the file isn't there yet.
-function real(path: string): string {
-  try { return realpathSync(path); } catch { return dirname(path) === path ? path : join(real(dirname(path)), basename(path)); }
+function real(path: string, links = 0): string {
+  try { return realpathSync(path); } catch {}
+  if (dirname(path) === path) return path;
+  // A link to something that isn't there yet still leads there.
+  let to = "";
+  try { if (lstatSync(path).isSymbolicLink()) to = readlinkSync(path); } catch {}
+  if (to) { if (links > 40) throw new Error("Too many links"); return real(resolve(real(dirname(path), links + 1), to), links + 1); }
+  return join(real(dirname(path), links), basename(path));
 }
 
 function inside(folder: string, path: unknown): boolean {
   if (typeof path !== "string" || /^[~@]/.test(path) || path.startsWith("file:")) return false;
-  const way = relative(real(folder), real(resolve(folder, path)));
+  let way = "";
+  try { way = relative(real(folder), real(resolve(folder, path))); } catch { return false; }
   return way !== "" && !isAbsolute(way) && way.split(/[\\/]/)[0] !== "..";
 }
 
@@ -28,6 +35,7 @@ export default function (pi: any) {
   const always = new Set<string>();
   // Gush asks the person itself before one of its own tools does something that needs a yes.
   const tools = process.env.GUSH_PI_TOOLS;
+  const ours = new Set("OUR_TOOLS".split(" ").map((name) => "mcp__gush__" + name));
   if (tools && pi.registerMcpServer) {
     pi.registerMcpServer("gush", {
       command: tools, args: ["tools"], exposure: "direct", timeout: 90,
@@ -37,9 +45,9 @@ export default function (pi: any) {
   pi.on("session_start", (_event: any, ctx: any) => { if (ctx.mode !== "tui") ctx.ui.setStatus("gush", "asks:" + mode); });
   pi.on("tool_call", async (event: any, ctx: any) => {
     const tool = event.toolName;
-    if (mode === "none" || looks.has(tool) || (tools && tool.startsWith("mcp__gush__"))) return;
+    if (mode === "none" || looks.has(tool) || (tools && ours.has(tool))) return;
     if (mode === "plan") return { block: true, reason: "Only planning is allowed in this thread. Nothing may be changed or run." };
-    const outside = edits.has(tool) && !inside(ctx.cwd, event.input.path);
+    const outside = edits.has(tool) && !inside(ctx.cwd, event.input?.path);
     // A yes for good covers every edit in the folder, or that one command, or that one tool.
     const covers = edits.has(tool) ? "edits" : tool === "bash" ? "bash " + event.input.command : "tool " + tool;
     if (!outside && (always.has(covers) || (mode === "commands" && edits.has(tool)))) return;
@@ -75,7 +83,7 @@ priv fn pi_terminal(setup: gush.core.Setup) -> Launch {
     if !setup.model.is_empty() { args.push("--model"); args.push(setup.model.clone()) }
     if !setup.effort.is_empty() { args.push("--thinking"); args.push(setup.effort.clone()) }
     if setup.permission == .PlanOnly { args.push("--tools"); args.push("read,grep,find,ls") }
-    Launch { program: "pi", args, env: [EnvVar { name: "GUSH_PI_ASKS", value: pi_asks(setup.permission) }], helper: "pi-gate.ts", helper_text: PI_GATE }
+    Launch { program: "pi", args, env: [EnvVar { name: "GUSH_PI_ASKS", value: pi_asks(setup.permission) }], helper: "pi-gate.ts", helper_text: PI_GATE.replace("OUR_TOOLS", std.text.join(our_tools(), " ")) }
 }
 
 priv fn pi_request(mut t: Talk, what: CallKind, body: str) -> str { "{\"id\":\"${number_call(mut t, what)}\",$body}" }

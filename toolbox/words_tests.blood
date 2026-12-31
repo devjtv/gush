@@ -30,6 +30,9 @@ test "only the secret itself is hidden" {
     assert hide_secrets("DB_PASSWORD=hunter22\nDB_NAME=shop", []) == "DB_PASSWORD=[hidden]\nDB_NAME=shop"
     assert hide_secrets("https://web:hunter22@example.com", []) == "https://web:[hidden]@example.com"
     assert hide_secrets("before\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\nafter é", []) == "before\n[hidden]\nafter é"
+    assert hide_secrets("https://web:hunter@22@example.com/a@b", []) == "https://web:[hidden]@example.com/a@b"
+    assert hide_secrets("\"password\": \"hunter22\", \"api_key\":\t\"abc123\"", []) == "\"password\": \"[hidden]\", \"api_key\":\t\"[hidden]\""
+    for plain in ["the token: refresh it", "password: string", "max_tokens = 100000", "secretary: miss 12345678", "const token = nextToken()"] { assert hide_secrets(plain, []) == plain }
     assert hide_secrets("it said plainword", ["plainword"]) == "it said [hidden]"
 }
 
