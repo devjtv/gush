@@ -12,8 +12,8 @@ pub const VERSION: u64 = 1
 /// 4 added Pi, 5 added `Order.Term`, 6 added Antigravity, 7 added `Projects`, 8 made messages wait that can be taken back, and
 /// 9 added past chats, 10 accounts and how full their plans are, 11 the list of projects and threads, 12 agents that start agents, 13 a project's own
 /// picture, 14 the pictures agents look at, and 16 a project's files
-/// and what an agent's messages can start with, and 17 what its computer looks like.
-pub const LEVEL: u64 = 17
+/// and what an agent's messages can start with, 17 what its computer looks like, and 18 one engine taking over from another.
+pub const LEVEL: u64 = 18
 
 /// The longest line either side accepts. The engine keeps every entry well under it.
 pub const MAX_LINE: u64 = 8_388_608
@@ -50,6 +50,8 @@ pub enum ToEngine {
     Picture { thread: str, name: str }
     /// Ends every agent, then the engine.
     Shutdown
+    /// From a new engine that wants to go on where this one is. `notes` says which kind it can read.
+    HandOver { notes: u64 }
 }
 
 @derive(Eq, std.Show, std.Json)
@@ -84,6 +86,8 @@ pub enum FromEngine {
     Term { thread: str, kind: gush.core.TermKind, says: gush.core.TermSays }
     /// The file itself in base64, or nothing when it's gone.
     Picture { thread: str, name: str, data: str }
+    /// Why it can't right now, or nothing: everything is written down, and the engine is on its way out.
+    HandOver { why: str }
 }
 
 @derive(Eq, std.Show, std.Json)

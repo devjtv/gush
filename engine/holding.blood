@@ -1,0 +1,59 @@
+/// Programs that go on when the engine is replaced: agents and terminals. `gush-agents` holds them, and this is the way there.
+namespace gush.engine
+
+/// The word that makes this program `gush-agents`.
+pub const HOLD: str = "hold-agents"
+const HOLDER_NS: u64 = 15_000_000_000
+
+/// The holder for this data folder, started when there's none.
+fn holder_for(program: str, data: str) -> gush.link.Contact needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if gush.holder.contact_of(data) is .Some(c) { return c }
+    // A copy, so an update can put a new Gush in place while this one goes on, and so it has a name of its own in lists of programs.
+    let folder = gush.link.private_folder(data)
+    let own = gush.link.join(folder, if on_windows() { "gush-agents.exe" } else { "gush-agents" })
+    let copied = try {
+        let bytes = std.sys.Fs.read(program)?
+        std.sys.Fs.write_atomic(own, bytes.view_of())?
+        if !on_windows() {
+            let fd = std.sys.Fs.open(own, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 448)?
+        }
+    }
+    // Someone else may be starting it right now, and then its file is in use.
+    let there = copied.is_ok() || (std.sys.Fs.exists(own) ?? false)
+    let cmd = std.sys.command(if there { own } else { program.clone() })
+    cmd.args = [HOLD.clone(), "--data", data.clone()]
+    cmd.cwd = data.clone()
+    if std.os.target() is .MacOs { cmd.env = .Some(["$MAC_CACHE=0", "PATH=/usr/bin:/bin"]) }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .File { path: gush.link.join(folder, "agents.log"), append: false }, own_group: false, reset_sigpipe: true, detached: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't start gush-agents" } }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(e) => { let std.sys.IoDetachError { child: stuck, .. } = move e; std.sys.IoChild.abort(move stuck); fail Trouble { why: "couldn't start gush-agents" } }
+    }
+    let until = std.sys.Clock.now() + HOLDER_NS
+    while std.sys.Clock.now() < until {
+        if gush.holder.contact_of(data) is .Some(c) { return c }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail Trouble { why: "gush-agents didn't start" }
+}
+
+/// Starts a program there.
+fn hold_program(program: str, data: str, id: str, p: gush.holder.Program) -> gush.holder.Held needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } fails { Trouble } {
+    if !((try std.sys.Fs.stat(std.sys.Fs.resolve(p.folder) ?? "")) is .Ok(info) && info.kind is .Dir) { fail Trouble { why: "the folder ${p.folder} isn't there" } }
+    let contact = holder_for(program, data)?
+    gush.holder.hold(contact, id, p) catch { std.sys.IoError { .. } => fail Trouble { why: "${p.program} didn't start" } }
+}
+
+/// Carries on with a program an earlier engine left there.
+fn take_program(data: str, id: str, from: u64) -> gush.holder.Held needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } fails { Trouble } {
+    let .Some(contact) = gush.holder.contact_of(data) else { fail Trouble { why: "its program was gone after the update" } }
+    gush.holder.attach(contact, id, from) catch { std.sys.IoError { .. } => fail Trouble { why: "its program was gone after the update" } }
+}
+
+/// The name of a new one. Nothing an earlier engine started can have the same.
+fn new_held_id(run: u64) -> str needs { std.sys.Process, std.sys.Clock } { "${std.sys.Process.pid()}-$run-${(std.sys.Clock.wall().ns / 1_000_000).to_u64()}" }

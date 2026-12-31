@@ -29,11 +29,14 @@ pub struct Heard {
     pub skills: Option<Vec<gush.core.Skill>> = .None
 }
 
+@derive(std.Json)
 priv struct Message { id: str, text: str }
 
 /// A question waiting for a person, with the exact line to write for each answer.
+@derive(std.Json)
 priv struct OpenAsk { id: str, call: str, step: str, once: str, always: str, no: str }
 
+@derive(std.Json)
 priv struct OpenStep {
     id: str
     step: gush.core.Step
@@ -44,19 +47,20 @@ priv struct OpenStep {
 }
 
 /// Something asked of the agent that it hasn't answered yet.
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct Call { id: u64, what: CallKind }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 priv enum CallKind { Hello, Start, Setting { must: bool }, Turn, Stop }
 
+@derive(std.Json)
 pub struct Talk {
     priv setup: gush.core.Setup
     priv tools: Tools = Tools {}
     /// Agents it started by itself.
     priv helpers: Vec<OpenHelper> = []
     /// Calls that are about helpers, so they're no steps of its own.
-    priv asides: Set<str> = Set.new<str>()
+    priv asides: Vec<str> = []
     /// It can be given work.
     priv ready: bool = false
     /// Why it couldn't start. The next message tries again.
@@ -123,6 +127,11 @@ pub fn terminal_for(setup: gush.core.Setup) -> Option<Launch> {
         .Pi => .Some(pi_terminal(setup))
     }
 }
+
+/// Everything about where it is, for another engine that carries on.
+pub fn Talk.write_down(t: Talk) -> str { std.json.encode(t) }
+
+pub fn Talk.picked_up(text: str) -> Option<Talk> { (try std.json.decode<Talk>(text)).ok() }
 
 pub fn Talk.new(setup: gush.core.Setup) -> Talk { Talk.with(setup, Tools {}) }
 

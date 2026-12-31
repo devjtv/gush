@@ -1,0 +1,11 @@
+/// `gush-agents`: holds the agents and terminals that run, so they go on while the engine is replaced. It knows nothing
+/// about what they say. It starts programs, passes bytes both ways, and keeps what an engine hasn't dealt with yet.
+Package {
+    name: "gush.holder"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "pty", source: .Blood, allow_ffi: true },
+        Dep { name: "gush.link", caps: [.Net] },
+    ]
+}

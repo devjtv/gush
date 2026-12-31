@@ -11,6 +11,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood },
         Dep { name: "gush.core" },
         Dep { name: "gush.harness" },
+        Dep { name: "gush.holder", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true },
         Dep { name: "gush.toolbox" },
         Dep { name: "gush.link", caps: [.Net] },
     ]

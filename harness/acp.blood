@@ -288,8 +288,8 @@ priv fn acp_helper(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -> boo
 /// their whole answers.
 priv fn omp_helpers(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -> bool {
     let name = text_at(u, ["name"])
-    if name == "wait" { let _ = t.asides.insert(id.clone()) }
-    if name == "task" || !list_at(u, ["rawInput", "tasks"]).is_empty() { let _ = t.asides.insert(id.clone()) }
+    if name == "wait" { set_aside(mut t, id) }
+    if name == "task" || !list_at(u, ["rawInput", "tasks"]).is_empty() { set_aside(mut t, id) }
     if !t.asides.contains(id) { return false }
     for p in list_at(u, ["rawOutput", "details", "progress"]) {
         let own = text_at(p, ["id"])
@@ -337,7 +337,7 @@ priv fn opencode_helper(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -
     let named = text_at(u, ["title"]) == "task" && text_at(u, ["kind"]) == "think"
     if !t.asides.contains(id) {
         if !named && (task.is_empty() || text_at(u, ["rawInput", "subagent_type"]).is_empty()) { return false }
-        let _ = t.asides.insert(id.clone())
+        set_aside(mut t, id)
     }
     if !task.is_empty() {
         let name = text_at(u, ["rawInput", "description"])
@@ -358,7 +358,7 @@ priv fn opencode_helper(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -
 /// It only says that it starts one. What came of it is in the agent's own words, so the card closes with the turn.
 priv fn agy_helper(mut t: Talk, id: str, u: std.json.Value, mut h: Heard) -> bool {
     if text_at(u, ["name"]) != "invoke_subagent" && !t.asides.contains(id) { return false }
-    let _ = t.asides.insert(id.clone())
+    set_aside(mut t, id)
     let task = text_at(u, ["rawInput", "Prompt"])
     if !task.is_empty() { begin_helper(mut t, mut h, id, gush.core.Helper { agent: .Antigravity, name: plain_name(text_at(u, ["rawInput", "Role"])), task }) }
     if text_at(u, ["status"]) == "failed" { end_helper(mut t, mut h, id, "", acp_failure(u), false) }
@@ -498,3 +498,6 @@ priv fn acp_asks(mut t: Talk, v: std.json.Value, id: str, mut h: Heard) {
         always: if always.is_empty() { "" } else { acp_picked(id, always) }, no: acp_picked(id, no)
     })
 }
+
+/// A call that's about helpers, so it's no step of its own.
+priv fn set_aside(mut t: Talk, id: str) { if !t.asides.contains(id) { t.asides.push(id.clone()) } }

@@ -1,0 +1,222 @@
+/// The engine's side: a program that runs in the holder, used much like one of its own.
+namespace gush.holder
+
+pub linear struct Held {
+    pub id: str
+    priv fd: std.os.Fd
+    priv poller: std.sys.Poller
+    priv got: std.bytes.Bytes
+    priv said: std.bytes.Bytes
+    priv complaints: std.bytes.Bytes
+    /// How much of what it said was given out by `read_within`.
+    pub given: u64
+    priv taken: bool
+    priv gone: bool
+}
+
+const SOCKET: std.sys.Token = std.sys.Token { raw: 1 }
+const HELLO_NS: u64 = 15_000_000_000
+
+fn lost() -> std.sys.IoError { std.sys.IoError { kind: .UnexpectedEof, path: "gush-agents" } }
+
+pub fn contact_path(data: str) -> str { gush.link.join(gush.link.private_folder(data), "agents.json") }
+
+/// The holder that says it's there, if one runs.
+pub fn contact_of(data: str) -> Option<gush.link.Contact> needs { std.sys.Fs } {
+    if !is_held(contact_path(data), data) { return .None }
+    gush.link.contact_in(contact_path(data))
+}
+
+/// Whether someone has the lock on this file. The system lets go of it when a program dies.
+priv fn is_held(path: str, data: str) -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(gush.link.private_folder(data)) ?? false) { return false }
+    let .Ok(got) = move (try std.sys.Fs.try_lock_path(path)) else { return true }
+    let .Some(lock) = move got else { return true }
+    std.sys.Fs.Lock.release(move lock)
+    false
+}
+
+/// Asks the holder for something and gives the connection with its answer.
+priv fn knock(c: gush.link.Contact, ask: Ask) -> (Held, Answer) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let (fd, there) = gush.link.dial(c)?
+    let .Ok(poller) = (try std.sys.Poll.open()) else { std.sys.Net.close_quiet(move fd); fail lost() }
+    let h = Held { id: "", fd: move fd, poller, got: std.bytes.Bytes.new(), said: std.bytes.Bytes.new(), complaints: std.bytes.Bytes.new(), given: 0, taken: false, gone: false }
+    let until = std.sys.Clock.now() + HELLO_NS
+    let answer = try {
+        let any = std.sys.Interest.of(.Readable)
+        std.sys.Poll.register_fd(mut h.poller, h.fd.borrow(), SOCKET, if there { any } else { any.with(.Writable) })?
+        if !there {
+            let events: Vec<std.sys.PollEvent> = []
+            let _ = std.sys.Poll.wait(mut h.poller, mut events, .Some(HELLO_NS))?
+            std.sys.Net.connect_finish(h.fd)?
+            std.sys.Poll.modify_fd(mut h.poller, h.fd.borrow(), SOCKET, any)?
+        }
+        h.send(std.bytes.of_str("${c.key}\n${gush.link.write_line(ask)}\n"), until)?
+        if h.line(until)? != c.proof { fail std.sys.IoError { kind: .Denied, path: "gush-agents" } }
+        gush.link.read_line<Answer>(h.line(until)?) ?? fail lost()
+    }
+    match move answer {
+        .Ok(a) => (move h, a)
+        .Err(e) => { h.leave(); fail e }
+    }
+}
+
+/// Starts a program there.
+pub fn hold(c: gush.link.Contact, id: str, program: Program) -> Held needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let (h, a) = knock(c, .Start { id: id.clone(), program: program.clone() })?
+    if !a.why.is_empty() { h.leave(); fail std.sys.IoError { kind: .NotFound, path: a.why } }
+    h.id = id.clone()
+    h
+}
+
+/// Carries on with one that's there already.
+pub fn attach(c: gush.link.Contact, id: str, from: u64) -> Held needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let (h, a) = knock(c, .Attach { id: id.clone(), from })?
+    if !a.why.is_empty() { h.leave(); fail std.sys.IoError { kind: .NotFound, path: a.why } }
+    h.id = id.clone()
+    h.given = from
+    h
+}
+
+/// Ends every program but these. Says how many are left, or nothing when the holder can't be used by this engine.
+pub fn keep_only(c: gush.link.Contact, ids: Vec<str>) -> Option<u64> needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    let .Ok((h, a)) = move (try knock(c, .Keep { ids: ids.clone() })) else { return .None }
+    h.leave()
+    if a.holder == HOLDER { .Some(a.held) } else { .None }
+}
+
+/// Ends every program and the holder itself, and waits for that.
+pub fn leave_all(data: str, wait_ns: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    let .Some(c) = contact_of(data) else { return }
+    if move (try knock(c, .Leave)) is .Ok((h, _)) { h.leave() }
+    let until = std.sys.Clock.now() + wait_ns
+    while std.sys.Clock.now() < until && contact_of(data) is .Some(_) { std.sys.Clock.sleep(std.time.millis(10)) }
+}
+
+/// Lets go of it. The program goes on, and what it says is kept for the next engine.
+pub fn Held.leave(move h: Held) needs { std.sys.Net, std.sys.Poll } {
+    let Held { fd, poller, .. } = move h
+    std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Ends the program with everything it started, and waits until it's gone.
+pub fn Held.end(move h: Held, within_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = std.sys.Clock.now() + within_ns
+    if h.part(END, [], until) {
+        h.gone = false
+        while !h.gone && std.sys.Clock.now() < until {
+            h.said.clear()
+            if (try h.fill(50_000_000)).is_err() { break }
+        }
+    }
+    h.leave()
+}
+
+/// Reads what it said next. Nothing left and gone gives 0, and nothing yet fails with `TimedOut`, as with a program of one's own.
+pub fn Held.read_within(mut h: Held, mut into: std.bytes.Bytes, wait_ns: u64) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if h.said.is_empty() && !h.gone { h.fill(wait_ns)? }
+    let n = h.said.len()
+    if n == 0 { if h.gone { return 0 }; fail std.sys.IoError { kind: .TimedOut, path: "gush-agents" } }
+    into.push_bytes(h.said.view_of())
+    h.said.clear()
+    h.given += n
+    n
+}
+
+/// What it complained about since the last time.
+pub fn Held.complaints(mut h: Held) -> str {
+    let out = std.text.from_utf8_lossy(h.complaints.view_of())
+    h.complaints.clear()
+    out
+}
+
+/// Everything before this byte was dealt with, so it never has to be said again.
+pub fn Held.done(mut h: Held, upto: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } { let _ = h.part(DONE, std.bytes.of_str("$upto"), std.sys.Clock.now() + 2_000_000_000) }
+
+pub fn Held.size(mut h: Held, rows: u64, cols: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } { let _ = h.part(SIZE, std.bytes.of_str("$rows $cols"), std.sys.Clock.now() + 2_000_000_000) }
+
+/// Gives it something to read. With `wait_ns` it's only true once the program has taken all of it.
+pub fn Held.write(mut h: Held, bytes: [u8], wait_ns: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = std.sys.Clock.now() + std.num.max(wait_ns, 2_000_000_000)
+    let from: u64 = 0
+    while from < bytes.len {
+        let to = std.num.min(bytes.len, from + MOST_PART)
+        if !h.part(IN, bytes[from..to], until) { return false }
+        from = to
+    }
+    if wait_ns == 0 { return true }
+    h.taken = false
+    if !h.part(TELL, [], until) { return false }
+    while !h.taken {
+        if h.gone || std.sys.Clock.now() > until || (try h.fill(20_000_000)).is_err() { return h.taken }
+    }
+    true
+}
+
+priv fn Held.part(mut h: Held, kind: u8, bytes: [u8], until: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    add_part(mut out, kind, bytes)
+    (try h.send(out.view_of(), until)).is_ok()
+}
+
+/// Sends all of it, and reads meanwhile, so two sides that are both full don't wait for each other.
+priv fn Held.send(mut h: Held, bytes: [u8], until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes)
+    let at: u64 = 0
+    while at < out.len() {
+        match try std.sys.Net.send_from(h.fd, out, at) {
+            .Ok(n) => at += n
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) && !e.is_interrupted() { fail e }
+                if std.sys.Clock.now() > until { fail std.sys.IoError { kind: .TimedOut, path: "gush-agents" } }
+                h.fill(2_000_000)?
+            }
+        }
+    }
+}
+
+priv fn Held.line(mut h: Held, until: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        let end = std.bytes.find_byte(h.got.view_of(), 0, h.got.len(), 10)
+        if end < h.got.len() {
+            let out = std.text.from_utf8_lossy(h.got.view_of()[0..end])
+            h.got.consume(end + 1)
+            return out
+        }
+        if std.sys.Clock.now() > until { fail std.sys.IoError { kind: .TimedOut, path: "gush-agents" } }
+        h.take_in(50_000_000)?
+    }
+}
+
+/// Waits for something to come in, and reads it.
+priv fn Held.take_in(mut h: Held, wait_ns: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut h.poller, mut events, .Some(wait_ns))?
+    if events.is_empty() { return }
+    let read: u64 = 0
+    while read < 1_048_576 {
+        let n = std.sys.Net.recv_upto(h.fd, mut h.got, MOST_PART) catch { e => if e.kind is .WouldBlock || e.is_interrupted() { return } else { fail e } }
+        if n == 0 { fail lost() }
+        read += n
+    }
+}
+
+priv fn Held.fill(mut h: Held, wait_ns: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let came = try h.take_in(wait_ns)
+    let at: u64 = 0
+    while next_part(h.got.view_of(), at) is .Some((kind, from, to)) {
+        match kind {
+            x if x == OUT => h.said.push_bytes(h.got.view_of()[from..to])
+            x if x == COMPLAINT => h.complaints.push_bytes(h.got.view_of()[from..to])
+            x if x == TAKEN => h.taken = true
+            x if x == GONE => h.gone = true
+            _ => {}
+        }
+        at = to
+    }
+    h.got.consume(at)
+    // What came before the end still counts.
+    if came is .Err(e) && !h.gone { if h.said.is_empty() { fail e } }
+}

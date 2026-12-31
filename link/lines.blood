@@ -54,6 +54,9 @@ pub fn LineReader.next(mut r: LineReader) -> Option<Line> {
     }
 }
 
+/// How much has come of a line that isn't whole yet.
+pub fn LineReader.held(r: LineReader) -> u64 { r.held.len() - r.at }
+
 /// What came after the last line break, for when nothing more is coming.
 pub fn LineReader.rest(mut r: LineReader) -> str {
     let text = if r.skipping { "" } else { std.text.from_utf8_lossy(r.held.view_of()[r.at..]) }

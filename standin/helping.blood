@@ -109,6 +109,16 @@ fn helpers(p: Place) -> str needs { Everything } fails { Wrong } {
     w.until(15, "a third card", { w => w.began().len() == 3 })?
     w.say("t1", "m6", "tool wait_for_threads {\"threads\":[\"t3\"]}")
     w.until(20, "the wait's end", { w => w.said().contains("t3 \"count 30 40\" finished") })?
+    // Another engine takes over in the middle of a wait, and the agent never notices.
+    w.say("t1", "m7", "tool start_thread ${task("codex", "count 60 50")}")
+    w.until(15, "a fourth card", { w => w.began().len() == 4 })?
+    w.say("t1", "m8", "tool wait_for_threads {\"threads\":[\"t4\"]}")
+    for _ in 0..3 {
+        w.look(SECOND / 3)
+        gush.engine.replace_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: "it couldn't be replaced: $why" } }
+    }
+    w.until(20, "the wait's end after a new engine", { w => w.said().contains("t4 \"count 60 50\" finished") })?
+    make_sure(w.came_back().len() == 4 && w.came_back()[3] == words(60).trim(), "after a new engine it came back with ${w.came_back()}")?
     // Nobody hears twice.
     let ended = w.count_ended()
     w.look(SECOND)

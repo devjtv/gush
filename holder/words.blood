@@ -1,0 +1,85 @@
+/// What an engine and the holder say to each other. Each program that's held has a connection of its own: first the key, then
+/// one line that says what's wanted and one line back, and from then on parts, each with its kind and length in front.
+namespace gush.holder
+
+/// Goes up when an older holder can't be talked to any more. An engine that finds another number waits until nothing runs,
+/// and then puts its own holder in place. So it's worth a lot to never change what's in this file.
+pub const HOLDER: u64 = 1
+
+@derive(Eq, std.Json)
+pub struct Program {
+    pub program: str
+    pub args: Vec<str> = []
+    /// For Windows programs that split their words in a way of their own.
+    pub raw: Option<str> = .None
+    pub env: Vec<str> = []
+    pub folder: str
+    /// For a program in a terminal: how large that is. Otherwise 0.
+    pub rows: u64 = 0
+    pub cols: u64 = 0
+}
+
+@derive(Eq, std.Json)
+@std.Json(tag: "type")
+pub enum Ask {
+    Start { id: str, program: Program }
+    /// Carries on with one that runs, from this byte of what it said.
+    Attach { id: str, from: u64 }
+    /// Ends every program but these.
+    Keep { ids: Vec<str> }
+    /// Ends every program, and then the holder.
+    Leave
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct Answer { pub why: str = "", pub holder: u64 = HOLDER, pub held: u64 = 0 }
+
+// From the holder
+const OUT: u8 = 'o'
+const COMPLAINT: u8 = 'e'
+/// Everything it was given is with the program.
+const TAKEN: u8 = 't'
+/// The program is gone, and all it said was sent.
+const GONE: u8 = 'x'
+// From the engine
+const IN: u8 = 'i'
+/// Say when all of that is taken.
+const TELL: u8 = 'w'
+/// Everything before this byte is dealt with and can be forgotten.
+const DONE: u8 = 'd'
+const SIZE: u8 = 's'
+const END: u8 = 'k'
+
+const MOST_PART: u64 = 65_536
+
+fn add_part(mut out: std.bytes.Bytes, kind: u8, bytes: [u8]) {
+    out.push_byte(kind)
+    let n = bytes.len
+    for by in [24u64, 16, 8, 0] { out.push_byte(((n >> by) & 255).to_u8()) }
+    out.push_bytes(bytes)
+}
+
+/// The next whole part, and how many bytes it took. Nothing until all of it is there.
+fn next_part(b: [u8], from: u64) -> Option<(u8, u64, u64)> {
+    if from + 5 > b.len { return .None }
+    let n: u64 = 0
+    for i in 1..5 { n = (n << 8) | b[from + i].to_u64() }
+    if from + 5 + n > b.len { .None } else { .Some((b[from], from + 5, from + 5 + n)) }
+}
+
+/// What a program said and an engine hasn't dealt with yet.
+struct Kept { bytes: std.bytes.Bytes, start: u64 = 0, sent: u64 = 0 }
+
+fn Kept.new() -> Kept { Kept { bytes: std.bytes.Bytes.new() } }
+fn Kept.end(k: Kept) -> u64 { k.start + k.bytes.len() }
+fn Kept.unsent(k: Kept) -> u64 { k.end() - k.sent }
+fn Kept.add(mut k: Kept, more: [u8]) { k.bytes.push_bytes(more) }
+fn Kept.done(mut k: Kept, upto: u64) {
+    if upto <= k.start || upto > k.end() { return }
+    k.bytes.consume(upto - k.start)
+    k.start = upto
+    if k.sent < upto { k.sent = upto }
+    if k.bytes.is_empty() && k.bytes.cap() > 1_048_576 { k.bytes = std.bytes.Bytes.new() }
+}
+/// Goes on from there for another engine. False when that part is forgotten already.
+fn Kept.go_from(mut k: Kept, from: u64) -> bool { if from < k.start || from > k.end() { return false }; k.sent = from; true }

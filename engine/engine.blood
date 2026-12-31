@@ -59,6 +59,10 @@ linear struct Hub {
     /// Gush's own program, for the tools agents get.
     program: str
     stopping: bool
+    /// Another engine is taking over.
+    handing: Option<Handing> = .None
+    /// Threads whose agent goes on from before this engine.
+    going: Vec<str> = []
 }
 
 const LISTENER: std.sys.Token = std.sys.Token { raw: 1 }
@@ -69,60 +73,39 @@ const REPORTS: u64 = 256
 /// How long agents get to end when the engine stops.
 const STOP_NS: u64 = 5_000_000_000
 
+/// The lock on this data folder. The engine that has it may be on its way out.
+priv fn own_data(data: str, wait_ns: u64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let until = std.sys.Clock.now() + wait_ns
+    loop {
+        let got = std.sys.Fs.try_lock_path(gush.link.contact_path(data)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't lock $data" } }
+        if move got is .Some(lock) { return move lock }
+        if std.sys.Clock.now() >= until { fail Trouble { why: "Gush's engine is already running" } }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
 /// Runs until it's told to stop. Fails at once when another engine already uses this data folder.
-pub fn serve<T: Speaks + std.Storable>(data: str)
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.tasks.Tasks, pty.PtySys, std.os.Libc } fails { Trouble } {
+pub fn serve<T: Speaks + std.Storable>(data: str, wait: bool)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Trouble } {
     prepare_folders(data)?
-    let lock = std.sys.Fs.try_lock_path(gush.link.contact_path(data)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't lock $data" } }
-    let .Some(held) = move lock else { fail Trouble { why: "Gush's engine is already running" } }
+    let held = own_data(data, if wait { STOP_NS } else { 0 })?
     defer std.sys.Fs.Lock.release(move held)
-    let (listener, contact) = open_door(data)?
+    let notes = take_notes(data)
+    let secrets = if notes is .Some(n) { (n.key.clone(), n.proof.clone()) } else { ("", "") }
+    let (listener, contact) = gush.link.open_door(data, gush.link.contact_path(data), "engine.sock", secrets) catch {
+        std.sys.IoError { kind, .. } => fail Trouble { why: "couldn't open a way in for windows: ${std.sys.IoKind.message(kind)}" }
+        std.os.Errno { code } => fail Trouble { why: "couldn't open a way in for windows: error $code" }
+    }
     defer {
         std.sys.Net.close_quiet(move listener)
         std.sys.Fs.remove(gush.link.contact_path(data)) ?? ()
         if !contact.socket.is_empty() { std.sys.Fs.remove(contact.socket) ?? () }
     }
-    run_hub<T>(data, listener, contact) catch { e => fail Trouble { why: "the engine had to stop: $e" } }
+    run_hub<T>(data, listener, contact, notes) catch { e => fail Trouble { why: "the engine had to stop: $e" } }
 }
 
-/// Starts listening and writes down where, for windows to find.
-priv fn open_door(data: str) -> (std.os.Fd, gush.link.Contact)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Process, std.sys.Random } fails { Trouble } {
-    try {
-        let contact = gush.link.Contact {
-            process: std.sys.Process.pid(), key: std.enc.hex_str(std.sys.Random.bytes(32)?), proof: std.enc.hex_str(std.sys.Random.bytes(32)?),
-        }
-        let listener = if on_windows() {
-            let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-            errdefer std.sys.Net.close_quiet(move l)
-            contact.port = std.sys.Net.local_port(l)?
-            move l
-        } else {
-            contact.socket = socket_path(data)?
-            std.sys.Fs.remove(contact.socket) ?? ()
-            std.sys.Unix.listen_with_mode(contact.socket, 64, 384)?   // rw for the user, nothing for anyone else
-        }
-        errdefer std.sys.Net.close_quiet(move listener)
-        std.sys.Net.set_nonblocking(listener, true)?
-        std.sys.Fs.write_atomic(gush.link.contact_path(data), std.bytes.of_str(gush.link.write_line(contact)))?
-        (move listener, contact)
-    } catch {
-        std.sys.IoError { kind, .. } => fail Trouble { why: "couldn't open a way in for windows: ${std.sys.IoKind.message(kind)}" },
-        std.os.Errno { code } => fail Trouble { why: "couldn't open a way in for windows: error $code" },
-    }
-}
-
-/// A socket's path can't be long. When the data folder's is, a new folder in the temporary one holds it.
-priv fn socket_path(data: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
-    let usual = gush.link.join(gush.link.private_folder(data), "engine.sock")
-    if usual.len() < 100 { return usual }
-    let folder = "/tmp/gush-${std.enc.hex_str(std.sys.Random.bytes(8)?)}"
-    std.sys.Fs.create_dir_mode(folder, 448)?
-    "$folder/engine.sock"
-}
-
-priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contact: gush.link.Contact)
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contact: gush.link.Contact, notes: Option<Notes>)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, listener.borrow(), LISTENER, std.sys.Interest.of(.Readable))?
     let waker = poller.waker(WAKE)?
@@ -149,9 +132,14 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
         data: data.clone(), env: agent_env(), contact: contact.clone(), poller, conns: Vec.new_linear<Conn>(),
         threads: Vec.new_linear<Thread>(), places: Map.new<str, u64>(), starting: Vec.new_linear<Start>(), runs: 0, jobs: [], busy: [], job_count: 0, accounts: read_accounts(data), computer: read_computer(data), lists: read_list(data), known: read_lists(data), terms: Vec.new_linear<Term>(), wanted: [], projects: Projects {}, digs: [], digging: 0, finds: [], finding: 0, skills: read_kept_skills(data), helpers: no_helpers(), program: std.sys.Process.self_path() ?? "", stopping: false,
     }
+    // From here on threads are looked up, and these are still in the middle of something.
+    if notes is .Some(n) { h.going = n.going() }
     for id in (try std.json.decode<Vec<str>>(std.sys.Fs.read_text(paused_path(data)) ?? "[]")).ok() ?? [] { let _ = h.find(id) }
     h.list_begin()
+    if notes is .Some(n) { h.pick_up(n) }
+    end_strays(data, notes)
     let outcome: Option<std.sys.IoError> = .None
+    let handed = false
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         let events: Vec<std.sys.PollEvent> = []
@@ -163,7 +151,8 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
                     .Err(.Full { item }) | .Err(.Closed { item }) => drop_start(move item),
                 }
             }
-            while h.next_job() is .Some(job) {
+            // On its way out it begins nothing new.
+            while !h.is_handing() && h.next_job() is .Some(job) {
                 if jobs.send(job).is_ok() { tasks.push_linear(fork { repo_task(jobs, looked, waker) }) }
             }
             while h.next_term() is .Some(start) {
@@ -174,16 +163,16 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
             }
             reap(mut tasks)
             let now = std.sys.Clock.now()
-            while h.next_look<T>(now) is .Some(job) {
+            while !h.is_handing() && h.next_look<T>(now) is .Some(job) {
                 if looks.send(job).is_ok() { tasks.push_linear(fork { models_task(looks, lists, waker) }) }
             }
-            while h.next_dig() is .Some(job) {
+            while !h.is_handing() && h.next_dig() is .Some(job) {
                 if digs.send(job).is_ok() { tasks.push_linear(fork { past_task(digs, dug, waker) }) }
             }
-            while h.next_find() is .Some(job) {
+            while !h.is_handing() && h.next_find() is .Some(job) {
                 if finds.send(job).is_ok() { tasks.push_linear(fork { files_task(finds, found, waker) }) }
             }
-            while h.next_count<T>(now) is .Some(job) {
+            while !h.is_handing() && h.next_count<T>(now) is .Some(job) {
                 if counts.send(job).is_ok() { tasks.push_linear(fork { count_task(counts, counted, waker) }) }
             }
             while (try h.accounts.starting.pop_linear()) is .Ok(start) {
@@ -192,8 +181,12 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
                     .Err(.Full { item }) | .Err(.Closed { item }) => drop_sign_in(move item),
                 }
             }
-            while h.next_visit(now) is .Some(job) {
+            while !h.is_handing() && h.next_visit(now) is .Some(job) {
                 if visits.send(job).is_ok() { tasks.push_linear(fork { project_task(visits, visited, waker) }) }
+            }
+            if h.is_handing() {
+                let long = h.agents() + h.terms.len_linear()
+                if h.hand_over_step<T>(if tasks.len_linear() > long { tasks.len_linear() - long } else { 0 }, now) { handed = true; break }
             }
             if h.stopping {
                 if stop_at == 0 { stop_at = now + STOP_NS }
@@ -257,10 +250,11 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
     std.sync.Channel.release(move lists)
     std.sync.Channel.release(move looked)
     std.sync.Channel.close_drain(move starts, { move left => drop_start(move left) })
+    if !handed { gush.holder.leave_all(data, STOP_NS) }
     if outcome is .Some(e) { fail e }
 }
 
-priv fn reap(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks, pty.PtySys, std.os.Libc } {
+priv fn reap(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
     let i: u64 = 0
     while i < tasks.len_linear() {
         if !std.tasks.Task.is_finished(tasks[i]) {
@@ -274,15 +268,21 @@ priv fn reap(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.
     }
 }
 
-priv fn Hub.agents(h: Hub) -> u64 {
+fn Hub.agents(h: Hub) -> u64 {
     let n: u64 = 0
     for i in 0..h.threads.len_linear() { if h.threads[i].agent is .Some(_) { n += 1 } }
     n
 }
 
+/// Ends programs an engine left behind that broke down. Nobody would ever hear from them again.
+priv fn end_strays(data: str, notes: Option<Notes>) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } {
+    let .Some(contact) = gush.holder.contact_of(data) else { return }
+    let _ = gush.holder.keep_only(contact, if notes is .Some(n) { n.held() } else { [] })
+}
+
 /// How long nothing has to be done for, if nothing comes in.
 priv fn Hub.nap(h: Hub, now: u64) -> u64 needs { std.sys.Clock } {
-    let until = now + if h.stopping { 100_000_000 } else { 60_000_000_000 }
+    let until = now + if h.is_handing() { 5_000_000 } else if h.stopping { 100_000_000 } else { 60_000_000_000 }
     let wall = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
     for i in 0..h.threads.len_linear() { let p = h.threads[i].turn.paused_ms; if p > 0 { until = std.num.min(until, now + std.num.min(p - std.num.min(p, wall), 60_000) * 1_000_000) } }
     for i in 0..h.threads.len_linear() { if h.threads[i].turn.due() is .Some(at) { until = std.num.min(until, at) } }
@@ -344,6 +344,7 @@ priv fn Hub.take_report(mut h: Hub, r: FromAgent) needs { std.sys.Fs, std.sys.Cl
             for keep in h.threads[at].turn.hear(what, now) { h.write_down(at, keep) }
         }
     }
+    if r.left is .Some(l) { h.agent_left(at, l); h.drop_agent(at); return }
     let .Some(why) = r.gone else {
         if free { h.send_next(at) }
         return
@@ -394,13 +395,15 @@ fn Hub.load(mut h: Hub, setup: gush.core.Setup) -> Option<u64> needs { std.sys.F
         .Err(_) => .None,
         .Ok(history) => {
             let at = h.threads.len_linear()
-            let cut_short = turn.working
+            let goes_on = h.going.contains(setup.thread)
+            let cut_short = turn.working && !goes_on
             h.threads.push_linear(Thread { setup: setup.clone(), history: move history, turn, agent: .None, run: 0, closing: false, waiting: [], later: .None, bringing: false, account: "" })
             h.places.insert(setup.thread.clone(), at)
             if cut_short {
                 let why: gush.core.Happening = .Ended { stopped: false, problem: "Gush's engine stopped while this was going on. Send a message to carry on." }
                 for keep in h.threads[at].turn.hear(why, std.sys.Clock.now()) { h.write_down(at, keep) }
             }
+            if goes_on { return .Some(at) }
             h.end_own_helpers(at)
             // Nobody waits for the answer to these any more.
             for ask in h.threads[at].turn.asks.clone() { for keep in h.threads[at].turn.hear(.Answered { id: ask.clone(), reply: .No, by_person: false }, std.sys.Clock.now()) { h.write_down(at, keep) } }
@@ -421,6 +424,8 @@ fn read_setup(data: str, id: str) -> Option<gush.core.Setup> needs { std.sys.Fs 
 
 /// Hands `order` to the thread's agent, starting one when there is none.
 fn Hub.tell(mut h: Hub, at: u64, move order: ToAgent) {
+    // The next engine passes it on.
+    if h.has_told() { h.threads[at].waiting.push(order); return }
     if h.threads[at].agent is .None { h.start_agent(at) }
     let closing = h.threads[at].closing
     let left: Option<ToAgent> = match h.threads[at].agent {
@@ -433,9 +438,20 @@ fn Hub.tell(mut h: Hub, at: u64, move order: ToAgent) {
     if move left is .Some(o) { h.threads[at].waiting.push(o) }
 }
 
-priv fn Hub.start_agent(mut h: Hub, at: u64) {
+fn Hub.start_agent(mut h: Hub, at: u64) {
+    if std.mem.take(mut h.handing) is .Some(g) {
+        let told = g.told
+        if told { g.start.push(at) }
+        h.handing = .Some(g)
+        // Someone will send it something, and then it starts.
+        if told { return }
+    }
+    h.start_with(at, .None)
+}
+
+fn Hub.start_with(mut h: Hub, at: u64, left: Option<AgentLeft>) {
     h.runs += 1
-    let setup = h.threads[at].setup.clone()
+    let setup = if left is .Some(l) { l.setup.clone() } else { h.threads[at].setup.clone() }
     // Carry on with the conversation the agent had here before.
     if !h.threads[at].turn.session.is_empty() { setup.session = h.threads[at].turn.session.clone() }
     let orders = std.sync.Channel.new<ToAgent>(0)
@@ -443,16 +459,16 @@ priv fn Hub.start_agent(mut h: Hub, at: u64) {
     if move none is .Some(old) { drop_orders(move old) }
     h.threads[at].run = h.runs
     h.threads[at].closing = false
-    h.threads[at].account = h.account_of(setup.agent)
+    h.threads[at].account = if left is .Some(l) { l.account.clone() } else { h.account_of(setup.agent) }
     let tools = gush.harness.Tools { program: h.program.clone(), data: h.data.clone(), key: thread_key(h.contact, h.threads[at].setup.thread) }
-    h.starting.push_linear(Start { orders: move orders, setup, account: h.threads[at].account.clone(), env: h.env.clone(), data: h.data.clone(), tools, thread: at, run: h.runs })
+    h.starting.push_linear(Start { orders: move orders, setup, account: h.threads[at].account.clone(), env: h.env.clone(), data: h.data.clone(), tools, thread: at, run: h.runs, left: left.clone() })
 }
 
 // What windows ask
 
 fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) needs { std.sys.Fs, std.sys.Clock } {
     let asker = h.conns[conn].asker.clone()
-    if !asker.is_empty() && message is .Shutdown | .Account { ask: .SignIn { .. } | .Cancel { .. } | .Remove { .. } } {
+    if !asker.is_empty() && message is .Shutdown | .HandOver { .. } | .Account { ask: .SignIn { .. } | .Cancel { .. } | .Remove { .. } } {
         h.say(conn, .Problem { thread: "", text: "You're an agent running inside Gush. Only a person can do that." })
         return
     }
@@ -475,6 +491,7 @@ fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) nee
         },
         .Computer { ask } => h.ask_computer(conn, ask),
         .Account { ask } => h.ask_account<T>(conn, ask, std.sys.Clock.now()),
+        .HandOver { notes } => h.want_handover(conn, notes),
         .Shutdown => {
             h.stopping = true
             for i in 0..h.threads.len_linear() { h.close_agent(i) }
@@ -516,7 +533,7 @@ priv fn Hub.carry_out<T: Speaks>(mut h: Hub, conn: u64, order: gush.core.Order) 
             if ask.starts_with(OWN_ASK) { h.person_said<T>(ask, reply); return }
             h.tell(at, .Answer { ask: ask.clone(), reply })
         },
-        .Stop { .. } => { let _ = h.stop_under(id); if h.threads[at].turn.working && h.threads[at].agent is .Some(_) { h.tell(at, .Stop) } },
+        .Stop { .. } => { let _ = h.stop_under(id); if h.threads[at].turn.working && (h.threads[at].agent is .Some(_) || h.has_left(at)) { h.tell(at, .Stop) } },
         .Close { .. } => { let _ = h.stop_under(id); h.close_agent(at) },
         .Follow { after, .. } => h.follow(conn, at, after),
         .Unfollow { .. } => h.unfollow(conn, at),

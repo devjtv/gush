@@ -73,6 +73,9 @@ pub fn Client.try_now(mut c: Client) { c.next_try = 0; c.tries = 0 }
 /// Why another computer can't be reached. Empty while it can, or while nobody knows.
 pub fn Client.why_away(c: Client) -> str { c.trouble.clone() }
 
+/// For finding out what's wrong.
+pub fn Client.where_it_is(c: Client) -> str { "${c.stage}, ${c.tries} tries, ${c.session.out.waiting()} waiting" }
+
 pub fn Client.engine_level(c: Client) -> u64 { c.session.engine_level() }
 
 pub fn Client.engine_version(c: Client) -> str { c.session.engine_version() }
@@ -155,14 +158,16 @@ priv fn Client.step(mut c: Client, wait_ns: u64) -> Vec<FromEngine> needs { std.
     let read: u64 = 0
     while read < POLL_BYTES {
         let chunk = std.bytes.Bytes.new()
+        // When the engine hangs up right after its last words, those still count. The next look finds out that it's gone.
         let n = std.sys.Net.recv_upto(fd, mut chunk, READ_BYTES) catch {
-            e => if e.kind is .WouldBlock || e.is_interrupted() { break } else { fail e },
+            e => if e.kind is .WouldBlock || e.is_interrupted() || !news.is_empty() { break } else { fail e },
         }
-        if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: "engine" } }
+        if n == 0 { if news.is_empty() { fail std.sys.IoError { kind: .UnexpectedEof, path: "engine" } } else { return news } }
         read += n
         for message in c.take(chunk.view_of())? { news.push(message.clone()) }
     }
-    c.session.out.flush(fd)?
+    // The same goes for what can't be sent any more.
+    c.session.out.flush(fd) catch { e => if news.is_empty() { fail e } }
     news
 }
 

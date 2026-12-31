@@ -2,6 +2,7 @@
 /// same few happenings, so a person sees who's at work for whom.
 namespace gush.harness
 
+@derive(std.Json)
 priv struct OpenHelper {
     id: str
     helper: gush.core.Helper
@@ -12,7 +13,7 @@ priv struct OpenHelper {
 }
 
 /// Gush's own tools, given to every agent it starts. Without a `key` there are none.
-@derive(Eq, std.Show)
+@derive(Eq, std.Show, std.Json)
 pub struct Tools {
     /// The program that carries what's said, with the word `tools` behind it.
     pub program: str = ""

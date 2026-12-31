@@ -215,9 +215,7 @@ priv fn command_of(at: Installed) -> str { match at { .Alone { file } => file.cl
 priv fn take_over(at: Installed) needs { Everything } {
     let _ = try {
         let data = data_folder()?
-        let busy = gush.engine.working(data)?
-        if busy.agents + busy.terminals > 0 { fail Wrong { why: still_going(busy) } }
-        if gush.engine.end_engine(data)? { gush.engine.start_engine(command_of(at), data)? } else { false }
+        if gush.engine.is_running(data) { renew_engine(command_of(at), data, true)? } else { false }
     } catch {
         Wrong { why } => { hint("$why."); return }
         gush.engine.Trouble { why } => { hint("The engine couldn't be started again: $why. Try: gush engine restart"); return }

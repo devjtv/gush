@@ -6,7 +6,8 @@
 namespace gush.core
 
 /// An empty `project` always means the one the asking agent works in.
-@derive(Eq, std.Show)
+@derive(Eq, std.Show, std.Json)
+@std.Json(tag: "type")
 pub enum Call {
     /// `computer` and `agent` narrow the list. Naming an agent also asks for all of its models.
     ListComputers { computer: str, agent: Option<Agent> }
@@ -33,7 +34,7 @@ pub enum Call {
 }
 
 /// A thread one agent asks for. Where a choice is missing, the project's own setting is used, then the asker's.
-@derive(Eq, std.Show)
+@derive(Eq, std.Show, std.Json)
 pub struct NewThread {
     pub task: str
     pub title: str = ""
@@ -47,7 +48,7 @@ pub struct NewThread {
     pub own_copy: bool = false
 }
 
-@derive(Copy, Eq, std.Show)
+@derive(Copy, Eq, std.Show, std.Json)
 pub enum Part {
     /// The last thing the agent said.
     Result
@@ -73,7 +74,7 @@ pub struct ProjectSettings {
 }
 
 /// Only what's set changes.
-@derive(Eq, std.Show)
+@derive(Eq, std.Show, std.Json)
 pub struct ProjectChange {
     pub agent: Option<Agent> = .None
     pub model: Option<str> = .None
@@ -84,7 +85,7 @@ pub struct ProjectChange {
 }
 
 /// Only what's set changes. There is no way to say here that a site isn't live: only a person can.
-@derive(Eq, std.Show)
+@derive(Eq, std.Show, std.Json)
 pub struct EnvironmentChange {
     pub host: Option<str> = .None
     pub port: Option<str> = .None

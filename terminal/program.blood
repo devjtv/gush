@@ -16,9 +16,11 @@ pub fn program<T: gush.engine.Speaks + std.Storable>(first: str) -> u8
         return if help { DONE } else { FAILED }
     } }
     // The engine has every permission this program has. The rest gets by with less.
-    if command is .Serve {
+    if command is .HoldAgents(x) { gush.holder.serve(x.data) catch { gush.holder.Trouble { why } => { hint("gush-agents: $why"); return FAILED } }; return DONE }
+    if command is .Serve(x) {
         let data = data_folder() catch { Wrong { why } => { hint("gush: $why"); return FAILED } }
-        gush.engine.serve<T>(data) catch { gush.engine.Trouble { why } => { hint("gush: $why"); return FAILED } }
+        if x.take_over { gush.engine.ask_handover(data) catch { gush.engine.Trouble { why } => { hint("gush: $why"); return FAILED } } }
+        gush.engine.serve<T>(data, x.take_over) catch { gush.engine.Trouble { why } => { hint("gush: $why"); return FAILED } }
         return DONE
     }
     if command is .Connect { return connect() catch { Wrong { why } => { hint("gush: $why"); return FAILED } } }
@@ -76,7 +78,7 @@ priv fn run(command: Command) -> u8 needs { Everything, Screens } fails { Wrong 
         .Engine(x) => engine(x)?
         .Service(x) => service(x)?
         .Start => engine(.Start)?
-        .Install(_) | .Account(_) | .Serve | .Connect | .Tools => DONE
+        .Install(_) | .Account(_) | .Serve(_) | .HoldAgents(_) | .Connect | .Tools => DONE
     }
 }
 
@@ -88,6 +90,24 @@ fn still_going(b: gush.engine.Busy) -> str {
     "${std.text.join(parts, " and ")}, so the engine there goes on as it is. When they're done, `gush engine restart` starts the new one"
 }
 
+/// Puts a new engine in place. True when it took over, so nothing was cut off. One from before that was possible has to end first,
+/// and `gently` only does that when nothing is going on.
+fn renew_engine(program: str, data: str, gently: bool) -> bool needs { Everything } fails { gush.engine.Trouble, std.sys.IoError } {
+    let why = ""
+    if gush.engine.is_running(data) {
+        let took = try gush.engine.replace_engine(program, data)
+        if took is .Ok(_) { return true }
+        if took is .Err(e) { why = e.why }
+    }
+    // The new one may have been in the middle of it.
+    if !gently { let _ = gush.engine.end_engine(data)?; let _ = gush.engine.start_engine(program, data)?; return false }
+    let busy = gush.engine.working(data)?
+    if busy.agents + busy.terminals > 0 { fail gush.engine.Trouble { why: "${still_going(busy)}. It couldn't be handed over: $why" } }
+    let _ = gush.engine.end_engine(data)?
+    let _ = gush.engine.start_engine(program, data)?
+    false
+}
+
 priv fn engine(c: EngineCommand) -> u8 needs { Everything } fails { Wrong } {
     let data = data_folder()?
     let own = std.sys.Process.self_path() catch { _ => fail Wrong { why: "Gush can't find its own program." } }
@@ -97,10 +117,7 @@ priv fn engine(c: EngineCommand) -> u8 needs { Everything } fails { Wrong } {
             .Status => gush.engine.print_status(data)?
             .Stop => gush.engine.stop(data)?
             .Restart(x) => {
-                let busy = if x.when_idle { gush.engine.working(data)? } else { gush.engine.Busy {} }
-                if busy.agents + busy.terminals > 0 { fail gush.engine.Trouble { why: still_going(busy) } }
-                let _ = gush.engine.stop(data)?; let _ = gush.engine.start_engine(own, data)?
-                say("started")
+                say(if renew_engine(own, data, x.when_idle)? { "started, and everything goes on" } else { "started" })
                 DONE
             }
         }

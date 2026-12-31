@@ -1,0 +1,434 @@
+/// The holder itself: a loop that lets engines in, and a task for each program it holds.
+namespace gush.holder
+
+pub struct Trouble { pub why: str }
+
+/// Someone who showed the key, and what they want.
+linear struct Caller { fd: std.os.Fd, ask: Ask }
+
+linear struct Knock { fd: std.os.Fd, key: str, proof: str }
+
+linear struct Begin { callers: std.sync.Channel<Caller>, first: Caller }
+
+linear struct Place { id: str, callers: std.sync.Sink<Caller> }
+
+/// How long programs go on without any engine, and how long the holder stays with nothing to hold.
+const ALONE_NS: u64 = 180_000_000_000
+const EMPTY_NS: u64 = 60_000_000_000
+/// While something is going on, how long it listens to the program before it looks at the engine again.
+const BUSY_NS: u64 = 4_000_000
+const IDLE_NS: u64 = 40_000_000
+const QUIET_NS: u64 = 1_500_000_000
+/// How much may wait for an engine. A program that says more has to wait, and nothing is lost.
+const MOST_KEPT: u64 = 67_108_864
+const MOST_SENDING: u64 = 1_048_576
+const MOST_COMPLAINTS: u64 = 8192
+const FINISH_NS: u64 = 1_500_000_000
+const FIRST: std.sys.Token = std.sys.Token { raw: 1 }
+const WAKE: std.sys.Token = std.sys.Token { raw: 2 }
+
+/// Runs until there's been nothing to hold for a while.
+pub fn serve(data: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.tasks.Tasks, pty.PtySys, std.os.Libc } fails { Trouble } {
+    let path = contact_path(data)
+    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't lock $data" } }
+    let .Some(held) = move lock else { fail Trouble { why: "it's already running" } }
+    defer std.sys.Fs.Lock.release(move held)
+    let (listener, contact) = gush.link.open_door(data, path, "agents.sock", ("", "")) catch { _ => fail Trouble { why: "couldn't open a way in" } }
+    defer {
+        std.sys.Net.close_quiet(move listener)
+        std.sys.Fs.remove(path) ?? ()
+        if !contact.socket.is_empty() { std.sys.Fs.remove(contact.socket) ?? () }
+    }
+    run(listener, contact) catch { std.sys.IoError { .. } => fail Trouble { why: "it had to stop" } }
+}
+
+priv fn run(listener: std.os.Fd, contact: gush.link.Contact) needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), FIRST, std.sys.Interest.of(.Readable))?
+    let waker = poller.waker(WAKE)?
+    defer std.sys.Waker.release(move waker)
+    let knocks = std.sync.Channel.new<Knock>(0)
+    let callers = std.sync.Channel.new<Caller>(0)
+    let starts = std.sync.Channel.new<Begin>(0)
+    let over = std.sync.Channel.new<str>(0)
+    let places = Vec.new_linear<Place>()
+    let outcome: Option<std.sys.IoError> = .None
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let events: Vec<std.sys.PollEvent> = []
+        let used_at = std.sys.Clock.now()
+        let leaving = false
+        loop {
+            let now = std.sys.Clock.now()
+            if places.len_linear() > 0 { used_at = now } else if now - used_at > EMPTY_NS || (leaving && tasks.len_linear() == 0) { break }
+            match try std.sys.Poll.wait(mut poller, mut events, .Some(if leaving { 20_000_000 } else { 5_000_000_000 })) {
+                .Ok(_) => {}
+                .Err(e) => { outcome = .Some(e); break }
+            }
+            while move (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) {
+                used_at = now
+                match knocks.send(Knock { fd: move fd, key: contact.key.clone(), proof: contact.proof.clone() }) {
+                    .Ok(_) => tasks.push_linear(fork { let_in(knocks, callers, waker) })
+                    .Err(.Full { item }) | .Err(.Closed { item }) => drop_knock(move item)
+                }
+            }
+            while over.try_recv() is .Ok(id) { forget(mut places, id) }
+            while callers.try_recv() is .Ok(c) {
+                let Caller { fd, ask } = move c
+                match ask {
+                    .Leave => {
+                        leaving = true
+                        while (try places.pop_linear()) is .Ok(p) { drop_place(move p) }
+                        tell(fd, Answer {})
+                        std.sys.Net.close_quiet(move fd)
+                    }
+                    .Keep { ids } => {
+                        let i: u64 = 0
+                        while i < places.len_linear() { if ids.contains(places[i].id) { i += 1 } else { let id = places[i].id.clone(); forget(mut places, id) } }
+                        tell(fd, Answer { held: places.len_linear() })
+                        std.sys.Net.close_quiet(move fd)
+                    }
+                    .Attach { id, .. } => {
+                        let at = place_of(places, id)
+                        if at is .Some(i) {
+                            match places[i].callers.try_send(Caller { fd: move fd, ask: ask.clone() }) {
+                                .Ok(_) => {}
+                                .Err(.Full { item }) | .Err(.Closed { item }) => refuse(move item, "It has just ended.")
+                            }
+                        } else { refuse(Caller { fd: move fd, ask: ask.clone() }, "It isn't running any more.") }
+                    }
+                    .Start { id, .. } => {
+                        if place_of(places, id) is .Some(_) { refuse(Caller { fd: move fd, ask: ask.clone() }, "It's running already."); continue }
+                        let own = std.sync.Channel.new<Caller>(0)
+                        places.push_linear(Place { id: id.clone(), callers: own.sink() })
+                        match starts.send(Begin { callers: move own, first: Caller { fd: move fd, ask: ask.clone() } }) {
+                            .Ok(_) => tasks.push_linear(fork { hold_one(starts, over, waker) })
+                            .Err(.Full { item }) | .Err(.Closed { item }) => drop_begin(move item)
+                        }
+                    }
+                }
+            }
+            let i: u64 = 0
+            while i < tasks.len_linear() {
+                if !std.tasks.Task.is_finished(tasks[i]) { i += 1; continue }
+                if (try tasks.swap_remove(i)) is .Ok(done) { std.tasks.Task.join_ok<()>(move done) }
+            }
+        }
+        while (try places.pop_linear()) is .Ok(p) { drop_place(move p) }
+        for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
+    }
+    for p in move places { drop_place(move p) }
+    std.sync.Channel.close_drain(move knocks, { move k => drop_knock(move k) })
+    std.sync.Channel.close_drain(move callers, { move c => drop_caller(move c) })
+    std.sync.Channel.close_drain(move starts, { move b => drop_begin(move b) })
+    std.sync.Channel.release(move over)
+    std.sys.Poll.close(mut poller) ?? ()
+    if outcome is .Some(e) { fail e }
+}
+
+priv fn drop_knock(move k: Knock) needs { std.sys.Net } { let Knock { fd, .. } = move k; std.sys.Net.close_quiet(move fd) }
+priv fn drop_caller(move c: Caller) needs { std.sys.Net } { let Caller { fd, .. } = move c; std.sys.Net.close_quiet(move fd) }
+priv fn drop_begin(move b: Begin) needs { std.sys.Net } { let Begin { callers, first } = move b; drop_caller(move first); std.sync.Channel.close_drain(move callers, { move c => drop_caller(move c) }) }
+priv fn drop_place(move p: Place) { let Place { callers, .. } = move p; std.sync.Sink.close(callers); std.sync.Sink.release(move callers) }
+priv fn place_of(all: Vec<Place>, id: str) -> Option<u64> { for i in 0..all.len_linear() { if all[i].id == id { return .Some(i) } }; .None }
+
+/// Without its place its task ends the program.
+priv fn forget(mut all: Vec<Place>, id: str) { if place_of(all, id) is .Some(i) && (try all.swap_remove(i)) is .Ok(p) { drop_place(move p) } }
+
+priv fn tell(fd: std.os.Fd, a: Answer) needs { std.sys.Net } { std.sys.Net.send(fd, std.bytes.of_str("${gush.link.write_line(a)}\n")) ?? () }
+priv fn refuse(move c: Caller, why: str) needs { std.sys.Net } { tell(c.fd, Answer { why: why.clone() }); drop_caller(move c) }
+
+/// Nothing a caller says counts before it has shown the key.
+priv fn let_in(knocks: std.sync.Channel<Knock>, callers: std.sync.Channel<Caller>, waker: std.sys.Waker) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Ok(k) = move knocks.try_recv() else { return }
+    let Knock { fd, key, proof } = move k
+    let ask = hear_ask(fd, key, proof)
+    let .Some(a) = ask else { std.sys.Net.close_quiet(move fd); return }
+    match callers.send(Caller { fd: move fd, ask: a.clone() }) {
+        .Ok(_) => waker.wake()
+        .Err(.Full { item }) | .Err(.Closed { item }) => drop_caller(move item)
+    }
+}
+
+priv fn hear_ask(fd: std.os.Fd, key: str, proof: str) -> Option<Ask> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    std.sys.Net.set_nonblocking(fd, true) ?? return .None
+    let poller = std.sys.Poll.open() ?? return .None
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), FIRST, std.sys.Interest.of(.Readable)) ?? return .None
+    let until = std.sys.Clock.now() + 5_000_000_000
+    let got = std.bytes.Bytes.new()
+    let want = std.bytes.of_str("$key\n")
+    let events: Vec<std.sys.PollEvent> = []
+    let known = false
+    while std.sys.Clock.now() < until && got.len() < 16_777_216 {
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(200_000_000)) ?? return .None
+        if events.is_empty() { continue }
+        match try std.sys.Net.recv_upto(fd, mut got, MOST_PART) {
+            .Ok(0) => return .None
+            .Ok(_) => {}
+            .Err(e) => if !(e.kind is .WouldBlock) && !e.is_interrupted() { return .None } else { continue }
+        }
+        if !known {
+            if got.len() < want.len() { continue }
+            if !std.crypto.ct_eq(got.view_of()[0..want.len()], want) { return .None }
+            known = true
+            got.consume(want.len())
+            std.sys.Net.send(fd, std.bytes.of_str("$proof\n")) ?? return .None
+        }
+        let end = std.bytes.find_byte(got.view_of(), 0, got.len(), 10)
+        // An engine says nothing more until it's answered, so nothing after the line can get lost.
+        if end < got.len() { return gush.link.read_line<Ask>(std.text.from_utf8_lossy(got.view_of()[0..end])) }
+    }
+    .None
+}
+
+// One program
+
+/// The program: one of the two has it. They're lists because what's in a list can be used where it is.
+linear struct Running { plain: Vec<std.sys.IoChild>, screen: Vec<pty.Pty> }
+
+/// How much of it the program took. `None` when it takes nothing more, ever.
+priv fn Running.give(mut r: Running, bytes: [u8]) -> Option<u64> needs { pty.PtySys, std.os.Libc } {
+    if r.screen.len_linear() > 0 { return if (try r.screen[0].write_all(bytes)).is_ok() { .Some(bytes.len) } else { .None } }
+    match try r.plain[0].write_some(bytes) { .Ok(k) => .Some(k), .Err(e) => if e.kind is .WouldBlock | .TimedOut || e.is_interrupted() { .Some(0) } else { .None } }
+}
+
+priv fn Running.read(mut r: Running, mut into: std.bytes.Bytes, wait_ns: u64) -> u64 needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    if r.screen.len_linear() > 0 { r.screen[0].read_within(mut into, std.time.nanos(wait_ns))? } else { r.plain[0].read_stdout_within(mut into, wait_ns)? }
+}
+
+priv fn Running.complain(mut r: Running, mut into: std.bytes.Bytes) -> u64 { if r.plain.len_linear() > 0 { r.plain[0].read_stderr_within(mut into, 0) ?? 0 } else { 0 } }
+
+priv fn Running.has_ended(mut r: Running) -> bool { r.plain.len_linear() > 0 && (try r.plain[0].try_wait()) is .Ok(done) && done is .Some(_) }
+
+priv fn Running.size(mut r: Running, rows: u64, cols: u64) needs { pty.PtySys } { if r.screen.len_linear() > 0 { r.screen[0].resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) ?? () } }
+
+priv fn Running.end(move r: Running) needs { std.sys.Process, pty.PtySys, std.os.Libc } {
+    let Running { plain, screen } = move r
+    for c in move plain { end_program(move c) }
+    for c in move screen { let _ = c.kill_and_close() }
+}
+
+/// The connection with the engine that has it now.
+linear struct Wire { fd: Option<std.os.Fd>, poller: std.sys.Poller, got: std.bytes.Bytes, out: gush.link.Outbox }
+
+priv fn hold_one(starts: std.sync.Channel<Begin>, over: std.sync.Channel<str>, waker: std.sys.Waker)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let .Ok(got) = move starts.try_recv() else { return }
+    let Begin { callers, first } = move got
+    let Caller { fd, ask } = move first
+    if ask is .Start { id, program } {
+        match move (try start(program)) {
+            .Err(_) => { tell(fd, Answer { why: "It didn't start." }); std.sys.Net.close_quiet(move fd) }
+            .Ok(running) => match move (try std.sys.Poll.open()) {
+                .Err(_) => { std.sys.Net.close_quiet(move fd); running.end() }
+                .Ok(poller) => {
+                    tell(fd, Answer {})
+                    let w = Wire { fd: .None, poller, got: std.bytes.Bytes.new(), out: gush.link.Outbox.new() }
+                    w.use_fd(move fd)
+                    let r = move running
+                    pass(mut r, mut w, callers)
+                    r.end()
+                    // The engine waits for this before it starts another in the same place.
+                    w.part(GONE, [])
+                    w.finish()
+                }
+            }
+        }
+        let _ = over.send(id.clone())
+    } else { std.sys.Net.close_quiet(move fd) }
+    std.sync.Channel.close_drain(move callers, { move c => refuse(move c, "It has just ended.") })
+    waker.wake()
+}
+
+priv fn start(p: Program) -> Running needs { std.sys.Process, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let r = Running { plain: Vec.new_linear<std.sys.IoChild>(), screen: Vec.new_linear<pty.Pty>() }
+    errdefer r.end()
+    if p.rows > 0 { r.screen.push_linear(start_screen(p)?) } else { r.plain.push_linear(start_plain(p)?) }
+    move r
+}
+
+priv fn start_screen(p: Program) -> pty.Pty needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let options = pty.SpawnOptions.new(pty.WinSize.new(p.rows.to_u16(), p.cols.to_u16()))
+    options.cwd = p.folder.clone()
+    options.raw_win_args = p.raw.clone()
+    let env: Vec<(str, str)> = []
+    for e in p.env {
+        // Windows keeps a few with a name that begins with `=`.
+        if e.len() < 2 { continue }
+        let at = e[1..].find("=") ?? continue
+        env.push((e[0..at + 1].clone(), e[at + 2..].clone()))
+    }
+    options.env = pty.EnvPolicy.Clear(env)
+    pty.Pty.spawn(p.program, p.args, options)?
+}
+
+priv fn start_plain(p: Program) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(p.program)
+    cmd.args = p.args.clone()
+    cmd.raw_win_args = p.raw.clone()
+    cmd.cwd = p.folder.clone()
+    cmd.env = .Some(p.env.clone())
+    let options = std.sys.SpawnOptions.piped()
+    // On Windows this puts it in a job, and elsewhere in a group, that ends as one.
+    options.own_group = true
+    std.sys.spawn_io(cmd, options)?
+}
+
+/// Passes everything on both ways, for one engine after another, until the program should end.
+priv fn pass(mut r: Running, mut w: Wire, callers: std.sync.Channel<Caller>) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let kept = Kept.new()
+    let complaints = std.bytes.Bytes.new()
+    let complained: u64 = 0
+    let input = std.bytes.Bytes.new()
+    let given: u64 = 0
+    let tell_taken = false
+    let over = false
+    let said_over = false
+    let quiet: u64 = 0
+    let active_at = std.sys.Clock.now()
+    let lost_at: u64 = 0
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        let busy = now - active_at < QUIET_NS || given < input.len()
+        match move callers.recv_timeout(if busy || w.fd is .Some(_) { 0 } else { IDLE_NS }) {
+            .Ok(c) => {
+                active_at = now
+                let from: u64 = if c.ask is .Attach { from, .. } { from } else { 0 }
+                if !kept.go_from(from) { refuse(move c, "That part is gone."); continue }
+                let Caller { fd, .. } = move c
+                tell(fd, Answer {})
+                w.use_fd(move fd)
+                complained = 0
+                said_over = false
+                lost_at = 0
+            }
+            .Err(.Closed) => return
+            .Err(.Timeout) => {}
+        }
+        if w.fd is .None {
+            if lost_at == 0 { lost_at = now }
+            if now - lost_at > ALONE_NS { return }
+        } else if !w.take_in(if busy { 0 } else { IDLE_NS }) { w.drop_fd(); lost_at = now }
+        let at: u64 = 0
+        while next_part(w.got.view_of(), at) is .Some((kind, from, to)) {
+            active_at = now
+            let what = w.got.view_of()[from..to]
+            match kind {
+                x if x == IN => input.push_bytes(what)
+                x if x == TELL => tell_taken = true
+                x if x == DONE => kept.done(std.num.parse_u64(std.text.from_utf8_lossy(what)) ?? 0)
+                x if x == SIZE => {
+                    let n = [std.num.parse_u64(x) ?? 0 for x in std.text.from_utf8_lossy(what).split(" ")]
+                    if n.len() == 2 && n[0] > 0 && n[1] > 0 { r.size(n[0], n[1]) }
+                }
+                x if x == END => return
+                _ => {}
+            }
+            at = to
+        }
+        w.got.consume(at)
+        if given < input.len() && !over {
+            match r.give(input.view_of()[given..std.num.min(input.len(), given + MOST_PART)]) {
+                .Some(n) => { given += n; if n > 0 { active_at = now } }
+                .None => { given = input.len(); tell_taken = false }
+            }
+        }
+        if given == input.len() && given > 0 { input.clear(); given = 0 }
+        if tell_taken && input.is_empty() { tell_taken = false; w.part(TAKEN, []) }
+        if !over && kept.bytes.len() < MOST_KEPT {
+            chunk.clear()
+            match try r.read(mut chunk, if busy { BUSY_NS } else { 0 }) {
+                .Ok(0) => over = true
+                .Ok(_) => { kept.add(chunk.view_of()); active_at = std.sys.Clock.now(); quiet = 0 }
+                .Err(e) => if e.kind is .TimedOut { quiet += 1 } else { over = true }
+            }
+            for _ in 0..16 {
+                chunk.clear()
+                if r.complain(mut chunk) == 0 { break }
+                complaints.push_bytes(chunk.view_of())
+                if complaints.len() > 2 * MOST_COMPLAINTS { let gone = complaints.len() - MOST_COMPLAINTS; complaints.consume(gone); complained = if complained > gone { complained - gone } else { 0 } }
+            }
+            // Something it started can hold its output open after it's gone itself.
+            if !over && quiet > 1 && r.has_ended() { over = true }
+        } else if busy { std.sys.Clock.sleep(std.time.nanos(BUSY_NS)) }
+        if w.fd is .Some(_) {
+            if complained < complaints.len() { w.part(COMPLAINT, complaints.view_of()[complained..]); complained = complaints.len() }
+            while kept.unsent() > 0 && w.out.waiting() < MOST_SENDING {
+                let from = kept.sent - kept.start
+                let to = std.num.min(kept.bytes.len(), from + MOST_PART)
+                w.part(OUT, kept.bytes.view_of()[from..to])
+                kept.sent = kept.start + to
+            }
+            if over && !said_over && kept.unsent() == 0 { said_over = true; w.part(GONE, []) }
+            if !w.flush() { w.drop_fd(); lost_at = now }
+        }
+    }
+}
+
+priv fn Wire.use_fd(mut w: Wire, move fd: std.os.Fd) needs { std.sys.Net, std.sys.Poll } {
+    w.drop_fd()
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    std.sys.Poll.register_fd(mut w.poller, fd.borrow(), FIRST, std.sys.Interest.of(.Readable)) ?? ()
+    let none = std.mem.replace<Option<std.os.Fd>>(mut w.fd, .Some(move fd))
+    if move none is .Some(old) { std.sys.Net.close_quiet(move old) }
+}
+
+priv fn Wire.drop_fd(mut w: Wire) needs { std.sys.Net, std.sys.Poll } {
+    let had = std.mem.replace<Option<std.os.Fd>>(mut w.fd, .None)
+    if move had is .Some(fd) { std.sys.Poll.deregister_fd(mut w.poller, fd.borrow()) ?? (); std.sys.Net.close_quiet(move fd) }
+    w.got.clear()
+    w.out = gush.link.Outbox.new()
+}
+
+priv fn Wire.part(mut w: Wire, kind: u8, bytes: [u8]) {
+    let b = std.bytes.Bytes.new()
+    add_part(mut b, kind, bytes)
+    w.out.add(b.view_of())
+}
+
+/// False when the engine is gone.
+priv fn Wire.flush(mut w: Wire) -> bool needs { std.sys.Net } { if w.fd is .Some(fd) { (try w.out.flush(fd)).is_ok() } else { true } }
+
+priv fn Wire.take_in(mut w: Wire, wait_ns: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut w.poller, mut events, .Some(wait_ns)) ?? return false
+    if events.is_empty() { return true }
+    let .Some(fd) = w.fd else { return true }
+    for _ in 0..16 {
+        match try std.sys.Net.recv_upto(fd, mut w.got, MOST_PART) {
+            .Ok(0) => return false
+            .Ok(_) => {}
+            .Err(e) => return e.kind is .WouldBlock || e.is_interrupted()
+        }
+    }
+    true
+}
+
+priv fn Wire.finish(move w: Wire) needs { std.sys.Net, std.sys.Poll } {
+    let _ = w.flush()
+    w.drop_fd()
+    let Wire { fd, poller, .. } = move w
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+/// Hangs up, which tells an agent to finish, and gives it a moment. Then whatever is left is ended, with
+/// everything it started.
+pub fn end_program(move child: std.sys.IoChild) needs { std.sys.Process } {
+    child.close_stdin()
+    let gone = (try child.wait_within(FINISH_NS)) is .Ok(done) && done is .Some(_)
+    // Programs from the Microsoft Store leave the job that `abort` ends, so go through the tree as well.
+    if !gone && std.os.target() is .Windows { end_tree(child.pid()) }
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn end_tree(pid: u32) needs { std.sys.Process } {
+    if pid == 0 { return }
+    let cmd = std.sys.command("taskkill.exe")
+    cmd.args = ["/T", "/F", "/PID", "$pid"]
+    cmd.timeout_ns = 3_000_000_000
+    // The abort that follows ends the job either way.
+    let _ = std.sys.Process.run_status(cmd) ?? return
+}

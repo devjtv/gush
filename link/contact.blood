@@ -30,8 +30,10 @@ pub fn private_folder(data: str) -> str { join(data, "private") }
 pub fn contact_path(data: str) -> str { join(private_folder(data), "engine.json") }
 
 /// The engine that says it runs with this data folder. It may have ended without tidying up.
-pub fn read_contact(data: str) -> Option<Contact> needs { std.sys.Fs } {
-    let .Ok(text) = (try std.sys.Fs.read_regular_bounded(contact_path(data), 65_536)) else { return .None }
+pub fn read_contact(data: str) -> Option<Contact> needs { std.sys.Fs } { contact_in(contact_path(data)) }
+
+pub fn contact_in(path: str) -> Option<Contact> needs { std.sys.Fs } {
+    let .Ok(text) = (try std.sys.Fs.read_regular_bounded(path, 65_536)) else { return .None }
     let .Some(c) = read_line<Contact>(std.text.from_utf8_lossy(text.view_of())) else { return .None }
     if c.key.len() == SECRET_LEN && c.proof.len() == SECRET_LEN && (c.port != 0 || !c.socket.is_empty()) { .Some(c) } else { .None }
 }

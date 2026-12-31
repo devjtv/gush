@@ -79,7 +79,7 @@ fn Hub.let_in(mut h: Hub, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll
     }
 }
 
-priv fn Hub.drop_conn(mut h: Hub, conn: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
+fn Hub.drop_conn(mut h: Hub, conn: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } {
     if h.conns[conn].stage is .Tools { h.drop_asker(conn) }
     let had = std.mem.replace<Option<std.os.Fd>>(mut h.conns[conn].fd, .None)
     if move had is .Some(fd) {
@@ -217,6 +217,15 @@ priv fn Hub.fill(mut h: Hub, conn: u64) needs { std.sys.Net, std.sys.Poll, std.s
         if h.conns[conn].fd is .Some(fd) { std.sys.Poll.modify_fd(mut h.poller, fd.borrow(), std.sys.Token { raw: FIRST_CONN + conn }, interest)? }
         h.conns[conn].waits_for_room = wants
     }
+}
+
+fn Hub.is_behind(h: Hub, conn: u64) -> bool { h.conns[conn].used() && h.behind(conn) is .Some(_) }
+
+/// Takes in what a window said that hasn't been read yet. True when there was something.
+fn Hub.hear_last<T: Speaks>(mut h: Hub, conn: u64) -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let chunk = std.bytes.Bytes.new()
+    let got = if h.conns[conn].fd is .Some(fd) { try std.sys.Net.recv_upto(fd, mut chunk, READ_BYTES) } else { return false }
+    got is .Ok(n) && n > 0 && h.take_bytes<T>(conn, chunk.view_of())
 }
 
 /// The next followed thread, in turn, that has something this window wasn't given yet.

@@ -41,7 +41,8 @@ pub fn hold_line(data: str, env: Vec<str>, orders: std.sync.Channel<gush.link.To
     let asked = false
     let said = false
     let checked: u64 = 0
-    // Once only, so an engine that can't be replaced isn't started over and over.
+    // Longer and longer in between, so an engine that can't be replaced isn't asked over and over.
+    let tries: u64 = 0
     let replaced = false
     let last_news = std.sys.Clock.now()
     let open = true
@@ -58,15 +59,19 @@ pub fn hold_line(data: str, env: Vec<str>, orders: std.sync.Channel<gush.link.To
         for m in client.wait(if now - last_news > QUIET_AFTER_NS { QUIET_NS } else { BUSY_NS }) {
             last_news = now
             let _ = news.send(.Heard(m.clone()))
-            if m is .Status { status } && !replaced && is_older(client, data) && status.terminals == 0 && !status.threads.any({ t => t.working }) { replaced = true; client.ask(.Shutdown) }
+            if m is .Status { status } && !replaced && client.engine_level() < gush.engine.HANDS_OVER && is_older(client, data) && status.terminals == 0 && !status.threads.any({ t => t.working }) { replaced = true; client.ask(.Shutdown) }
         }
         match client.reach() {
             .Ready => {
                 lost = 0
                 if !ready { ready = true; said = false; let _ = news.send(.Ready { old: client.engine_level() < gush.link.LEVEL }) }
                 if !asked { asked = true; client.ask(.Status) }
-                // Gush was updated while its engine went on. The new one takes over as soon as no agent is busy.
-                if !replaced && is_older(client, data) && now - checked > REPLACE_NS { checked = now; client.ask(.Status) }
+                // Gush was updated while its engine went on. The new one takes over, and agents go on. An engine from before
+                // that was possible is replaced as soon as no agent is busy.
+                if !replaced && is_older(client, data) && now - checked > REPLACE_NS * (1 << std.num.min(tries, 6)) {
+                    checked = now
+                    if client.engine_level() < gush.engine.HANDS_OVER { client.ask(.Status) } else { tries += 1; let _ = run_beside(program, ["engine", "restart", "--when-idle"], env) }
+                }
             }
             .Refused { why } => if !said { said = true; let _ = news.send(.Trouble(why.clone())) }
             .Looking => {
@@ -74,7 +79,7 @@ pub fn hold_line(data: str, env: Vec<str>, orders: std.sync.Channel<gush.link.To
                 if lost == 0 { lost = now }
                 if now - lost > START_AFTER_NS && (started == 0 || now - started > AGAIN_NS) {
                     started = now
-                    if !start_engine_program(program, env) && !said { said = true; let _ = news.send(.Trouble("Gush's engine couldn't be started from $program.")) }
+                    if !run_beside(program, ["start"], env) && !said { said = true; let _ = news.send(.Trouble("Gush's engine couldn't be started from $program.")) }
                 }
                 if now - lost > SAY_NS && !said {
                     said = true
@@ -112,10 +117,10 @@ pub fn program_folder() -> str needs { std.sys.Process } {
 
 fn engine_program() -> str needs { std.sys.Process } { "${program_folder()}${if std.os.target() is .Windows { "gush.exe" } else { "gush" }}" }
 
-/// `gush start` starts the engine properly and ends. Nothing here waits for it.
-priv fn start_engine_program(program: str, env: Vec<str>) -> bool needs { std.sys.Process } {
+/// Such as `gush start`, which starts the engine properly and ends. Nothing here waits for it.
+priv fn run_beside(program: str, words: Vec<str>, env: Vec<str>) -> bool needs { std.sys.Process } {
     let cmd = std.sys.command(program)
-    cmd.args = ["start"]
+    cmd.args = words.clone()
     cmd.env = .Some(env.clone())
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true }
     let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return false }

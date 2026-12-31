@@ -82,7 +82,7 @@ fn Hub.list_heard(mut h: Hub, at: u64, what: gush.core.Happening, ms: u64) needs
 /// After a start: what was going on when the last engine stopped isn't any more.
 fn Hub.list_begin(mut h: Hub) needs { std.sys.Fs, std.sys.Clock } {
     for t in h.lists.list.threads.clone() {
-        if t.doing is .Nothing | .Failed { continue }
+        if t.doing is .Nothing | .Failed || h.going.contains(t.id) { continue }
         // Reading its history says that it was cut short.
         let _ = h.find(t.id)
         if h.lists.list.thread_at(t.id) is .Some(i) && !(h.lists.list.threads[i].doing is .Failed) { h.lists.list.threads[i].doing = .Nothing; h.list_changed(t.id) }

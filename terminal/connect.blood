@@ -38,17 +38,127 @@ priv fn pass_lines(move fd: std.os.Fd) needs { Everything, std.tasks.Tasks } {
 }
 
 /// `gush tools`: started by an agent inside Gush, and speaks MCP with it for the engine. Nothing else may be written to its
-/// output, and it never starts an engine: the one that started the agent is there, or the agent has no use for this.
+/// output, and it never starts an engine: the one that started the agent is there, or the agent has no use for this. When
+/// another engine takes over, it goes on with that one: it says hello again as the agent did, and asks again what wasn't answered.
 fn tools() -> u8 needs { Everything, std.tasks.Tasks } fails { Wrong } {
     let key = std.sys.Env.var_non_empty(gush.core.THREAD_ENV) ?? fail Wrong { why: "This is for agents that Gush started itself. It gives them Gush's tools." }
     let data = data_folder()?
-    let .Some(contact) = gush.link.read_contact(data) else { fail Wrong { why: "The engine isn't there." } }
-    let fd = knock(contact) catch { std.sys.IoError { .. } => fail Wrong { why: "The engine doesn't answer." } }
-    let hello = gush.link.write_line(gush.link.Hello { gush: gush.link.VERSION, key, tools: true })
-    if (try std.sys.Net.send(fd, std.bytes.of_str("$hello\n"))).is_err() { std.sys.Net.close_quiet(move fd); fail Wrong { why: "The engine doesn't answer." } }
-    pass_lines(move fd)
+    let own = Asked {}
+    let fd = reach_tools(data, key, own) ?? fail Wrong { why: "The engine isn't there, or doesn't answer." }
+    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move fd); fail Wrong { why: "The engine doesn't answer." } } }
+    let waker = poller.waker(std.sys.Token { raw: 2 }) catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move fd); fail Wrong { why: "The engine doesn't answer." } } }
+    let lines = std.sync.Channel.new<str>(0)
+    scope {
+        let ears = fork {
+            let reader = gush.link.LineReader.new(gush.link.MAX_LINE)
+            let chunk = std.bytes.Bytes.new()
+            loop {
+                chunk.clear()
+                let n = std.sys.Stdio.read_in(mut chunk) ?? 0
+                if n == 0 { break }
+                reader.add(chunk.view_of())
+                while reader.next() is .Some(l) { if l is .Whole(text) { let _ = lines.send(text) } }
+                waker.wake()
+            }
+            // The agent has gone.
+            std.sys.Process.exit(0)
+        }
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        let back = gush.link.LineReader.new(2 * gush.link.MAX_LINE)
+        let out = gush.link.Outbox.new()
+        let chunk = std.bytes.Bytes.new()
+        let events: Vec<std.sys.PollEvent> = []
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), ENGINE_END, std.sys.Interest.of(.Readable)) ?? ()
+        loop {
+            let there = true
+            while lines.try_recv() is .Ok(text) { own.said(text); out.add_line(text) }
+            if (try out.flush(fd)).is_err() { there = false }
+            chunk.clear()
+            match try std.sys.Net.recv_upto(fd, mut chunk, 65_536) {
+                .Ok(0) => there = false
+                .Ok(_) => {
+                    back.add(chunk.view_of())
+                    while back.next() is .Some(l) {
+                        let .Whole(text) = l else { continue }
+                        // The second hello is ours, and the agent had its answer to the first.
+                        if own.heard(text) && !(std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("$text\n")) ?? false) { std.sys.Process.exit(0) }
+                    }
+                }
+                .Err(e) => if !(e.kind is .WouldBlock) && !e.is_interrupted() { there = false }
+            }
+            if there {
+                // With something still to send, look again soon.
+                let _ = std.sys.Poll.wait(mut poller, mut events, .Some(if out.waiting() > 0 { 5_000_000 } else { 60_000_000_000 })) ?? 0
+                continue
+            }
+            std.sys.Poll.deregister_fd(mut poller, fd.borrow()) ?? ()
+            let .Some(again) = reach_tools(data, key, own) else { std.sys.Process.exit(0); break }
+            std.sys.Net.set_nonblocking(again, true) ?? ()
+            let old = std.mem.replace<std.os.Fd>(mut fd, move again)
+            std.sys.Net.close_quiet(move old)
+            std.sys.Poll.register_fd(mut poller, fd.borrow(), ENGINE_END, std.sys.Interest.of(.Readable)) ?? ()
+            back = gush.link.LineReader.new(2 * gush.link.MAX_LINE)
+            out = gush.link.Outbox.new()
+            for text in own.again() { out.add_line(text) }
+        }
+        ears.join_ok()
+    }
+    std.sync.Channel.release(move lines)
+    std.sys.Waker.release(move waker)
+    std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Net.close_quiet(move fd)
     DONE
 }
+
+priv const ENGINE_END: std.sys.Token = std.sys.Token { raw: 1 }
+
+/// The engine's end of it. Another engine may be on its way, so it looks for a while.
+priv fn reach_tools(data: str, key: str, own: Asked) -> Option<std.os.Fd> needs { Everything } {
+    let hello = gush.link.write_line(gush.link.Hello { gush: gush.link.VERSION, key: key.clone(), tools: true })
+    let until = std.sys.Clock.now() + if own.lines.is_empty() { AGAIN_NS / 4 } else { AGAIN_NS }
+    loop {
+        if gush.link.read_contact(data) is .Some(contact) && move (try knock(contact)) is .Ok(fd) {
+            if (try std.sys.Net.send(fd, std.bytes.of_str("$hello\n"))).is_ok() { return .Some(move fd) }
+            std.sys.Net.close_quiet(move fd)
+        }
+        if std.sys.Clock.now() > until { return .None }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// How long another engine gets to be there after one is gone.
+priv const AGAIN_NS: u64 = 20_000_000_000
+
+/// What the agent said that the next engine has to hear as well: how it began, and what has no answer yet.
+struct Asked { lines: Vec<AskedLine> = [], greeted: bool = false, skip: bool = false }
+struct AskedLine { id: str, text: str, opening: bool }
+
+/// A request's id the way it's written, or nothing.
+priv fn id_in(text: str) -> (str, str) {
+    let c = (try std.json.decode<McpCall>(text)).ok() ?? return ("", "")
+    (if c.id is .Some(x) { std.json.encode(x) } else { "" }, c.method.clone())
+}
+
+@derive(std.Json)
+priv struct McpCall { id: Option<std.json.Value> = .None, method: str = "" }
+
+fn Asked.said(mut a: Asked, text: str) {
+    let (id, method) = id_in(text)
+    let opening = method == "initialize" || method == "notifications/initialized"
+    if opening || (!id.is_empty() && !method.is_empty()) { a.lines.push(AskedLine { id, text: text.clone(), opening }) }
+}
+
+/// Notes an answer. False when the agent had it before.
+fn Asked.heard(mut a: Asked, text: str) -> bool {
+    let (id, method) = id_in(text)
+    if id.is_empty() || !method.is_empty() { return true }
+    let first = a.lines.any({ l => l.opening && l.id == id })
+    if first { let again = a.greeted; a.greeted = true; return !again }
+    a.lines.retain({ l => l.id != id })
+    true
+}
+
+fn Asked.again(a: Asked) -> Vec<str> { [l.text.clone() for l in a.lines] }
 
 /// Gets in, and makes sure it's really the engine before anything is passed on.
 priv fn knock(contact: gush.link.Contact) -> std.os.Fd needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {

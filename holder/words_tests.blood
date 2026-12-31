@@ -1,0 +1,24 @@
+namespace gush.holder
+
+test "parts arrive whole, also when they come in pieces" {
+    let b = std.bytes.Bytes.new()
+    add_part(mut b, OUT, std.bytes.of_str("hello"))
+    add_part(mut b, GONE, [])
+    for n in 0..10 { assert next_part(b.view_of()[0..n], 0) is .None }
+    assert next_part(b.view_of(), 0) == .Some((OUT, 5, 10)) && next_part(b.view_of(), 10) == .Some((GONE, 15, 15)) && next_part(b.view_of(), 15) is .None
+}
+
+test "what isn't dealt with yet can be said again, and the rest is forgotten" {
+    let k = Kept.new()
+    k.add(std.bytes.of_str("one\ntwo\nthr"))
+    k.sent = 11
+    k.done(4)
+    assert k.start == 4 && k.end() == 11 && k.unsent() == 0
+    // Another engine goes on after the last whole line it was told about.
+    assert k.go_from(8) && k.unsent() == 3 && !k.go_from(2) && !k.go_from(12)
+    k.done(11)
+    assert k.start == 11 && k.bytes.is_empty() && k.sent == 11
+    // An older word about it changes nothing.
+    k.done(5)
+    assert k.start == 11
+}

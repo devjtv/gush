@@ -78,7 +78,7 @@ pub fn Session.ask(mut s: Session, message: ToEngine) {
             if ask is .Watch { s.lists = true }
             if s.ready && s.level >= 11 { s.put(message) }
         },
-        .Status | .Shutdown => if s.ready { s.put(message) } else { s.held.push(message.clone()) },
+        .Status | .Shutdown | .HandOver { .. } => if s.ready { s.put(message) } else { s.held.push(message.clone()) },
     }
 }
 
@@ -133,7 +133,7 @@ pub fn Session.take(mut s: Session, bytes: [u8]) -> Vec<FromEngine> {
                 if says is .Ended { .. } { s.remember(thread, kind, .Close) }
                 news.push(message.clone())
             },
-            .Status { .. } | .Repo { .. } | .Models { .. } | .Project { .. } | .Logo { .. } | .Past { .. } | .Files { .. } | .Skills { .. } | .Computer { .. } | .Account { .. } | .AccountSays { .. } | .Picture { .. } | .List { .. } => news.push(message.clone()),
+            .HandOver { .. } | .Status { .. } | .Repo { .. } | .Models { .. } | .Project { .. } | .Logo { .. } | .Past { .. } | .Files { .. } | .Skills { .. } | .Computer { .. } | .Account { .. } | .AccountSays { .. } | .Picture { .. } | .List { .. } => news.push(message.clone()),
         }
     }
     news

@@ -2,13 +2,13 @@
 namespace gush.core
 
 /// Import copies the server's site to your computer. Deploy sends your work to the server.
-@derive(Copy, Eq, std.Show)
+@derive(Copy, Eq, std.Show, std.Json)
 pub enum Way { Import, Deploy }
 
 @derive(Copy, Eq, std.Show)
 pub enum Side { Here, Server }
 
-@derive(Copy, Eq, std.Show)
+@derive(Copy, Eq, std.Show, std.Json)
 pub enum SignIn { Key, Password }
 
 /// One server the site runs on, such as staging or production.

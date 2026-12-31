@@ -1,0 +1,31 @@
+namespace gush.link
+
+/// Starts listening for other programs of this user, and writes down where in `path`. `name` is for the socket.
+/// `secrets` are the key and the proof when others know them already, and otherwise empty.
+pub fn open_door(data: str, path: str, name: str, secrets: (str, str)) -> (std.os.Fd, Contact)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let contact = Contact { process: std.sys.Process.pid(), key: if secrets.0.is_empty() { std.enc.hex_str(std.sys.Random.bytes(32)?) } else { secrets.0.clone() }, proof: if secrets.1.is_empty() { std.enc.hex_str(std.sys.Random.bytes(32)?) } else { secrets.1.clone() } }
+    let listener = if std.os.target() is .Windows {
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        errdefer std.sys.Net.close_quiet(move l)
+        contact.port = std.sys.Net.local_port(l)?
+        move l
+    } else {
+        contact.socket = socket_path(data, name)?
+        std.sys.Fs.remove(contact.socket) ?? ()
+        std.sys.Unix.listen_with_mode(contact.socket, 64, 384)?   // rw for the user, nothing for anyone else
+    }
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(write_line(contact)))?
+    (move listener, contact)
+}
+
+/// A socket's path can't be long. When the data folder's is, a new folder in the temporary one holds it.
+priv fn socket_path(data: str, name: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let usual = join(private_folder(data), name)
+    if usual.len() < 100 { return usual }
+    let folder = "/tmp/gush-${std.enc.hex_str(std.sys.Random.bytes(8)?)}"
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    "$folder/$name"
+}

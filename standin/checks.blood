@@ -16,10 +16,10 @@ const SECOND: u64 = 1_000_000_000
 
 bundle Everything = { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio }
 
-const NAMES: [str; 36] = [
+const NAMES: [str; 37] = [
     "one engine", "a turn", "text is gathered", "window gone and back", "two windows", "stalled window", "repeated message", "wrong key",
     "broken lines", "agent dies", "everything ends on close", "engine killed", "half a line", "noisy agent", "clean environment",
-    "scripts", "can't start", "stop", "speed and size", "new choices", "changes", "models", "terminal", "shell", "projects", "waiting", "past chats", "accounts", "waiting for a limit", "one list", "another computer", "helpers", "helper limits", "helper questions", "sent now", "files",
+    "scripts", "can't start", "stop", "speed and size", "new choices", "changes", "models", "terminal", "shell", "projects", "waiting", "past chats", "accounts", "waiting for a limit", "one list", "another computer", "helpers", "helper limits", "helper questions", "sent now", "files", "engine replaced",
 ]
 
 /// These measure how fast something is, so nothing else may run beside them.
@@ -125,6 +125,7 @@ priv fn run_one(at: u64, folder: str) -> str needs { Everything } fails { Wrong 
             33 => helper_questions(p)?,
             34 => goes_now(p)?,
             35 => files(p)?,
+            36 => replaced(p)?,
             _ => speed(p)?,
         }
     }
@@ -182,7 +183,7 @@ fn Window.look(mut w: Window, wait_ns: u64) needs { Everything } {
 fn Window.ended(mut w: Window, n: u64, seconds: u64) needs { Everything } fails { Wrong } {
     let until = std.sys.Clock.now() + seconds * SECOND
     while w.count_ended() < n {
-        if std.sys.Clock.now() > until { fail Wrong { what: "only ${w.count_ended()} of $n turns ended in $seconds s; last: ${w.last()}; ${w.problems}" } }
+        if std.sys.Clock.now() > until { fail Wrong { what: "only ${w.count_ended()} of $n turns ended in $seconds s; last: ${w.last()}; ${w.problems}; ${w.client.where_it_is()}" } }
         w.look(SECOND / 20)
     }
 }
@@ -678,8 +679,9 @@ priv fn engine_killed(p: Place) -> str needs { Everything } fails { Wrong } {
     let pid = engine_pid(p)?
     kill_now(pid)
     wait_gone([pid], 5)?
-    if std.os.target() is .Windows { wait_gone(pids, 5)? } else { for child in pids { kill_now(child) } }
     let _ = gush.engine.start_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: why.clone() } }
+    // Nobody can hear from what it had running, so the new one ends that.
+    wait_gone(pids, 10)?
     // The same window finds the new engine by itself.
     w.ended(1, 10)?
     make_sure(w.last().contains("engine stopped"), "the turn ended with ${w.last()}")?

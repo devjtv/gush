@@ -17,15 +17,19 @@ linear struct TermStart {
     agent: gush.core.Agent
     /// `""` for a shell, which has nothing to do with accounts.
     account: str
+    program: str
+    left: Option<TermLeft>
 }
 
 enum ToTerm {
     Ask { ask: gush.core.TermAsk }
     /// A window missed something, so everything has to be said again.
     Again
+    /// Let go of it without ending it.
+    Leave
 }
 
-struct FromTerm { thread: u64, kind: gush.core.TermKind, run: u64, says: gush.core.TermSays }
+struct FromTerm { thread: u64, kind: gush.core.TermKind, run: u64, says: gush.core.TermSays, left: Option<TermLeft> = .None }
 
 /// A terminal that's running, as the main loop knows it.
 linear struct Term {
@@ -41,7 +45,10 @@ linear struct Term {
 /// Between two pictures, when it keeps drawing.
 const DRAW_NS: u64 = 25_000_000
 /// While it's lively, how long to listen for what it draws before looking for what was pressed.
-const TERM_BUSY_MS: i64 = 6
+const TERM_BUSY_NS: u64 = 6_000_000
+/// How long to look for a good place to stop, and how much of what scrolled away goes along.
+const SETTLE_NS: u64 = 400_000_000
+const MOST_ABOVE: u64 = 20_000
 const TERM_IDLE_NS: u64 = 50_000_000
 const TERM_QUIET_NS: u64 = 1_000_000_000
 const MOST_ROWS: u64 = 400
@@ -54,13 +61,14 @@ fn drop_term_start(move s: TermStart) {
     std.sync.Channel.release(move orders)
 }
 
-fn term_task(starts: std.sync.Channel<TermStart>, up: std.sync.Channel<FromTerm>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } {
+fn term_task(starts: std.sync.Channel<TermStart>, up: std.sync.Channel<FromTerm>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } {
     match starts.try_recv() {
         .Ok(got) => {
-            let TermStart { orders, launch, folder, env, data, thread, kind, run, size, agent, account } = move got
+            let TermStart { orders, launch, folder, env, data, thread, kind, run, size, agent, account, program, left } = move got
             defer std.sync.Channel.release(move orders)
-            let why = run_term(orders, launch, folder, env, agent, account, data, thread, kind, run, size, up, waker) catch { Trouble { why } => "It couldn't be opened: $why." }
-            let _ = up.send(FromTerm { thread, kind, run, says: .Ended { why } })
+            let why = ""
+            let now_left = run_term(orders, launch, folder, env, agent, account, data, thread, kind, run, size, program, left, up, waker) catch { Trouble { why: said } => { why = "It couldn't be opened: $said."; .None } }
+            let _ = up.send(FromTerm { thread, kind, run, says: .Ended { why }, left: now_left })
             waker.wake()
         },
         .Err(_) => {},
@@ -69,20 +77,26 @@ fn term_task(starts: std.sync.Channel<TermStart>, up: std.sync.Channel<FromTerm>
 
 priv fn fair(n: u64, most: u64) -> u64 { std.num.max(2, std.num.min(n, most)) }
 
-priv fn run_term(orders: std.sync.Channel<ToTerm>, launch: gush.harness.Launch, folder: str, env: Vec<str>, agent: gush.core.Agent, account: str, data: str, thread: u64, kind: gush.core.TermKind, run: u64, size: gush.core.TermAsk, up: std.sync.Channel<FromTerm>, waker: std.sys.Waker) -> str
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, pty.PtySys, std.os.Libc } fails { Trouble } {
-    let .Open { rows, cols, ink, paper } = size else { return "" }
-    if !((try std.sys.Fs.stat(std.sys.Fs.resolve(folder) ?? "")) is .Ok(info) && info.kind is .Dir) { fail Trouble { why: "the folder $folder isn't there" } }
-    let own = account_env(data, env, agent, account)?
-    let ready = with_helper(launch, data)?
-    let found = if std.path.is_abs(ready.program) { Found { program: ready.program.clone(), args: ready.args.clone() } } else { find_program(ready, env)? }
+priv fn run_term(orders: std.sync.Channel<ToTerm>, launch: gush.harness.Launch, folder: str, env: Vec<str>, agent: gush.core.Agent, account: str, data: str, thread: u64, kind: gush.core.TermKind, run: u64, size: gush.core.TermAsk, program: str, left: Option<TermLeft>, up: std.sync.Channel<FromTerm>, waker: std.sys.Waker) -> Option<TermLeft>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } fails { Trouble } {
+    let .Open { rows, cols, ink, paper } = size else { return .None }
     let screen = vt.Terminal.new(fair(rows, MOST_ROWS), fair(cols, MOST_COLS))
     wear(mut screen, ink, paper)
-    let options = pty.SpawnOptions.new(pty.WinSize.new(screen.rows().to_u16(), screen.cols().to_u16()))
-    options.cwd = folder.clone()
-    options.raw_win_args = found.raw.clone()
-    options.env = pty.EnvPolicy.Clear(term_env(with_path_of(found.program, own), launch))
-    let child = pty.Pty.spawn(found.program, found.args, options) catch { std.sys.IoError { .. } => fail Trouble { why: "${launch.program} didn't start" } }
+    let worn = (ink, paper)
+    let child = if left is .Some(l) {
+        // What it showed. Whatever that asks was answered long ago.
+        if !l.title.is_empty() { screen.feed(std.bytes.of_str("\x1b]0;${l.title}\x07")) }
+        screen.feed(std.bytes.of_str(l.shows))
+        let old: Vec<vt.Event> = []
+        screen.drain_events(mut old)
+        take_program(data, l.held, l.at)?
+    } else {
+        let own = account_env(data, env, agent, account)?
+        let ready = with_helper(launch, data)?
+        let found = if std.path.is_abs(ready.program) { Found { program: ready.program.clone(), args: ready.args.clone() } } else { find_program(ready, env)? }
+        let p = gush.holder.Program { program: found.program.clone(), args: found.args.clone(), raw: found.raw.clone(), env: term_env(with_path_of(found.program, own), launch), folder: folder.clone(), rows: screen.rows(), cols: screen.cols() }
+        hold_program(program, data, new_held_id(run), p)?
+    }
     let seen = Seen {}
     let chunk = std.bytes.Bytes.new()
     let events: Vec<vt.Event> = []
@@ -94,8 +108,15 @@ priv fn run_term(orders: std.sync.Channel<ToTerm>, launch: gush.harness.Launch, 
         let busy = now - active_at < TERM_QUIET_NS
         match orders.recv_timeout(if busy || dirty { 0 } else { TERM_IDLE_NS }) {
             .Ok(.Again) => { seen.whole = true; dirty = true; continue },
+            .Ok(.Leave) => {
+                let at = settle(mut child, mut screen)
+                let l = TermLeft { held: child.id.clone(), at, rows: screen.rows(), cols: screen.cols(), ink: worn.0, paper: worn.1, title: screen.title().clone(), shows: screen.format_vt(MOST_ABOVE) }
+                child.leave()
+                return .Some(l)
+            },
             .Ok(.Ask { ask }) => {
                 if ask is .Close { break }
+                if ask is .Open { ink: i, paper: p, .. } { worn = (i, p) }
                 active_at = now
                 // A key by itself changes nothing. What it shows comes from the program, and shouldn't have to wait.
                 if !(ask is .Press { .. } | .Type { .. } | .Paste { .. }) || screen.viewport_offset() > 0 { dirty = true }
@@ -108,10 +129,11 @@ priv fn run_term(orders: std.sync.Channel<ToTerm>, launch: gush.harness.Launch, 
         }
         chunk.clear()
         let over = false
-        match try child.read_within(mut chunk, std.time.millis(if busy { TERM_BUSY_MS } else { 0 })) {
+        match try child.read_within(mut chunk, if busy { TERM_BUSY_NS } else { 0 }) {
             .Ok(0) => over = true,
             .Ok(_) => {
                 screen.feed(chunk.view_of())
+                child.done(child.given)
                 active_at = std.sys.Clock.now()
                 dirty = true
             },
@@ -120,7 +142,7 @@ priv fn run_term(orders: std.sync.Channel<ToTerm>, launch: gush.harness.Launch, 
         events.clear()
         screen.drain_events(mut events)
         // Programs ask the terminal things, such as its colours, and wait for the answer.
-        for e in events { if e is .Reply(bytes) { child.write_all(bytes.view_of()) ?? () } }
+        for e in events { if e is .Reply(bytes) { let _ = child.write(bytes.view_of(), 0) } }
         let late = std.sys.Clock.now()
         // Halfway through drawing one picture it says so, and then that's worth waiting for.
         let halfway = screen.modes().sync_output && late - drawn_at < 200_000_000
@@ -135,24 +157,36 @@ priv fn run_term(orders: std.sync.Channel<ToTerm>, launch: gush.harness.Launch, 
         }
         if over { break }
     }
-    let _ = child.kill_and_close()
-    ""
+    child.end(END_NS)
+    .None
+}
+
+/// Reads on to a good place to stop, not in the middle of a letter or of something about colours: a moment when nothing comes, or the
+/// end of a line. Says up to where the screen has everything.
+priv fn settle(mut child: gush.holder.Held, mut screen: vt.Terminal) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let until = std.sys.Clock.now() + SETTLE_NS
+    let chunk = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < until {
+        chunk.clear()
+        let n = child.read_within(mut chunk, 15_000_000) ?? 0
+        if n == 0 { break }
+        let bytes = chunk.view_of()
+        let end = n
+        while end > 0 && bytes[end - 1] != 10 { end -= 1 }
+        if end > 0 { screen.feed(bytes[0..end]); return child.given - (n - end) }
+        screen.feed(bytes)
+    }
+    child.given
 }
 
 /// What an ordinary terminal says about itself, and what the agent needs from us.
-priv fn term_env(env: Vec<str>, launch: gush.harness.Launch) -> Vec<(str, str)> {
+fn term_env(env: Vec<str>, launch: gush.harness.Launch) -> Vec<str> {
     let all = env.filter { e => !sets(e, "TERM") && !sets(e, "COLORTERM") && !sets(e, "TERM_PROGRAM") && !sets(e, "NO_COLOR") }
     all.push("TERM=xterm-256color")
     all.push("COLORTERM=truecolor")
     all.push("TERM_PROGRAM=Gush")
     for own in launch.env { all.retain({ e => !sets(e, own.name) }); all.push("${own.name}=${own.value}") }
-    let out: Vec<(str, str)> = []
-    for e in all {
-        // Windows keeps a few with a name that begins with `=`.
-        let at = e[1..].find("=") ?? continue
-        out.push((e[0..at + 1].clone(), e[at + 2..].clone()))
-    }
-    out
+    all
 }
 
 priv fn rgb(c: u32) -> vt.Rgb { vt.Rgb { r: ((c >> 16) & 255).to_u8(), g: ((c >> 8) & 255).to_u8(), b: (c & 255).to_u8() } }
@@ -168,7 +202,7 @@ priv fn wear(mut screen: vt.Terminal, ink: u32, paper: u32) {
     screen.set_color_scheme(if light { .Light } else { .Dark })
 }
 
-priv fn obey(mut child: pty.Pty, mut screen: vt.Terminal, ask: gush.core.TermAsk) needs { pty.PtySys, std.os.Libc } {
+priv fn obey(mut child: gush.holder.Held, mut screen: vt.Terminal, ask: gush.core.TermAsk) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     match ask {
         .Open { rows, cols, ink, paper } => { wear(mut screen, ink, paper); fit(mut child, mut screen, rows, cols) },
         .Size { rows, cols } => fit(mut child, mut screen, rows, cols),
@@ -176,10 +210,10 @@ priv fn obey(mut child: pty.Pty, mut screen: vt.Terminal, ask: gush.core.TermAsk
             let k = key_called(key) ?? return
             screen.scroll(.Bottom)
             let bytes = screen.encode_key(vt.KeyEvent { key: k, mods: vt.KeyMods { shift, ctrl, alt } }, .Both)
-            child.write_all(bytes.view_of()) ?? ()
+            let _ = child.write(bytes.view_of(), 0)
         },
-        .Type { text } => { screen.scroll(.Bottom); child.write_all(std.bytes.of_str(text)) ?? () },
-        .Paste { text } => { screen.scroll(.Bottom); let bytes = screen.encode_paste(text); child.write_all(bytes.view_of()) ?? () },
+        .Type { text } => { screen.scroll(.Bottom); let _ = child.write(std.bytes.of_str(text), 0) },
+        .Paste { text } => { screen.scroll(.Bottom); let bytes = screen.encode_paste(text); let _ = child.write(bytes.view_of(), 0) },
         .Wheel { by, row, col } => {
             let m = screen.modes()
             let up = by > 0
@@ -187,12 +221,12 @@ priv fn obey(mut child: pty.Pty, mut screen: vt.Terminal, ask: gush.core.TermAsk
             if !(m.mouse_tracking is .None) {
                 for _ in 0..std.num.min(times, 10) {
                     let bytes = screen.encode_mouse(vt.MouseEvent { button: if up { .WheelUp } else { .WheelDown }, col, row })
-                    child.write_all(bytes.view_of()) ?? ()
+                    let _ = child.write(bytes.view_of(), 0)
                 }
             } else if screen.is_alt_screen() {
                 for _ in 0..std.num.min(times, 10) {
                     let bytes = screen.encode_key(vt.KeyEvent { key: if up { .Up } else { .Down } }, .None)
-                    child.write_all(bytes.view_of()) ?? ()
+                    let _ = child.write(bytes.view_of(), 0)
                 }
             } else { screen.scroll(.Delta(by)) }
         },
@@ -201,12 +235,12 @@ priv fn obey(mut child: pty.Pty, mut screen: vt.Terminal, ask: gush.core.TermAsk
     }
 }
 
-priv fn fit(mut child: pty.Pty, mut screen: vt.Terminal, rows: u64, cols: u64) needs { pty.PtySys } {
+priv fn fit(mut child: gush.holder.Held, mut screen: vt.Terminal, rows: u64, cols: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let r = fair(rows, MOST_ROWS)
     let c = fair(cols, MOST_COLS)
     if r == screen.rows() && c == screen.cols() { return }
     screen.resize(r, c)
-    child.resize(pty.WinSize.new(r.to_u16(), c.to_u16())) ?? ()
+    child.size(r, c)
 }
 
 fn key_called(name: str) -> Option<vt.Key> {
@@ -338,17 +372,17 @@ fn Hub.ask_term<T: Speaks>(mut h: Hub, conn: u64, at: u64, kind: gush.core.TermK
 
 /// Terminals to start, once nothing is in the way.
 fn Hub.next_term(mut h: Hub) -> Option<TermStart> {
-    if h.stopping { return .None }
-    let i = h.wanted.find_index({ w => w.kind == .Shell || h.threads[w.thread].agent is .None }) ?? return .None
+    if h.stopping || h.has_told() { return .None }
+    let i = h.wanted.find_index({ w => w.kind == .Shell || w.left is .Some(_) || h.threads[w.thread].agent is .None }) ?? return .None
     let w = h.wanted.remove(i) ?? return .None
     h.runs += 1
     let orders = std.sync.Channel.new<ToTerm>(0)
     for ask in w.early { let _ = orders.send(.Ask { ask: ask.clone() }) }
     h.terms.push_linear(Term { thread: w.thread, kind: w.kind, run: h.runs, orders: orders.sink(), closing: false, missed: [] })
-    .Some(TermStart { orders: move orders, launch: w.launch.clone(), folder: h.threads[w.thread].setup.folder.clone(), env: h.env.clone(), data: h.data.clone(), thread: w.thread, kind: w.kind, run: h.runs, size: w.size.clone(), agent: h.threads[w.thread].setup.agent, account: if w.kind == .Agent { h.account_of(h.threads[w.thread].setup.agent) } else { "" } })
+    .Some(TermStart { orders: move orders, launch: w.launch.clone(), folder: h.threads[w.thread].setup.folder.clone(), env: h.env.clone(), data: h.data.clone(), thread: w.thread, kind: w.kind, run: h.runs, size: w.size.clone(), agent: h.threads[w.thread].setup.agent, account: if w.kind == .Agent { h.account_of(h.threads[w.thread].setup.agent) } else { "" }, program: h.program.clone(), left: w.left })
 }
 
-struct Wanted { thread: u64, kind: gush.core.TermKind, launch: gush.harness.Launch, size: gush.core.TermAsk, early: Vec<gush.core.TermAsk> }
+struct Wanted { thread: u64, kind: gush.core.TermKind, launch: gush.harness.Launch, size: gush.core.TermAsk, early: Vec<gush.core.TermAsk>, left: Option<TermLeft> = .None }
 
 fn drop_term(move t: Term) {
     let Term { orders, .. } = move t
@@ -359,6 +393,11 @@ fn drop_term(move t: Term) {
 fn Hub.take_picture(mut h: Hub, r: FromTerm) needs { std.sys.Fs, std.sys.Clock } {
     let i = h.term_at(r.thread, r.kind) ?? return
     if h.terms[i].run != r.run { return }
+    if r.left is .Some(l) {
+        h.term_left(r.thread, r.kind, l)
+        if (try h.terms.swap_remove(i)) is .Ok(gone) { drop_term(move gone) }
+        return
+    }
     let id = h.threads[r.thread].setup.thread.clone()
     let ended = r.says is .Ended { .. }
     if r.says is .Drew { whole: true, .. } { h.terms[i].missed = [] }

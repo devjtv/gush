@@ -198,7 +198,7 @@ pub fn State.hear(mut s: State, news: Vec<gush.link.FromEngine>) {
             .Term { thread, kind, says } => if s.thread_called(thread) is .Some(at) { s.hear_term(at, kind, says) }
             .List { news: changes } => s.take_list(changes)
             .Picture { thread, name, data } => s.came_shots.push((picture_key(thread, name), data.clone()))
-            .Welcome { .. } | .Refused { .. } => {}
+            .Welcome { .. } | .Refused { .. } | .HandOver { .. } => {}
         }
     }
 }

@@ -50,7 +50,8 @@ pub enum Command {
     /// Gush's tools, for an agent that Gush started. It speaks MCP
     @cli.Command(hidden: true) Tools
     /// Be the engine. `start` uses this
-    @cli.Command(hidden: true) Serve
+    @cli.Command(hidden: true) Serve(ServeAsk)
+    @cli.Command(hidden: true) HoldAgents(HoldAsk)
 }
 
 @derive(cli.Command)
@@ -255,3 +256,9 @@ pub enum EngineCommand {
     /// Stop it and start it again
     Restart(EngineRestart)
 }
+
+@derive(Copy, cli.Command)
+pub struct ServeAsk { @cli.Command(help: "go on where the engine that runs is") take_over: bool }
+
+@derive(cli.Command)
+pub struct HoldAsk { @cli.Command(help: "Gush's data folder") data: str }

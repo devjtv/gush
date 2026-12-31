@@ -3,7 +3,7 @@ namespace gush.harness
 
 priv fn hear(mut t: Talk, lines: [str]) -> str {
     let all: Vec<gush.core.Happening> = []
-    for line in lines { for x in t.take(line).happenings { all.push(x.clone()) } }
+    for line in lines { t = Talk.picked_up(t.write_down()) ?? t; for x in t.take(line).happenings { all.push(x.clone()) } }
     told(all)
 }
 
@@ -394,4 +394,13 @@ test "Pi's own commands end at once, a model that's missing is said, and other e
     let _ = n.hello()
     assert n.say("m1", "go").is_empty()
     assert hear(mut n, [PI_LOADED, "{\"id\":\"1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{\"sessionId\":\"s\"}}"]).contains("Pi has no model it can use")
+}
+
+test "a conversation written down can be picked up, and nonsense can't" {
+    for a in TALKERS {
+        let t = ready(a)
+        let _ = t.say("m1", "hello")
+        assert Talk.picked_up(t.write_down()) is .Some(again) && again.write_down() == t.write_down()
+    }
+    assert Talk.picked_up("") is .None && Talk.picked_up("{}") is .None
 }

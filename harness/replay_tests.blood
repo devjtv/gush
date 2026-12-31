@@ -53,6 +53,10 @@ priv fn Replay.agent_said(mut r: Replay, msg: std.json.Value) {
 }
 
 priv fn Replay.hear(mut r: Replay, line: str) {
+    // As if another engine took over before every line. Nothing in any recording may come out differently.
+    let left = r.talk.write_down()
+    r.talk = Talk.picked_up(left) ?? r.talk
+    assert r.talk.write_down() == left
     let h = r.talk.take(line)
     for x in h.happenings { r.heard.push(x.clone()) }
     for x in h.replies { r.sent.push(x.clone()) }

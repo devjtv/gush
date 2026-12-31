@@ -16,7 +16,7 @@ pub fn Agent.title(a: Agent) -> str {
 }
 
 /// What a thread is doing. `Finished` lasts until you've looked at it; then it's `Idle`.
-@derive(Copy, Eq, std.Show)
+@derive(Copy, Eq, std.Show, std.Json)
 pub enum Status { Idle, Working, NeedsYou, Finished, Failed }
 
 @derive(Copy, Eq, std.Show)

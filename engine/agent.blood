@@ -28,6 +28,9 @@ pub trait Speaks {
     fn answer(mut t: Self, ask: str, reply: gush.core.Reply) -> Vec<str>
     fn stop(mut t: Self) -> Vec<str>
     fn gone(mut t: Self, why: str) -> Vec<gush.core.Happening>
+    /// Where the conversation is, for the engine that takes over, and back. `None` when it can't be read.
+    fn write_down(t: Self) -> str
+    fn pick_up(text: str) -> Option<Self>
 }
 
 impl Speaks for gush.harness.Talk {
@@ -49,13 +52,19 @@ impl Speaks for gush.harness.Talk {
     fn answer(mut t: gush.harness.Talk, ask: str, reply: gush.core.Reply) -> Vec<str> { gush.harness.Talk.answer(mut t, ask, reply) }
     fn stop(mut t: gush.harness.Talk) -> Vec<str> { gush.harness.Talk.stop(mut t) }
     fn gone(mut t: gush.harness.Talk, why: str) -> Vec<gush.core.Happening> { gush.harness.Talk.gone(mut t, why) }
+    fn write_down(t: gush.harness.Talk) -> str { t.write_down() }
+    fn pick_up(text: str) -> Option<gush.harness.Talk> { gush.harness.Talk.picked_up(text) }
 }
 
+@derive(std.Json)
+@std.Json(tag: "type")
 pub enum ToAgent {
     Say { id: str, text: str }
     Answer { ask: str, reply: gush.core.Reply }
     Stop
     Close
+    /// Let go of it without ending it, and say where it is.
+    Leave
 }
 
 /// What a task reports. `run` tells it from an earlier agent in the same thread.
@@ -66,6 +75,8 @@ pub struct FromAgent {
     pub skills: Option<Vec<gush.core.Skill>> = .None
     /// Set once, last: the program is gone, and this is why.
     pub gone: Option<str> = .None
+    /// The same, but the program goes on, and another engine carries on from here.
+    pub left: Option<AgentLeft> = .None
 }
 
 /// Everything a new task needs. A task can only be given a channel through another channel.
@@ -80,6 +91,8 @@ pub linear struct Start {
     pub tools: gush.harness.Tools
     pub thread: u64
     pub run: u64
+    /// Where an earlier engine left it, when it runs already.
+    pub left: Option<AgentLeft>
 }
 
 pub fn drop_start(move s: Start) {
@@ -95,43 +108,79 @@ const BUSY_NS: u64 = 15_000_000
 const IDLE_NS: u64 = 100_000_000
 /// An agent counts as busy this long after its last sign of life.
 const QUIET_NS: u64 = 3_000_000_000
-/// How long an agent gets to end by itself after its input is closed.
-const FINISH_NS: u64 = 1_500_000_000
+/// How long ending one may take. The holder gives it a moment to finish by itself first.
+const END_NS: u64 = 8_000_000_000
 /// An agent that takes no input for this long isn't coming back.
 const WRITE_NS: u64 = 10_000_000_000
 
 /// Runs one agent from start to end.
 pub fn agent_task<T: Speaks + std.Storable>(starts: std.sync.Channel<Start>, up: std.sync.Channel<FromAgent>, waker: std.sys.Waker)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } {
     match starts.try_recv() {
         .Ok(got) => {
-            let Start { orders, setup, account, env, data, tools, thread, run } = move got
+            let Start { orders, setup, account, env, data, tools, thread, run, left } = move got
             defer std.sync.Channel.release(move orders)
-            let (why, last) = run_agent<T>(orders, setup, account, env, data, tools, thread, run, up, waker)
-            let _ = up.send(FromAgent { thread, run, happenings: last, gone: .Some(why) })
+            let end = run_agent<T>(orders, setup, account, env, data, tools, thread, run, left, up, waker)
+            let _ = up.send(end)
             waker.wake()
         },
         .Err(_) => {},
     }
 }
 
-priv fn run_agent<T: Speaks + std.Storable>(orders: std.sync.Channel<ToAgent>, setup: gush.core.Setup, account: str, env: Vec<str>, data: str, tools: gush.harness.Tools, thread: u64, run: u64, up: std.sync.Channel<FromAgent>, waker: std.sys.Waker) -> (str, Vec<gush.core.Happening>)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn run_agent<T: Speaks + std.Storable>(orders: std.sync.Channel<ToAgent>, setup: gush.core.Setup, account: str, env: Vec<str>, data: str, tools: gush.harness.Tools, thread: u64, run: u64, left: Option<AgentLeft>, up: std.sync.Channel<FromAgent>, waker: std.sys.Waker) -> FromAgent
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } {
     let name = setup.agent.title()
-    let own = account_env(data, env, setup.agent, account) catch { Trouble { why } => return ("$name couldn't be started: $why.", []) }
-    match move (try start_program(Speaks.launch<T>(setup, tools), setup.folder, data, with_gush(own, tools.program))) {
-        .Err(e) => ("$name couldn't be started: ${e.why}.", []),
-        .Ok(program) => {
-            let child = move program
-            let speaker: T = Speaks.begin<T>(setup, tools)
-            let why = talk<T>(mut child, mut speaker, orders, setup, data, thread, run, up, waker)
-            end_program(move child)
-            (why, if why.is_empty() { [] } else { Speaks.gone<T>(mut speaker, why) })
+    let started: Result<(gush.holder.Held, Option<T>), Trouble> = if left is .Some(l) {
+        // It was in the middle of something, so its turn has to be ended properly when it can't go on.
+        try { (take_program(data, l.held, l.at)?, Speaks.pick_up<T>(l.talk)) }
+    } else {
+        try {
+            let own = account_env(data, env, setup.agent, account)?
+            let p = ready_program(Speaks.launch<T>(setup, tools), setup.folder, data, with_gush(own, tools.program))?
+            (hold_program(tools.program, data, new_held_id(run), p)?, .None)
+        }
+    }
+    match move started {
+        .Err(e) => if left is .Some(l) {
+            let why = "$name stopped: ${e.why}."
+            FromAgent { thread, run, happenings: if Speaks.pick_up<T>(l.talk) is .Some(t) { let s = t; Speaks.gone<T>(mut s, why) } else { [] }, gone: .Some(why) }
+        } else { FromAgent { thread, run, gone: .Some("$name couldn't be started: ${e.why}.") } }
+        .Ok(both) => {
+            let (held, known) = move both
+            let child = move held
+            if left is .Some(_) && known is .None { child.end(END_NS); return FromAgent { thread, run, gone: .Some("$name had to stop, because this version of Gush couldn't carry on with it. Send a message to go on.") } }
+            let speaker: T = known ?? Speaks.begin<T>(setup, tools)
+            let why = talk<T>(mut child, mut speaker, orders, setup, data, thread, run, left is .Some(_), up, waker)
+            let .Some(said) = why else {
+                let l = AgentLeft { held: child.id.clone(), at: child.given, talk: Speaks.write_down<T>(speaker), setup: setup.clone() }
+                child.leave()
+                return FromAgent { thread, run, left: .Some(l) }
+            }
+            child.end(END_NS)
+            FromAgent { thread, run, happenings: if said.is_empty() { [] } else { Speaks.gone<T>(mut speaker, said) }, gone: .Some(said) }
         },
     }
 }
 
-/// `data` is Gush's own folder, for a file the agent needs from us.
+/// Everything that's needed to start an agent, looked up.
+fn ready_program(launch: gush.harness.Launch, folder: str, data: str, env: Vec<str>) -> gush.holder.Program needs { std.sys.Fs } fails { Trouble } {
+    let ready = with_helper(launch, data)?
+    let found = find_program(ready, env)?
+    gush.holder.Program { program: found.program.clone(), args: found.args.clone(), raw: found.raw.clone(), env: env_for(found.program, env, launch), folder: folder.clone() }
+}
+
+/// What a program gets: everything there is, its own folder on the PATH, and what the agent needs from us.
+fn env_for(program: str, env: Vec<str>, launch: gush.harness.Launch) -> Vec<str> {
+    let all = with_path_of(program, env)
+    for own in launch.env {
+        all.retain({ e => !sets(e, own.name) })
+        all.push("${own.name}=${own.value}")
+    }
+    all
+}
+
+/// Starts a program of the engine's own, for something short. `data` is Gush's own folder, for a file it needs from us.
 fn start_program(launch: gush.harness.Launch, folder: str, data: str, env: Vec<str>) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs } fails { Trouble } {
     if !((try std.sys.Fs.stat(std.sys.Fs.resolve(folder) ?? "")) is .Ok(info) && info.kind is .Dir) { fail Trouble { why: "the folder $folder isn't there" } }
     let ready = with_helper(launch, data)?
@@ -140,12 +189,7 @@ fn start_program(launch: gush.harness.Launch, folder: str, data: str, env: Vec<s
     cmd.args = found.args.clone()
     cmd.raw_win_args = found.raw.clone()
     cmd.cwd = folder.clone()
-    let all = with_path_of(found.program, env)
-    for own in launch.env {
-        all.retain({ e => !sets(e, own.name) })
-        all.push("${own.name}=${own.value}")
-    }
-    cmd.env = .Some(all)
+    cmd.env = .Some(env_for(found.program, env, launch))
     let options = std.sys.SpawnOptions.piped()
     // On Windows this puts it in a job, and elsewhere in a group, that ends as one.
     options.own_group = true
@@ -173,21 +217,21 @@ fn with_path_of(program: str, env: Vec<str>) -> Vec<str> {
     out
 }
 
-/// Passes things back and forth until the agent is gone or asked to go. Returns why, empty when asked.
-priv fn talk<T: Speaks + std.Storable>(mut child: std.sys.IoChild, mut speaker: T, orders: std.sync.Channel<ToAgent>, setup: gush.core.Setup, data: str, thread: u64, run: u64, up: std.sync.Channel<FromAgent>, waker: std.sys.Waker) -> str
-    needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+/// Passes things back and forth until the agent is gone or asked to go. Returns why, empty when asked, and nothing when it only
+/// has to be let go of. `goes_on` is when it was said hello already.
+priv fn talk<T: Speaks + std.Storable>(mut child: gush.holder.Held, mut speaker: T, orders: std.sync.Channel<ToAgent>, setup: gush.core.Setup, data: str, thread: u64, run: u64, goes_on: bool, up: std.sync.Channel<FromAgent>, waker: std.sys.Waker) -> Option<str>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let name = setup.agent.title()
     let lines = gush.link.LineReader.new(AGENT_LINE)
     let chunk = std.bytes.Bytes.new()
     let complaint = ""
-    let quiet_reads: u64 = 0
     let active_at = std.sys.Clock.now()
-    let writes = Speaks.hello<T>(mut speaker)
+    let writes = if goes_on { [] } else { Speaks.hello<T>(mut speaker) }
     loop {
         for line in writes {
-            if !write_line(mut child, line) {
+            if !child.write(std.bytes.of_str("$line\n"), WRITE_NS) {
                 listen(mut child, mut complaint)
-                return "$name stopped taking messages${because(complaint)}."
+                return .Some("$name stopped taking messages${because(complaint)}.")
             }
         }
         writes = []
@@ -199,21 +243,23 @@ priv fn talk<T: Speaks + std.Storable>(mut child: std.sys.IoChild, mut speaker: 
                     .Say { id, text } => Speaks.say<T>(mut speaker, id, text),
                     .Answer { ask, reply } => Speaks.answer<T>(mut speaker, ask, reply),
                     .Stop => Speaks.stop<T>(mut speaker),
-                    .Close => return "",
+                    .Close => return .Some(""),
+                    .Leave => {
+                        // Half a line stays with the holder, for whoever comes next.
+                        child.given -= lines.held()
+                        return .None
+                    }
                 }
                 continue
             },
-            .Err(.Closed) => return "",
+            .Err(.Closed) => return .Some(""),
             .Err(.Timeout) => {},
         }
         chunk.clear()
         let over = false
-        match try child.read_stdout_within(mut chunk, if busy { BUSY_NS } else { 0 }) {
-            .Ok(n) => {
-                over = n == 0
-                quiet_reads = 0
-            },
-            .Err(e) => if e.kind is .TimedOut { quiet_reads += 1 } else { over = true },
+        match try child.read_within(mut chunk, if busy { BUSY_NS } else { 0 }) {
+            .Ok(n) => over = n == 0,
+            .Err(e) => if !(e.kind is .TimedOut) { over = true },
         }
         listen(mut child, mut complaint)
         let news: Vec<gush.core.Happening> = []
@@ -223,8 +269,6 @@ priv fn talk<T: Speaks + std.Storable>(mut child: std.sys.IoChild, mut speaker: 
             lines.add(chunk.view_of())
             while lines.next() is .Some(line) { hear<T>(mut speaker, line, mut news, mut writes, mut skills) }
         }
-        // Something it started can hold its output open after it's gone itself.
-        if !over && quiet_reads > 1 && (try child.try_wait()) is .Ok(done) && done is .Some(_) { over = true }
         if over {
             let rest = lines.rest()
             if !rest.trim().is_empty() { hear<T>(mut speaker, .Whole(rest), mut news, mut writes, mut skills) }
@@ -234,9 +278,10 @@ priv fn talk<T: Speaks + std.Storable>(mut child: std.sys.IoChild, mut speaker: 
             let _ = up.send(FromAgent { thread, run, happenings: news, skills })
             waker.wake()
         }
+        if !chunk.is_empty() { child.done(child.given - lines.held()) }
         if over {
             listen(mut child, mut complaint)
-            return "$name stopped by itself${because(complaint)}."
+            return .Some("$name stopped by itself${because(complaint)}.")
         }
     }
 }
@@ -253,31 +298,9 @@ priv fn hear<T: Speaks + std.Storable>(mut speaker: T, line: gush.link.Line, mut
     }
 }
 
-/// False when the agent doesn't take it. It may have had half of it then, so it can't go on.
-priv fn write_line(mut child: std.sys.IoChild, line: str) -> bool needs { std.tasks.Tasks } {
-    let bytes = std.bytes.of_str("$line\n")
-    let done = std.sync.WaitFlag.new()
-    let sent = scope {
-        let token = std.tasks.scope_token()
-        let alarm = fork { if !done.wait_timeout(WRITE_NS) { token.cancel() } }
-        let ok = (try child.write_all(bytes)).is_ok()
-        done.notify_all()
-        alarm.join_ok()
-        ok
-    }
-    std.sync.WaitFlag.close(move done)
-    sent
-}
-
-/// Empties the agent's error output and remembers the last line of it. Nobody emptying it would make the
-/// agent wait for ever once it's full.
-priv fn listen(mut child: std.sys.IoChild, mut complaint: str) {
-    let heard = std.bytes.Bytes.new()
-    for _ in 0..16 {
-        heard.clear()
-        if !((try child.read_stderr_within(mut heard, 0)) is .Ok(n) && n > 0) { return }
-        for line in std.text.from_utf8_lossy(heard.view_of()).lines() { if !line.trim().is_empty() { complaint = line.trim().clone() } }
-    }
+/// Remembers the last line of what the agent complained about.
+priv fn listen(mut child: gush.holder.Held, mut complaint: str) {
+    for line in child.complaints().lines() { if !line.trim().is_empty() { complaint = line.trim().clone() } }
 }
 
 priv fn because(complaint: str) -> str {
@@ -287,21 +310,4 @@ priv fn because(complaint: str) -> str {
     ". It said: ${if short.ends_with(".") { short[0..short.len() - 1].clone() } else { short }}"
 }
 
-/// Hangs up, which tells an agent to finish, and gives it a moment. Then whatever is left is ended, with
-/// everything it started.
-fn end_program(move child: std.sys.IoChild) needs { std.sys.Process } {
-    child.close_stdin()
-    let gone = (try child.wait_within(FINISH_NS)) is .Ok(done) && done is .Some(_)
-    // Programs from the Microsoft Store leave the job that `abort` ends, so go through the tree as well.
-    if !gone && on_windows() { end_tree(child.pid()) }
-    std.sys.IoChild.abort(move child)
-}
-
-priv fn end_tree(pid: u32) needs { std.sys.Process } {
-    if pid == 0 { return }
-    let cmd = std.sys.command("taskkill.exe")
-    cmd.args = ["/T", "/F", "/PID", "$pid"]
-    cmd.timeout_ns = 3_000_000_000
-    // The abort that follows ends the job either way.
-    let _ = std.sys.Process.run_status(cmd) ?? return
-}
+fn end_program(move child: std.sys.IoChild) needs { std.sys.Process } { gush.holder.end_program(move child) }

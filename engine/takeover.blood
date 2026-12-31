@@ -1,0 +1,315 @@
+/// One engine taking over from another, so Gush can be updated while agents work. The new one starts, asks the old one to hand
+/// over, and waits. The old one lets go of its agents and terminals, which `gush-agents` holds, writes down where everything
+/// is, and ends. The new one picks all of that up. When it's not a good moment the old one says so, and simply goes on.
+namespace gush.engine
+
+/// Goes up when an older engine's notes can't be read any more. Then the new one waits until nothing runs.
+pub const NOTES: u64 = 1
+
+/// Where one agent is.
+@derive(std.Json)
+pub struct AgentLeft {
+    pub thread: str = ""
+    /// The holder's name for its program, and how much of what it said is dealt with.
+    pub held: str
+    pub at: u64
+    /// `Speaks.write_down`.
+    pub talk: str
+    pub setup: gush.core.Setup
+    pub account: str = ""
+    pub later: Option<gush.core.Setup> = .None
+}
+
+@derive(std.Json)
+pub struct TermLeft {
+    pub thread: str = ""
+    pub kind: gush.core.TermKind = .Shell
+    pub held: str
+    pub at: u64
+    pub rows: u64
+    pub cols: u64
+    pub ink: u32
+    pub paper: u32
+    pub title: str = ""
+    /// Everything on it and above it, the way a program would write it.
+    pub shows: str = ""
+}
+
+@derive(std.Json)
+priv struct WaitLeft { asker: str, call: gush.core.Call, ask: str, covers: Vec<str>, what: str, until_ns: u64 }
+
+@derive(std.Json)
+priv struct TallyLeft { root: str, started: u64, messages: Vec<CountLeft> }
+@derive(std.Json)
+priv struct CountLeft { thread: str, n: u64 }
+@derive(std.Json)
+priv struct AllowLeft { thread: str, what: Vec<str> }
+@derive(std.Json)
+priv struct UntoldLeft { asker: str, thread: str }
+@derive(std.Json)
+priv struct OrdersLeft { thread: str, orders: Vec<ToAgent> }
+
+@derive(std.Json)
+pub struct Notes {
+    priv notes: u64 = NOTES
+    /// So whoever proved themselves to the old engine still can.
+    priv key: str
+    priv proof: str
+    priv agents: Vec<AgentLeft> = []
+    priv terms: Vec<TermLeft> = []
+    priv orders: Vec<OrdersLeft> = []
+    priv waiting: Vec<WaitLeft> = []
+    priv tallies: Vec<TallyLeft> = []
+    priv allowed: Vec<AllowLeft> = []
+    priv untold: Vec<UntoldLeft> = []
+    priv count: u64 = 0
+    priv skills: Vec<gush.core.SkillList> = []
+}
+
+/// An engine that's on its way out.
+struct Handing {
+    conn: u64
+    began: u64
+    /// Agents and terminals were told to let go.
+    told: bool = false
+    done: bool = false
+    agents: Vec<AgentLeft> = []
+    terms: Vec<TermLeft> = []
+    /// Threads whose agent should start once that's possible again.
+    start: Vec<u64> = []
+}
+
+/// How long short work, such as looking at a repository, may take to finish first, and agents to let go.
+priv const FINISH_WORK_NS: u64 = 8_000_000_000
+priv const LET_GO_NS: u64 = 20_000_000_000
+
+fn notes_path(data: str) -> str { gush.link.join(gush.link.private_folder(data), "handover.json") }
+
+fn Hub.is_handing(h: Hub) -> bool { h.handing is .Some(_) }
+fn Hub.has_told(h: Hub) -> bool { h.handing is .Some(g) && g.told }
+
+/// Another engine wants to take over.
+fn Hub.want_handover(mut h: Hub, conn: u64, notes: u64) needs { std.sys.Clock } {
+    let why = if notes != NOTES { "The new version can't carry on with what's running." } else if h.stopping { "The engine is stopping." } else if h.is_handing() { "Another engine is taking over already." } else { h.why_not_now() }
+    if !why.is_empty() { h.say(conn, .HandOver { why }); return }
+    h.handing = .Some(Handing { conn, began: std.sys.Clock.now() })
+}
+
+/// What can't be cut in two. All of it is over soon, or someone is at it right now.
+priv fn Hub.why_not_now(h: Hub) -> str {
+    if h.accounts.signing.len_linear() > 0 || h.accounts.starting.len_linear() > 0 { return "Someone is signing in." }
+    if h.helpers.waiting.any({ w => w.from is .Some(_) && !(w.call is .WaitForThreads { .. }) }) { return "An agent waits for an answer." }
+    ""
+}
+
+/// One step of letting go. `short` is how many tasks run that are neither an agent nor a terminal. True when this engine can end.
+fn Hub.hand_over_step<T: Speaks>(mut h: Hub, short: u64, now: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let .Some(g) = std.mem.take(mut h.handing) else { return false }
+    let conn = g.conn
+    let closing = false
+    for i in 0..h.threads.len_linear() { if h.threads[i].closing && h.threads[i].agent is .Some(_) { closing = true } }
+    if !g.told {
+        let why = h.why_not_now()
+        if short == 0 && !closing && h.wanted.is_empty() && h.starting.len_linear() == 0 && why.is_empty() {
+            g.told = true
+            g.began = now
+            for i in 0..h.threads.len_linear() { if h.threads[i].agent is .Some(orders) { let _ = orders.try_send(.Leave) } }
+            for i in 0..h.terms.len_linear() { let _ = h.terms[i].orders.try_send(.Leave) }
+        } else if now > g.began + FINISH_WORK_NS {
+            h.say(g.conn, .HandOver { why: if why.is_empty() { "The engine was busy." } else { why } })
+            return false
+        }
+        h.handing = .Some(g)
+        return false
+    }
+    if h.agents() > 0 || h.terms.len_linear() > 0 {
+        h.handing = .Some(g.clone())
+        // Something is stuck. What did let go is taken up again.
+        if now > g.began + LET_GO_NS { h.carry_on_here(g, "An agent didn't let go.") }
+        return false
+    }
+    h.handing = .Some(g.clone())
+    for i in 0..h.threads.len_linear() { for keep in h.threads[i].turn.ripe(now + 2 * GATHER_NS) { h.write_down(i, keep) } }
+    h.tell_list(true)
+    let until = now + 1_000_000_000
+    loop {
+        h.send_news()
+        let left = false
+        for i in 0..h.conns.len_linear() { if h.conns[i].out.waiting() > 0 || h.is_behind(i) { left = true } }
+        if !left || std.sys.Clock.now() > until { break }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    // What windows say until the very last moment has to be in it as well, so nothing comes between looking and hanging up.
+    for _ in 0..50 {
+        let text = std.json.encode(h.notes())
+        if (try std.sys.Fs.write_atomic(notes_path(h.data), std.bytes.of_str(text))).is_err() { h.carry_on_here(g, "The disk may be full."); return false }
+        let more = false
+        for i in 0..h.conns.len_linear() { if h.hear_last<T>(i) { more = true } }
+        if !more { break }
+    }
+    h.say(conn, .HandOver { why: "" })
+    h.send_news()
+    for i in 0..h.conns.len_linear() { h.drop_conn(i) }
+    true
+}
+
+/// It didn't work out, so this engine takes everything back.
+priv fn Hub.carry_on_here(mut h: Hub, g: Handing, why: str) needs { std.sys.Fs, std.sys.Clock } {
+    let n = h.notes()
+    for i in 0..h.threads.len_linear() { h.threads[i].waiting = [] }
+    h.handing = .None
+    std.sys.Fs.remove(notes_path(h.data)) ?? ()
+    h.pick_up_agents(n)
+    for at in g.start { h.start_agent(at) }
+    h.say(g.conn, .HandOver { why: why.clone() })
+}
+
+priv fn Hub.notes(h: Hub) -> Notes {
+    let n = Notes { key: h.contact.key.clone(), proof: h.contact.proof.clone(), count: h.helpers.count, skills: h.skills.clone() }
+    if h.handing is .Some(g) { n.agents = [a.clone() for a in g.agents]; n.terms = [t.clone() for t in g.terms] }
+    for i in 0..h.threads.len_linear() {
+        if !h.threads[i].waiting.is_empty() { n.orders.push(OrdersLeft { thread: h.threads[i].setup.thread.clone(), orders: h.threads[i].waiting.clone() }) }
+    }
+    n.waiting = [WaitLeft { asker: w.asker.clone(), call: w.call.clone(), ask: w.ask.clone(), covers: w.covers.clone(), what: w.what.clone(), until_ns: w.until_ns } for w in h.helpers.waiting if w.from is .None]
+    n.tallies = [TallyLeft { root: t.root.clone(), started: t.started, messages: [CountLeft { thread: m.0.clone(), n: m.1 } for m in t.messages] } for t in h.helpers.tallies]
+    n.allowed = [AllowLeft { thread: a.thread.clone(), what: a.what.clone() } for a in h.helpers.allowed]
+    n.untold = [UntoldLeft { asker: u.asker.clone(), thread: u.thread.clone() } for u in h.helpers.untold]
+    n
+}
+
+/// An agent's task let go of it.
+fn Hub.agent_left(mut h: Hub, at: u64, left: AgentLeft) {
+    let a = left.clone()
+    a.thread = h.threads[at].setup.thread.clone()
+    a.account = h.threads[at].account.clone()
+    a.later = h.threads[at].later.clone()
+    let .Some(g) = std.mem.take(mut h.handing) else { return }
+    g.agents.push(a)
+    h.handing = .Some(g)
+}
+
+fn Hub.term_left(mut h: Hub, at: u64, kind: gush.core.TermKind, left: TermLeft) {
+    let t = left.clone()
+    t.thread = h.threads[at].setup.thread.clone()
+    t.kind = kind
+    let .Some(g) = std.mem.take(mut h.handing) else { return }
+    g.terms.push(t)
+    h.handing = .Some(g)
+}
+
+/// Whether the thread's agent only let go for a new engine.
+fn Hub.has_left(h: Hub, at: u64) -> bool { h.handing is .Some(g) && g.agents.any({ a => a.thread == h.threads[at].setup.thread }) }
+
+/// What an earlier engine wrote down, once.
+fn take_notes(data: str) -> Option<Notes> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(notes_path(data)) ?? return .None
+    std.sys.Fs.remove(notes_path(data)) ?? ()
+    let n = (try std.json.decode<Notes>(text)).ok() ?? return .None
+    if n.notes == NOTES && n.key.len() == gush.link.SECRET_LEN && n.proof.len() == gush.link.SECRET_LEN { .Some(n) } else { .None }
+}
+
+/// Goes on where the last engine was.
+fn Hub.pick_up(mut h: Hub, n: Notes) needs { std.sys.Fs, std.sys.Clock } {
+    h.skills = n.skills.clone()
+    h.helpers.count = n.count
+    h.pick_up_agents(n)
+    for w in n.waiting {
+        let _ = h.find(w.asker)
+        h.helpers.waiting.push(Pending { from: .None, asker: w.asker.clone(), call: w.call.clone(), until_ns: w.until_ns, ask: w.ask.clone(), covers: w.covers.clone(), what: w.what.clone(), said: .None })
+    }
+    h.helpers.tallies = [Tally { root: t.root.clone(), started: t.started, messages: [(m.thread.clone(), m.n) for m in t.messages] } for t in n.tallies]
+    h.helpers.allowed = [Allowed { thread: a.thread.clone(), what: a.what.clone() } for a in n.allowed]
+    h.helpers.untold = [Untold { asker: u.asker.clone(), thread: u.thread.clone() } for u in n.untold]
+    h.going = []
+}
+
+priv fn Hub.pick_up_agents(mut h: Hub, n: Notes) needs { std.sys.Fs, std.sys.Clock } {
+    for a in n.agents {
+        let at = h.find(a.thread) ?? continue
+        h.threads[at].later = a.later.clone()
+        h.start_with(at, .Some(a.clone()))
+    }
+    for t in n.terms {
+        let at = h.find(t.thread) ?? continue
+        h.wanted.push(Wanted { thread: at, kind: t.kind, launch: gush.harness.Launch { program: "" }, size: .Open { rows: t.rows, cols: t.cols, ink: t.ink, paper: t.paper }, early: [], left: .Some(t.clone()) })
+    }
+    for o in n.orders {
+        let at = h.find(o.thread) ?? continue
+        for order in o.orders { h.tell(at, order.clone()) }
+    }
+}
+
+/// Threads that are still in the middle of something.
+fn Notes.going(n: Notes) -> Vec<str> {
+    let out = [a.thread.clone() for a in n.agents]
+    for w in n.waiting { out.push(w.asker.clone()) }
+    out
+}
+
+/// The holder's names for everything that goes on.
+fn Notes.held(n: Notes) -> Vec<str> {
+    let out = [a.held.clone() for a in n.agents]
+    for t in n.terms { out.push(t.held.clone()) }
+    out
+}
+
+// The new engine, before it's one
+
+/// Asks the engine that runs to hand over, and waits until it did. Fails when it goes on instead.
+pub fn ask_handover(data: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Process } fails { Trouble } {
+    if !is_running(data) { return }
+    let c = gush.link.Client.new(data) catch { std.sys.IoError { .. } => fail Trouble { why: "the engine can't be asked" } }
+    defer c.close()
+    c.ask(.HandOver { notes: NOTES })
+    let until = std.sys.Clock.now() + FINISH_WORK_NS + LET_GO_NS + 5_000_000_000
+    let agreed = false
+    while std.sys.Clock.now() < until {
+        for m in c.wait(20_000_000) {
+            if m is .HandOver { why } { if !why.is_empty() { fail Trouble { why: why.clone() } }; agreed = true }
+            if m is .Welcome { level, .. } && level < HANDS_OVER { fail Trouble { why: "that engine is too old to hand over" } }
+            if m is .Problem { thread, text, .. } && thread.is_empty() { fail Trouble { why: text.clone() } }
+        }
+        if c.reach() is .Refused { why } { fail Trouble { why } }
+        // It may be gone before its last word is read.
+        if !is_running(data) { return }
+        if agreed { std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+    fail Trouble { why: "the engine didn't answer" }
+}
+
+/// The first engine that can.
+pub const HANDS_OVER: u64 = 18
+
+pub fn takeover_log(data: str) -> str { gush.link.join(gush.link.private_folder(data), "takeover.log") }
+
+/// Puts a new engine in the place of the one that runs, without ending anything. Fails, with the old one still there, when it
+/// can't be done now.
+pub fn replace_engine(program: str, data: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let old = if gush.link.read_contact(data) is .Some(c) { c.process } else { 0 }
+    let cmd = engine_command(program, data)
+    cmd.args = ["serve", "--take-over"]
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .File { path: takeover_log(data), append: false }, own_group: false, reset_sigpipe: true, detached: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't start $program" } }
+    let until = std.sys.Clock.now() + 60_000_000_000
+    while std.sys.Clock.now() < until {
+        if gush.link.read_contact(data) is .Some(c) && c.process != old && is_running(data) { let_run(move child); return }
+        if (try child.try_wait()) is .Ok(done) && done is .Some(_) {
+            std.sys.IoChild.abort(move child)
+            let said = (std.sys.Fs.read_text(takeover_log(data)) ?? "").trim().clone()
+            if said.starts_with("gush: ") { said = said["gush: ".len()..].clone() }
+            fail Trouble { why: if said.is_empty() { "the new engine didn't start" } else { said } }
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let_run(move child)
+    fail Trouble { why: "the new engine took too long" }
+}
+
+fn let_run(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(e) => { let std.sys.IoDetachError { child: stuck, .. } = move e; std.sys.IoChild.abort(move stuck) }
+    }
+}

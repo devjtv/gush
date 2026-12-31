@@ -99,12 +99,8 @@ fn joined_path(said: str, own: str) -> str {
 /// nothing. With this it has 3. It's only for the engine, so `agent_env` takes it out again.
 const MAC_CACHE: str = "MallocLargeCache"
 
-/// Makes sure an engine is running. True when it had to be started. `program` is `gush-engine`. It goes on
-/// when the program that called this ends.
-pub fn start_engine(program: str, data: str) -> bool
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Trouble } {
-    if is_running(data) && gush.link.read_contact(data) is .Some(_) { return false }
-    prepare_folders(data)?
+/// How an engine is started, whatever for.
+fn engine_command(program: str, data: str) -> std.sys.Command needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let cmd = std.sys.command(program)
     cmd.args = ["serve"]
     // Not the folder it was called from, which would then be in use for as long as the engine runs.
@@ -116,6 +112,16 @@ pub fn start_engine(program: str, data: str) -> bool
     env.push("GUSH_DATA=$data")
     if std.os.target() is .MacOs { env.push("$MAC_CACHE=0") }
     cmd.env = .Some(env)
+    cmd
+}
+
+/// Makes sure an engine is running. True when it had to be started. `program` is `gush-engine`. It goes on
+/// when the program that called this ends.
+pub fn start_engine(program: str, data: str) -> bool
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if is_running(data) && gush.link.read_contact(data) is .Some(_) { return false }
+    prepare_folders(data)?
+    let cmd = engine_command(program, data)
     let options = std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .File { path: log_path(data), append: false }, own_group: false, reset_sigpipe: true, detached: true,
     }

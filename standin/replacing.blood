@@ -1,0 +1,134 @@
+/// The engine is replaced over and over while agents talk, and nobody may notice.
+namespace gush.standin
+
+const TIMES: u64 = 50
+const COUNTED: u64 = 6000
+
+/// Three agents count, a terminal floods, someone is asked something, and messages keep coming. Every word has to arrive once.
+fn replaced(p: Place) -> str needs { Everything } fails { Wrong } {
+    let counting = Vec.new_linear<Window>()
+    defer { for w in move counting { w.close() } }
+    for i in 0..3 { counting.push_linear(opened(p, "c${i + 1}")?) }
+    for i in 0..3 { counting[i].say("c${i + 1}", "m", "children"); counting[i].ended(1, 10)? }
+    let pids: Vec<u64> = []
+    for i in 0..3 { for n in numbers(counting[i].said()) { pids.push(n) }; counting[i].entries = [] }
+    for i in 0..3 { counting[i].say("c${i + 1}", "go", "count $COUNTED ${i * 2}") }
+    // One with a question, and one that gets messages all the time.
+    let asks = opened(p, "a1")?
+    defer asks.close()
+    asks.say("a1", "q", "ask")
+    let hears = opened(p, "h1")?
+    defer hears.close()
+    let shell = opened(p, "t1")?
+    defer shell.close()
+    shell.say("t1", "s", "session")
+    shell.ended(1, 10)?
+    shell.term(.Shell, .Open { rows: 30, cols: 90, ink: 0xffffff, paper: 0 })
+    shell.sees(if std.os.target() is .Windows { ">" } else { "$" }, 20)?
+    shell.term(.Shell, .Type { text: "echo before-all\r" })
+    shell.sees("before-all", 10)?
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while !was_asked(asks) { if std.sys.Clock.now() > until { fail Wrong { what: "it never asked" } }; asks.look(SECOND / 50) }
+    let longest: u64 = 0
+    let all: u64 = 0
+    for n in 0..TIMES {
+        hears.say("h1", "h$n", "say $n")
+        shell.back()?
+        shell.term(.Shell, .Type { text: "echo round-$n\r" })
+        // Now and then in the middle of a lot of text.
+        if n % 5 == 0 { shell.look(SECOND / 20) }
+        let began = std.sys.Clock.now()
+        gush.engine.replace_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: "round $n: $why" } }
+        let took = std.sys.Clock.now() - began
+        longest = std.num.max(longest, took)
+        all += took
+        // Typing into a line that's lost is lost, so a key only counts once the window is back.
+        for _ in 0..4 {
+            for i in 0..3 { counting[i].look(0) }
+            asks.look(0)
+            hears.look(0)
+            shell.look(SECOND / 100)
+        }
+    }
+    for i in 0..3 { counting[i].ended(1, 60)? }
+    for i in 0..3 {
+        make_sure(counting[i].said() == words_to(COUNTED), "agent ${i + 1} said something else: ${first_wrong(counting[i].said())}")?
+        counting[i].in_order(counting[i].entries[0].number)?
+        make_sure(counting[i].problems.is_empty(), "agent ${i + 1}: ${counting[i].problems}")?
+        counting[i].say("c${i + 1}", "after", "children")
+        counting[i].ended(2, 20)?
+        make_sure(numbers(counting[i].said()).contains(pids[i * 3]), "agent ${i + 1} isn't the same program any more")?
+    }
+    asks.back()?
+    asks.client.order(.Answer { thread: "a1", ask: "q1", reply: .Once })
+    asks.ended(1, 10)?
+    make_sure(asks.said() == "got Reply.Once", "the answer got lost: ${asks.said()}")?
+    hears.ended(TIMES, 30)?
+    let heard: Vec<str> = []
+    for e in hears.entries { if e.what is .Said { more, .. } { heard.push(more.clone()) } }
+    let said = std.text.join(heard, "|")
+    for n in 0..TIMES { make_sure(count_of(said, "say $n|") + (if said.ends_with("say $n") { 1 } else { 0 }) == 1, "message $n was answered ${count_of(said, "say $n|")} times: $said")? }
+    shell.back()?
+    shell.term(.Shell, .Type { text: "echo after-all\r" })
+    shell.sees("after-all", 10)?
+    make_sure(shell.over is .None, "the terminal ended")?
+    let left = shell.on_screen()
+    // Its own history says best whether every key arrived once.
+    let rounds = [n for n in 0..TIMES if left.contains("round-$n")]
+    make_sure(rounds.len() >= 5, "the terminal forgot what it showed: $left")?
+    goes_wrong(p, mut shell)?
+    "${all / TIMES / 1_000_000} ms each time, at most ${longest / 1_000_000}"
+}
+
+priv fn was_asked(w: Window) -> bool { w.entries.any({ e => e.what is .Asked { .. } }) }
+
+priv fn words_to(n: u64) -> str { let out = ""; for i in 1..=n { out.push("w$i ") }; out }
+
+priv fn first_wrong(said: str) -> str {
+    let words = said.trim().split(" ")
+    for i in 0..words.len() { if words[i] != "w${i + 1}" { return "word ${i + 1} is ${words[i]} of ${words.len()}" } }
+    "only ${words.len()} words"
+}
+
+priv fn count_of(text: str, what: str) -> u64 { text.split(what).len() - 1 }
+
+/// A window that wasn't looked at for a while finds out first that its engine is gone.
+fn Window.back(mut w: Window) needs { Everything } fails { Wrong } {
+    for _ in 0..5 { w.look(SECOND / 100) }
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while !(w.client.reach() is .Ready) { if std.sys.Clock.now() > until { fail Wrong { what: "the window doesn't find the new engine" } }; w.look(SECOND / 50) }
+}
+
+/// When it can't be done the old engine stays, and an engine that never came is no end either.
+priv fn goes_wrong(p: Place, mut w: Window) needs { Everything } fails { Wrong } {
+    let before = engine_number(p)
+    // A program that's something else altogether: it ends at once.
+    let broken = gush.link.join(p.work, if std.os.target() is .Windows { "broken.exe" } else { "broken" })
+    std.sys.write_text(broken, "not a program") ?? ()
+    make_sure((try gush.engine.replace_engine(broken, p.data)).is_err() && engine_number(p) == before && gush.engine.is_running(p.data), "a broken program took the old engine's place")?
+    // One whose notes mean something else.
+    let c = gush.link.Client.new(p.data) catch { std.sys.IoError { .. } => fail Wrong { what: "no poller" } }
+    defer c.close()
+    c.ask(.HandOver { notes: 999 })
+    make_sure(answer_of(mut c)?.contains("can't carry on"), "it handed over to an engine that can't read its notes")?
+    make_sure(engine_number(p) == before, "it ended all the same")?
+    // It hands over, and the new one never comes. Whoever starts an engine next finds everything.
+    w.say("t1", "late", "count 100 20")
+    w.look(SECOND / 5)
+    c.ask(.HandOver { notes: gush.engine.NOTES })
+    let _ = answer_of(mut c)?
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while gush.engine.is_running(p.data) { if std.sys.Clock.now() > until { fail Wrong { what: "the engine that handed over goes on" } }; std.sys.Clock.sleep(std.time.millis(20)) }
+    std.sys.Clock.sleep(std.time.seconds(1))
+    let _ = gush.engine.start_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: why.clone() } }
+    w.ended(2, 20)?
+    make_sure(w.said().ends_with(words_to(100)), "after a second without an engine the agent said ${w.said()}")?
+}
+
+priv fn engine_number(p: Place) -> u32 needs { std.sys.Fs } { if gush.link.read_contact(p.data) is .Some(c) { c.process } else { 0 } }
+
+priv fn answer_of(mut c: gush.link.Client) -> str needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while std.sys.Clock.now() < until { for m in c.wait(SECOND / 20) { if m is .HandOver { why } { return why.clone() } } }
+    fail Wrong { what: "the engine never answered" }
+}

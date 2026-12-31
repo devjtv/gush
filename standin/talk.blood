@@ -61,4 +61,6 @@ impl gush.engine.Speaks for Talk {
     fn answer(mut _t: Talk, ask: str, reply: gush.core.Reply) -> Vec<str> { [gush.link.write_line(ToPretend.Answer { ask: ask.clone(), reply })] }
     fn stop(mut _t: Talk) -> Vec<str> { [gush.link.write_line(ToPretend.Stop)] }
     fn gone(mut _t: Talk, _why: str) -> Vec<gush.core.Happening> { [] }
+    fn write_down(_t: Talk) -> str { "ready" }
+    fn pick_up(text: str) -> Option<Talk> { if text == "ready" { .Some(Talk { ready: true }) } else { .None } }
 }
