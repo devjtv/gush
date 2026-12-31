@@ -90,6 +90,8 @@ pub struct Swap {
     pub arriving: Option<Arriving> = .None
     /// Someone asked for it, so it doesn't wait for a quiet moment.
     pub now: bool = false
+    /// The last try came to nothing.
+    pub missed: bool = false
     /// The new window is there. This one closes.
     pub over: bool = false
     /// Where the chats and the list are now, and where they have to go in a window that just took over.
@@ -106,22 +108,36 @@ pub fn settings_id() -> ui.Id { ui.Id.root().child("window").child("parts").chil
 
 pub fn list_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("side").child("over").child("lists").child("list") }
 
-/// Nothing is open or half done that a new window couldn't carry on with.
-pub fn State.is_settled(s: State) -> bool {
-    s.over == .None && s.page != .Welcome && s.page != .SiteSettings && s.page != .AddProject && s.page != .Computers && s.blend is .None
-        && !(s.pick is .Some(_)) && s.naming_thread is .None && s.find is .None && s.renaming is .None && s.signing is .None && s.offer is .None && s.how_open is .None
-        && s.look_of is .None && s.peek is .None && s.drop_on is .None && !s.choosing && s.joining.step == .Closed && s.orders.is_empty() && s.installing.is_empty()
-        && !s.terms.any({ t => t.leaving || t.from is .Some(_) }) && !s.threads.any({ t => !t.sending.is_empty() })
+/// What would really be lost if a new window took over now, in words that follow "because", or empty.
+pub fn State.in_the_way(s: State) -> str {
+    if s.page == .Welcome { "Gush is still being set up" }
+    else if s.signing is .Some(x) && x.why.is_empty() { "someone is signing in" }
+    else if s.choosing { "a box for choosing files is open" }
+    else if !s.orders.is_empty() || s.threads.any({ t => !t.sending.is_empty() }) { "a message is on its way" }
+    else if !s.installing.is_empty() { "an agent is being installed" }
+    else if s.joining.step is .Looking | .Copying { "a computer is being added" }
+    else { "" }
 }
 
-/// Whether nobody has touched the window for this long.
-pub fn State.is_alone(s: State, ms: u64) -> bool { s.is_settled() && s.now_ms >= s.swap.used_ms + ms }
+/// Nothing is open or half done that a new window couldn't carry on with.
+pub fn State.is_settled(s: State) -> bool {
+    s.in_the_way().is_empty() && s.over == .None && s.page != .SiteSettings && s.page != .AddProject && s.blend is .None
+        && !(s.pick is .Some(_)) && s.naming_thread is .None && s.find is .None && s.renaming is .None && s.offer is .None && s.how_open is .None
+        && s.look_of is .None && s.peek is .None && s.drop_on is .None && !(s.page == .Computers && s.is_adding())
+        && !s.terms.any({ t => t.leaving || t.from is .Some(_) })
+}
+
+/// Something is filled in on the page with computers. That page being open is nothing by itself.
+priv fn State.is_adding(s: State) -> bool { !s.joining.host.trim().is_empty() || !s.joining.placing.is_empty() || !s.joining.leaving.is_empty() || !s.joining.busy.is_empty() }
+
+/// Whether nobody has touched the window for this long. Someone who asked for the new one doesn't mind that a menu closes.
+pub fn State.is_alone(s: State, ms: u64) -> bool { (if s.swap.now { s.in_the_way().is_empty() } else { s.is_settled() }) && s.now_ms >= s.swap.used_ms + ms }
 
 priv fn cents(x: f32) -> i64 { (x * 100.0).to_i64() }
 
 pub fn State.on_screen(s: State) -> OnScreen {
     let o = OnScreen {
-        page: match s.page { .New => "new", .Settings => "settings", _ => "threads" }
+        page: match s.page { .New => "new", .Settings => "settings", .Computers => "computers", _ => "threads" }
         settings_page: s.settings_page.title(), shown: [s.threads[i].id.clone() for i in s.panes], focus: s.focus, side_open: s.side_open, wide: cents(s.wide), reading: s.reading.clone()
         open_folders: s.open_folders.clone(), list_down: cents(s.swap.list_down), settings_down: cents(s.swap.settings_down), open_row: s.open_row.clone(), write_in: s.write_in, up: [InChat { thread: x.0.clone(), n: cents(x.1) } for x in s.swap.up]
         opened: [InChat { thread: s.threads[x.0].id.clone(), n: x.1.to_i64() } for x in s.opened if x.0 < s.threads.len()]
@@ -158,7 +174,8 @@ pub fn State.carry_on(mut s: State, o: OnScreen) {
     for id in o.shown { if s.thread_called(id) is .Some(at) { panes.push(at) } }
     if !panes.is_empty() { s.panes = move panes }
     s.focus = std.num.min(o.focus, s.panes.len().saturating_sub(1))
-    s.page = match o.page { "new" => .New, "settings" => .Settings, _ => .Threads }
+    s.page = match o.page { "new" => .New, "settings" => .Settings, "computers" => .Computers, _ => .Threads }
+    if s.page == .Computers { s.joining.step = .Typing; s.machines_ms = 0 }
     for p in gush.core.PAGES { if p.title() == o.settings_page { s.settings_page = p } }
     s.side_open = o.side_open
     if o.tab < TABS.len && s.tabs().contains(TABS[o.tab]) { s.tab = TABS[o.tab] }
@@ -300,6 +317,7 @@ pub fn State.step_out(mut s: State, host: u64, data: str, env: Vec<str>) -> Opti
 /// Calls it off. The new window sees that its folder is gone, and leaves.
 priv fn State.not_now(mut s: State, folder: str) needs { std.sys.Fs } {
     std.sys.Fs.remove_tree(folder) ?? ()
+    s.swap.missed = true
     s.swap.now = false
     s.swap.again_ms = s.now_ms + LATER_MS
 }

@@ -189,6 +189,7 @@ def work():
             elif "--past" in sys.argv: past(shot, click, text, key)
             elif "--names" in sys.argv: names(shot, click, hover, text, key)
             elif "--tell" in sys.argv: telling(hwnd, shot, click, text, key)
+            elif "--stream" in sys.argv: streaming(shot, text, key)
             elif "--fast" in sys.argv: fast(hwnd, shot, text, key)
             elif "--writing" in sys.argv: writing(hwnd, shot, click, drag, text, key)
             elif "--select" in sys.argv: selecting(hwnd, shot, click, drag, text, key)
@@ -596,6 +597,20 @@ def fast(hwnd, shot, text, key):
     text("paragraphs 150 30"); key(0x0D, 1.5); wheel(hwnd, 860, 400, 12); time.sleep(0.6); a = shot("v4-reading"); time.sleep(1.0)
     middle(a) == middle(shot("v5-still-reading")) or fails.append("it followed while someone was reading further up")
 
+def streaming(shot, text, key):
+    """What an answer costs while it comes in, a few words at a time, with the chat gliding along."""
+    if chats: return
+    chats.append(1); text("paragraphs 400 60"); key(0x0D, 3.0); shot("s1-coming"); costs("while it answers", 6)
+    other = u.CreateWindowExW(0, "STATIC", "other", 0x10CF0000, 1000, 600, 300, 200, None, None, None, None); mine, theirs = k.GetCurrentThreadId(), started[3]; u.AttachThreadInput(mine, theirs, True); u.SetFocus(other); u.AttachThreadInput(mine, theirs, False)
+    costs("and behind another window", 6); u.DestroyWindow(other)
+
+def costs(what, secs):
+    def used(): t = [w.FILETIME() for _ in range(4)]; k.GetProcessTimes(started[0], *map(c.byref, t)); return sum((f.dwHighDateTime << 32 | f.dwLowDateTime) / 1e7 for f in t[2:])
+    a, t0 = used(), time.time()
+    ask = "(Get-Counter '\\GPU Engine(pid_%d_*)\\Utilization Percentage' -SampleInterval %d -MaxSamples 1 -ErrorAction SilentlyContinue).CounterSamples | Measure-Object CookedValue -Maximum | %% Maximum" % (started[1], secs)
+    gpu = subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, text=True).stdout.strip() or "0"
+    took = time.time() - t0; print("  %s: %.1f%% of one core, graphics card %.1f%%" % (what, (used() - a) / took * 100, float(gpu)), flush=True)
+
 def telling(hwnd, shot, click, text, key):
     """A message is told to an agent that works, with the button on it."""
     if chats: return
@@ -758,6 +773,9 @@ def swapping(desk, hwnd, use, shot, click, text, key):
     u.ShowWindow(c.c_void_p(hwnd), 6); time.sleep(0.8)
     if swap("9.9.4"): expects("still put away", bool(u.IsIconic(c.c_void_p(hwnd))), True)
     u.ShowWindow(c.c_void_p(hwnd), 9); time.sleep(0.6); expects("and back where it was", rect(hwnd), was); shot("w4-last")
+    # The page with computers, open and left again.
+    u.GetClientRect(c.c_void_p(hwnd), c.byref(size := w.RECT())); click(70, size.bottom - 27, 1.0); shot("w5-computers")
+    if swap("9.9.5", 15): time.sleep(0.5); shot("w6-still-computers"); click(130, 115, 1.0); shot("w7-thread"); swap("9.9.6", 15)
     left = os.listdir(os.path.join(data, "takeover")) if os.path.isdir(os.path.join(data, "takeover")) else []; expects("nothing left behind", left, [])
 
 def held(hwnd, vk, by=(0x11, 0xA2)):

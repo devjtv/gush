@@ -12,11 +12,12 @@ priv const BUTTON_UP: u32 = 5
 /// Nearer to the end than this counts as being there.
 priv const AT_END: f32 = 24.0
 
-pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |State, mut ui.View<Msg>| -> () from { draw }, on: |mut State, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on }) needs { ui.WindowHost, Watch } {
+pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |State, mut ui.View<Msg>| -> () from { draw }, on: |mut State, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on }) needs { ui.WindowHost, Watch, std.sys.Clock } {
     let nothing = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events = std.buf.filled<ui.engine.HostEvent>(32, nothing)
     let talks: Vec<Talk> = []
     let was_active = false
+    let used_at = std.sys.Clock.now()
     let was_cursor = ui.PointerCursor.Default
     let was_sized = s.sized
     let on_link = false
@@ -43,8 +44,11 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         let kind = w.step_host_with(s, mut sh, draw)
         if !(kind is .Idle) { keep_in_view(mut w, mut s, mut talks) }
         let active = w.wants_frame()
+        let wait = if active { calm_wait(std.sys.Clock.now() - used_at, sh.host_handle()) } else { 0 }
         // One more when everything has come to rest, or the screen keeps asking for frames.
         if !(kind is .Idle) || sh.has_pending_submit() || (was_active && !active) { let _ = sh.present(mut w, kind, active) }
+        // Resting here and not in the poll: without its beat Blood lets no time pass.
+        if wait > 0 { std.sys.Clock.sleep(std.time.millis(wait.to_i64())) }
         was_active = active
         let cursor = cursor_for(w, s)
         // Finding out costs a little, so only on text, and only when nothing's being selected.
@@ -58,6 +62,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         if (w.eph.pointer_x, w.eph.pointer_y) != was_at || !(w.eph.press.is_none()) { s.swap.used_ms = std.num.max(s.swap.used_ms, s.now_ms) }
         if (w.eph.pointer_x, w.eph.pointer_y) != was_at { was_at = (w.eph.pointer_x, w.eph.pointer_y); if mark_pointed(w, mut s) { w.invalidate() } }
         if follow_pick(mut w, mut s, sh.host_handle()) { w.invalidate() }
+        for i in 0..32 { let k = events.get(i).kind; if k != 0 && k != ui.engine.EV_TICK { used_at = std.sys.Clock.now(); break } }
         let let_go = false
         for i in 0..32 { if events.get(i).kind == BUTTON_UP { let_go = true } }
         if follow_move(mut w, mut s, mut pressed, let_go) { w.invalidate() }
@@ -66,6 +71,13 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         // Linux may have hidden the window by itself.
         for i in 0..32 { if events.get(i).kind == ui.EV_HIDDEN && ui.WindowHost.set_visible(sh.host_handle(), 1) == 1 { w.invalidate(); break } }
     }
+}
+
+/// How long to rest before the next picture, in ms, or 0 for as fast as the screen goes. Every picture is a whole new one, and a
+/// fast screen asks for hundreds a second while an answer glides by. What follows your hand still gets all of them. The picture
+/// itself waits for the screen too, so these come to about 60 a second, and 30 behind another window.
+priv fn calm_wait(unused_ns: u64, host: u64) -> u64 needs { Watch } {
+    if !being_used(host) { 28 } else if unused_ns < 1_000_000_000 { 0 } else { 12 }
 }
 
 /// The pointer says what a press would do: type in a text box, or change how wide the right side is.

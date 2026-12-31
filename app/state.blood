@@ -799,7 +799,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .LookForUpdate => s.look_for_update()
         .CloseToast(key) => s.close_toast(key)
         .GetUpdate => { s.updates.said = .None; s.updates.asked = true; s.updates.failed = ""; s.swap.now = true; s.get_update() }
-        .SwitchNow => { s.swap.now = true; s.swap.again_ms = 0 }
+        .SwitchNow => { s.swap.now = true; s.swap.missed = false; s.swap.again_ms = 0 }
         .GoBack => s.go_back()
         .ShowNews => { s.updates.said = .None; s.page = .Settings; s.settings_page = .General; s.open_row = "news"; s.show_news = true; s.over = .None }
         .SetIcon(name) => s.settings.icon = name

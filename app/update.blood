@@ -148,7 +148,11 @@ pub fn State.update_line(s: State) -> str {
         .GoingBack => return "Going back to ${u.before}…"
         .Nothing => {}
     }
-    if s.is_placed() { return "${s.swap.placed} is here. It takes over when you pause for a moment." }
+    if s.is_placed() {
+        let why = s.in_the_way()
+        return if !why.is_empty() { "${s.swap.placed} is here, and waits because $why." } else if s.swap.missed { "${s.swap.placed} is here, but its window didn't come up. Gush tries again in a minute." }
+            else { "${s.swap.placed} is here. It takes over when you pause for a moment." }
+    }
     if !u.trouble.is_empty() { return u.trouble.clone() }
     if s.has_newer() { return if u.can { "${u.newest} is out" } else { "${u.newest} is out. This one was built here, so it doesn't change itself." } }
     if u.newest.is_empty() { "" } else { "This is the newest" }

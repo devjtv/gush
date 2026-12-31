@@ -61,6 +61,28 @@ test "the window is only given up when nobody's busy with it" {
     s.threads[0].sending = []
     s.page = .SiteSettings
     assert !s.is_alone(4000)
+    // Having been to the page with computers is nothing, and being there isn't either.
+    update(mut s, .ShowPage(.Computers))
+    s.orders = []
+    assert s.is_alone(4000)
+    s.joining.host = "sam@"
+    assert !s.is_alone(4000)
+    update(mut s, .ShowPage(.Settings))
+    assert s.is_alone(4000)
+}
+
+test "someone who wants the new one gets it, or hears why not" {
+    let s = shared_window()
+    s.swap.used_ms = s.now_ms - 5000
+    s.swap.placed = "99.0.0"
+    s.over = .Search
+    update(mut s, .SwitchNow)
+    assert s.is_alone(700) && s.update_line().contains("when you pause")
+    s.threads[0].sending = ["m1"]
+    assert !s.is_alone(700) && s.update_line().contains("because a message is on its way")
+    s.threads[0].sending = []
+    s.joining.step = .Copying
+    assert !s.is_alone(700) && s.update_line().contains("a computer is being added")
 }
 
 priv fn heard(mut s: State, newest: str, can: bool) { s.updates.doing = .Looking; s.update_ran(["update", "--json"], true, "{\"version\":\"x\",\"newest\":\"$newest\",\"newer\":true,\"before\":\"\",\"left\":\"\",\"can\":$can,\"news\":[],\"mine\":[]}") }
