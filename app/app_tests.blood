@@ -737,6 +737,30 @@ test "a waiting message can go now, be left out, or be changed" {
     assert s.orders.len() == 2 && !sent.is_empty() && s.orders[1] == .SendNow { thread: s.threads[0].id.clone(), id: sent }
 }
 
+test "a waiting message can be told right away, where the agent can" {
+    let s = sample(Look.graphite())
+    s.live = true
+    s.page = .Threads
+    s.panes = [0]
+    s.threads[0].status = .Working
+    s.threads[0].agent = .Claude
+    s.threads[0].computer = 0
+    s.threads[0].next = [("a", "One"), ("b", "Two")]
+    s.orders = []
+    update(mut s, .TellNow { side: 0, id: "b" })
+    update(mut s, .TellNow { side: 0, id: "b" })
+    assert s.orders == [.TellNow { thread: s.threads[0].id.clone(), id: "b" }] && s.threads[0].told == ["b"]
+    // As the usual way, and where it can't it only waits.
+    update(mut s, .SetBusy(.Tell))
+    for (agent, orders) in [(gush.core.Agent.Codex, 2u64), (.Pi, 1u64)] {
+        s.threads[0].agent = agent
+        s.threads[0].draft = "More"
+        s.orders = []
+        update(mut s, .Send(0))
+        assert s.orders.len() == orders
+    }
+}
+
 test "letters that aren't settled go when the caret moves" {
     let w = Writing { owner: 0, text: "ab", caret: 2, anchor: 2 }
     w.obey(.Form("\u{306b}"))

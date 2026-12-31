@@ -86,6 +86,8 @@ pub fn Session.ask(mut s: Session, message: ToEngine) {
 
 pub fn Session.order(mut s: Session, order: gush.core.Order) {
     let keep = false
+    // The message itself waits either way.
+    if order is .TellNow { .. } && (!s.ready || s.level < 21) { return }
     // Old news by the time there's a connection, and an older engine wouldn't understand it.
     if order is .Repo { .. } && (!s.ready || s.level < 2) { return }
     if order is .Term { thread, kind, ask } {
@@ -103,7 +105,7 @@ pub fn Session.order(mut s: Session, order: gush.core.Order) {
             let _ = s.has.remove(thread)
             keep = true
         },
-        .Open(_) | .Send { .. } | .BringBack(_) | .TakeBack { .. } | .SendNow { .. } | .Pause { .. } | .Answer { .. } | .Stop { .. } | .Close { .. } | .Repo { .. } | .Term { .. } => {},
+        .Open(_) | .Send { .. } | .BringBack(_) | .TakeBack { .. } | .SendNow { .. } | .TellNow { .. } | .Pause { .. } | .Answer { .. } | .Stop { .. } | .Close { .. } | .Repo { .. } | .Term { .. } => {},
     }
     if s.ready { s.watch_for(order); s.put(.Order { order: order.clone() }) } else if !keep { s.held.push(.Order { order: order.clone() }) }
 }

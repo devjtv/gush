@@ -57,6 +57,15 @@ priv fn codex_send(mut t: Talk, text: str, mut h: Heard) {
     h.replies.push(codex_request(mut t, .Turn, "turn/start", params))
 }
 
+/// Only while Codex has named the turn. Otherwise it stays with the messages that wait.
+priv fn codex_tell(mut t: Talk, id: str, text: str, says: str) -> Vec<str> {
+    if t.turn.is_empty() { return [] }
+    let call = t.next
+    t.unread.push(Aside { id: id.clone(), text: text.clone(), mark: id.clone(), call })
+    let params = "{\"threadId\":${quoted(t.session)},\"expectedTurnId\":${quoted(t.turn)},\"clientUserMessageId\":${quoted(id)},\"input\":[{\"type\":\"text\",\"text\":${quoted(says)}}]}"
+    [codex_request(mut t, .Tell, "turn/steer", params)]
+}
+
 /// A turn can only be stopped by its name. If Codex hasn't named it yet, this waits until it has.
 priv fn codex_stop(mut t: Talk) -> Vec<str> {
     if t.turn.is_empty() { return [] }
@@ -101,6 +110,8 @@ priv fn codex_answered(mut t: Talk, v: std.json.Value, mut h: Heard) {
             give_next(mut t, mut h)
         }
         .Turn => if failed { end_turn(mut t, mut h, false, problem) } else { codex_named(mut t, text_at(v, ["result", "turn", "id"]), mut h) }
+        // It came too late, or Codex can't just now.
+        .Tell => if failed { let call = number_at(v, ["id"]); t.unread.retain({ a => a.call != call }) }
         .Stop | .Setting { .. } => ()
     }
 }
@@ -191,6 +202,7 @@ priv fn codex_item(mut t: Talk, v: std.json.Value, done: bool, mut h: Heard) {
     let status = text_at(item, ["status"])
     let step = gush.core.Step { kind: .Tool, what: "" }
     match text_at(item, ["type"]) {
+        "userMessage" => { if !done { was_read(mut t, mut h, text_at(item, ["clientId"])) }; return }
         "agentMessage" => {
             let more = text_at(item, ["text"])
             if done && !more.is_empty() && !t.said.contains(id) { h.happenings.push(.Said { id, more }) }

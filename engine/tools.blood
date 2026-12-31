@@ -678,7 +678,7 @@ fn Hub.agent_may(mut h: Hub, asker: str, order: gush.core.Order) -> str needs { 
             let to = h.target_of(t)
             if gush.toolbox.may_send(own, to) is .Refuse { why } { why } else { "" }
         }
-        .Stop { thread } | .SendNow { thread, .. } | .Close { thread } => if h.lists.list.above(thread).contains(asker) { "" } else { "You can only stop agents you started. A person can stop this one in the window." }
+        .Stop { thread } | .SendNow { thread, .. } | .TellNow { thread, .. } | .Close { thread } => if h.lists.list.above(thread).contains(asker) { "" } else { "You can only stop agents you started. A person can stop this one in the window." }
         .Follow { .. } | .Unfollow { .. } => ""
         // That's the window's way. An agent has git, which goes by what it may do itself.
         .Repo { .. } => "Use git for that."

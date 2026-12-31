@@ -14,7 +14,7 @@ pub const VERSION: u64 = 1
 /// picture, 14 the pictures agents look at, and 16 a project's files
 /// and what an agent's messages can start with, 17 what its computer looks like, 18 one engine taking over from another,
 /// 19 finding a project another computer has, and 20 what its computer is made of.
-pub const LEVEL: u64 = 20
+pub const LEVEL: u64 = 21
 
 /// The longest line either side accepts. The engine keeps every entry well under it.
 pub const MAX_LINE: u64 = 8_388_608

@@ -12,10 +12,12 @@ pub fn Thread.hear(mut t: Thread, e: Entry) {
             if t.model.is_empty() || t.model == OWN_MODEL { t.model = model.clone() }
         }
         .Sent { id, text } => {
+            // One that was read in the middle of a turn doesn't begin another.
+            let amid = t.turn_ms > 0 && t.status == .Working && !t.sending.contains(id)
             // Your own message is on screen from the moment you send it.
             if t.sending.contains(id) { t.sending.retain({ x => x != id }) } else { t.items.push(if sent_by(id) is .Some(from) { .FromAgent { from, text: text.clone() } } else { .You { text: text.clone() } }) }
             t.forget_next(id)
-            t.begin_turn(e.at_ms)
+            if !amid { t.begin_turn(e.at_ms) }
         }
         .Waits { id, text } => {
             // The window thought the agent was free, so the message is in the conversation already. It isn't yet.
@@ -90,6 +92,7 @@ pub fn Thread.hear(mut t: Thread, e: Entry) {
             if t.status == .NeedsYou && !t.is_asking() { t.status = if t.turn_ms > 0 { .Working } else { .Finished } }
         }
         .Ended { stopped, problem, cause, limit } => {
+            t.told = []
             t.cause = cause
             t.ended_by = limit
             t.drop_asks("")
@@ -185,7 +188,7 @@ priv fn Thread.drop_item(mut t: Thread, at: u64) {
     t.places = [(p.0.clone(), if p.1 > at { p.1 - 1 } else { p.1 }) for p in t.places if p.1 != at]
 }
 
-pub fn Thread.forget_next(mut t: Thread, id: str) { t.next = [(n.0.clone(), n.1.clone()) for n in t.next if n.0 != id] }
+pub fn Thread.forget_next(mut t: Thread, id: str) { t.told.retain({ x => x != id }); t.next = [(n.0.clone(), n.1.clone()) for n in t.next if n.0 != id] }
 
 /// What the question called `id` was about.
 priv fn Thread.ask_called(t: Thread, id: str) -> Option<str> {

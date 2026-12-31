@@ -188,6 +188,7 @@ def work():
             elif "--far" in sys.argv: far(shot, click, hover, text, key)
             elif "--past" in sys.argv: past(shot, click, text, key)
             elif "--names" in sys.argv: names(shot, click, hover, text, key)
+            elif "--tell" in sys.argv: telling(hwnd, shot, click, text, key)
             elif "--fast" in sys.argv: fast(hwnd, shot, text, key)
             elif "--writing" in sys.argv: writing(hwnd, shot, click, drag, text, key)
             elif "--select" in sys.argv: selecting(hwnd, shot, click, drag, text, key)
@@ -594,6 +595,17 @@ def fast(hwnd, shot, text, key):
     wheel(hwnd, 860, 400, -30); middle(b) == middle(shot("v3-the-end")) or fails.append("it wasn't at the end")
     text("paragraphs 150 30"); key(0x0D, 1.5); wheel(hwnd, 860, 400, 12); time.sleep(0.6); a = shot("v4-reading"); time.sleep(1.0)
     middle(a) == middle(shot("v5-still-reading")) or fails.append("it followed while someone was reading further up")
+
+def telling(hwnd, shot, click, text, key):
+    """A message is told to an agent that works, with the button on it."""
+    if chats: return
+    chats.append(1)
+    said = lambda: "".join(re.findall(r'"more":"([^"]*)"', "".join(open(os.path.join(r, n), encoding="utf-8").read() for r, _, ns in os.walk(os.path.join(os.environ["GUSH_DATA"], "threads")) for n in ns if n == "history.jsonl")))
+    text("count 400 30"); key(0x0D, 2.0); text("also this"); key(0x0D, 0.8); shot("w1-waits"); "heard" in said() and fails.append("it was told without asking")
+    click(*TELL, 1.5); shot("w2-told"); "(heard also this)" in said() or fails.append("it didn't hear it: " + said()[-200:])
+    time.sleep(11); shot("w3-done"); "w400" in said() or fails.append("it didn't go on: " + said()[-200:])
+
+TELL = (1068, 812)
 
 def wheel(hwnd, x, y, notches):
     """Turns the wheel over a place in the window. These messages count from the screen's corner."""

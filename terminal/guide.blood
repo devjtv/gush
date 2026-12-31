@@ -138,7 +138,7 @@ const EXAMPLES: [(str, str); 19] = [
     ("ls", "  gush ls\n  gush ls --project ferry\n  gush ls --all --search login\n\nPrints: thread, what it's doing, agent, project, how long ago, title."),
     ("open", "  gush open t3\n\nFor a person at a terminal. Without one, use read, send and wait."),
     ("terminal", "  gush terminal t3\n\nFor a person at a terminal. Ctrl+] leaves, and the agent stays. Without a person, use read, send and wait."),
-    ("send", "  gush send t3 \"also update the readme\"\n  gush send --wait t3 \"which file was it?\"\n  gush send --now t3 \"stop, use the other database\"\n  gush send --file shot.png t3 \"it looks like this\"\n\nA busy thread reads it after its turn, or with --now at once: that stops what it's doing."),
+    ("send", "  gush send t3 \"also update the readme\"\n  gush send --wait t3 \"which file was it?\"\n  gush send --soon t3 \"the port is 5433\"\n  gush send --now t3 \"stop, use the other database\"\n  gush send --file shot.png t3 \"it looks like this\"\n\nA busy thread reads it after its turn, or with --now at once: that stops what it's doing."),
     ("wait", "  gush wait t3\n  gush wait t3 t4 t5\n  gush wait --any t3 t4\n\nPrints the answer when it's one thread, and otherwise what each is doing.\nEnds with 0 done, 1 failed, 2 needs an answer, 3 still working when the time was up: then wait again."),
     ("read", "  gush read t3\n  gush read t3 --all\n\nPrints the last answer, or with --all everything said and done."),
     ("answer", "  gush answer t3 yes\n  gush answer t3 no\n\n`gush read t3` shows what it asks."),

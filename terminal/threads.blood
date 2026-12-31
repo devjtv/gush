@@ -100,11 +100,12 @@ fn new_thread(n: New) -> u8 needs { Everything } fails { Wrong } {
 /// Sends a message and waits until the engine has it. Gives back the thread as it's listed then.
 fn Line.hand_in(mut l: Line, id: str, text: str) -> gush.core.ListedThread needs { Everything } fails { Wrong } { l.hand_over(id, text, .Wait)? }
 
-/// The same, and with `Interrupt` it goes before what the agent is doing.
+/// The same, and with `Interrupt` it goes before what the agent is doing, or with `Tell` into the middle of it.
 fn Line.hand_over(mut l: Line, id: str, text: str, busy: gush.core.WhenBusy) -> gush.core.ListedThread needs { Everything } fails { Wrong } {
     let message = if l.asker.is_empty() { "c${fresh_word()}${wall_ms()}" } else { gush.core.message_id(l.asker, "${fresh_word()}${wall_ms()}") }
     l.client.order(.Send { thread: id.clone(), id: message.clone(), text: text.clone() })
     if busy == .Interrupt { l.client.order(.SendNow { thread: id.clone(), id: message.clone() }) }
+    if busy == .Tell { l.client.order(.TellNow { thread: id.clone(), id: message.clone() }) }
     let until = std.sys.Clock.now() + 15 * SECOND
     loop {
         l.no_problem()?
@@ -218,10 +219,12 @@ fn send(x: Send) -> u8 needs { Everything } fails { Wrong } {
     if t.doing is .NeedsYou { let c = l.conversation(t); fail Wrong { why: "${number(t)} waits for an answer first: ${asked(c)}\nAnswer it: gush answer ${number(t)} yes, or: no, always. Nothing was sent." } }
     let busy = t.doing is .Working
     l.client.order(.Follow { thread: t.id.clone(), after: t.last })
-    let now = l.hand_over(t.id, text, if x.now { .Interrupt } else { .Wait })?
+    if x.now && x.soon { fail Wrong { why: "Choose one: --now stops what it's doing, and --soon lets it go on." } }
+    let soon = x.soon && gush.core.can_be_told(t.agent)
+    let now = l.hand_over(t.id, text, if x.now { .Interrupt } else if soon { .Tell } else { .Wait })?
     if x.wait { return l.stay(now, x.timeout, x.json, t.last)? }
     if x.json { say(std.json.encode(l.out(now))) } else {
-        say(if busy && x.now { "Sent. ${number(t)} stops what it was doing and reads it." } else if busy { "Sent. ${number(t)} is busy and reads it after this." } else if now.paused_ms > 0 { "Sent. ${number(t)} reads it when its plan's limit starts again." } else { "Sent. ${number(t)} is working on it." })
+        say(if busy && x.now { "Sent. ${number(t)} stops what it was doing and reads it." } else if busy && soon { "Sent. ${number(t)} reads it at its next step." } else if busy { "Sent. ${number(t)} is busy and reads it after this." } else if now.paused_ms > 0 { "Sent. ${number(t)} reads it when its plan's limit starts again." } else { "Sent. ${number(t)} is working on it." })
         hint("Next: gush wait ${number(t)}, then: gush read ${number(t)}")
     }
     DONE

@@ -91,6 +91,9 @@ pub fn State.now_on(s: State) -> u64 { if s.page == .New || s.panes.is_empty() {
 /// The Gush that runs there, or empty when it didn't say.
 pub fn State.version_on(s: State, computer: u64) -> str { if computer == 0 { gush.core.VERSION } else if computer <= s.far.len() { s.far[computer - 1].version.clone() } else { "" } }
 
+/// Whether a thread's agent can read something in the middle of its work, and the engine there knows how.
+pub fn State.can_tell(s: State, t: gush.core.Thread) -> bool { gush.core.can_be_told(t.agent) && (if t.computer == 0 { !s.engine_old } else { s.far[t.computer - 1].level >= 21 }) }
+
 pub fn State.old_on(s: State, computer: u64) -> bool { if computer == 0 { s.engine_old } else { s.far[computer - 1].old } }
 
 pub fn State.ask_on(mut s: State, computer: u64, ask: gush.link.ToEngine) { if computer == 0 { s.asks.push(ask.clone()) } else { s.far[computer - 1].asks.push(ask.clone()) } }
@@ -101,7 +104,7 @@ pub fn State.lists_on(s: State, computer: u64) -> Vec<gush.core.ModelList> { if 
 pub fn State.order_goes(s: State, o: gush.core.Order) -> u64 {
     let id = match o {
         .Open(setup) | .BringBack(setup) => setup.thread.clone()
-        .Send { thread, .. } | .SendNow { thread, .. } | .Follow { thread, .. } | .Unfollow { thread } | .Answer { thread, .. } | .Stop { thread } | .Close { thread } | .Repo { thread, .. } | .Term { thread, .. } | .TakeBack { thread, .. } | .Pause { thread, .. } => thread.clone()
+        .Send { thread, .. } | .SendNow { thread, .. } | .TellNow { thread, .. } | .Follow { thread, .. } | .Unfollow { thread } | .Answer { thread, .. } | .Stop { thread } | .Close { thread } | .Repo { thread, .. } | .Term { thread, .. } | .TakeBack { thread, .. } | .Pause { thread, .. } => thread.clone()
     }
     if s.thread_called(id) is .Some(at) { s.threads[at].computer } else { 0 }
 }

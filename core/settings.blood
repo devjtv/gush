@@ -15,9 +15,13 @@ pub enum Updates { ByItself, AskMe }
 @derive(Copy, Eq, std.Show, std.Json)
 pub enum SendKey { Enter, CtrlEnter }
 
-/// What a message does while the agent is working: it waits until the agent is done, or stops it and goes first.
+/// What a message does while the agent is working: it waits until the agent is done, stops it and goes first, or is read at its
+/// next step. Where an agent can't do the last, it waits.
 @derive(Copy, Eq, std.Show, std.Json)
-pub enum WhenBusy { Wait, Interrupt }
+pub enum WhenBusy { Wait, Interrupt, Tell }
+
+/// Whether an agent can be told something in the middle of its work.
+pub fn can_be_told(a: Agent) -> bool { a == .Claude || a == .Codex }
 
 /// What one agent starts with. An empty model means the one it's set to use by itself.
 @derive(Eq, std.Show, std.Json)

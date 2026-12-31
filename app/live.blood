@@ -121,6 +121,8 @@ fn State.send_live(mut s: State, text: str) {
     let status = s.threads[at].status
     let paused = s.threads[at].paused_ms > 0
     let waits = !new && !s.old_on(s.threads[at].computer) && (status == .Working || status == .NeedsYou || paused)
+    // Another model or permission only counts from the next turn.
+    let same = !s.threads[at].changed_setup
     if new || s.threads[at].changed_setup {
         // The engine ends the agent first when it runs with the old choices, and then carries on. While it works,
         // the engine keeps the new choices for the message that waits.
@@ -143,6 +145,7 @@ fn State.send_live(mut s: State, text: str) {
     if !waits { s.threads[at].ran = "" }
     s.orders.push(.Send { thread: id.clone(), id: message.clone(), text: text.clone() })
     if waits && status == .Working && s.settings.busy == .Interrupt { s.send_now(at, message) }
+    if waits && !paused && same && s.settings.busy == .Tell { s.tell_now(at, message) }
     // Saying what to do instead is a no to what it asked.
     if status == .NeedsYou && !new { s.orders.push(.Stop { thread: id }) }
 }

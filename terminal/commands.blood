@@ -89,6 +89,7 @@ pub struct Send {
     @cli.Command(short: "f", value_name: "FILE", help: "a file or picture to go with it; can be given more than once") file: Vec<str>
     @cli.Command(short: "w", help: "wait for the answer and print it") wait: bool
     @cli.Command(help: "stop what it's doing and go first, instead of waiting until it's done") now: bool
+    @cli.Command(help: "let it read this at its next step and go on; only Claude Code and Codex can, others read it when they're done") soon: bool
     @cli.Command(value_name: "SECONDS", help: "how long to wait", last_wins: true) timeout: Option<u64>
     @cli.Command(help: "answer as JSON") json: bool
 }

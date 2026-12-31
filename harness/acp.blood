@@ -162,7 +162,7 @@ priv fn acp_answered(mut t: Talk, v: std.json.Value, mut h: Heard) {
             }
             end_turn(mut t, mut h, why == "cancelled", said)
         }
-        .Stop => ()
+        .Stop | .Tell => ()
     }
 }
 

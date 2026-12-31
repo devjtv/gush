@@ -126,6 +126,8 @@ pub enum Order {
     TakeBack { thread: str, id: str }
     /// A message that still waits goes first, and what the agent is doing stops for it.
     SendNow { thread: str, id: str }
+    /// The agent reads a message that still waits at its next step, and goes on with what it's doing. Where it can't, it waits.
+    TellNow { thread: str, id: str }
     /// Holds the thread's messages until then. 0 lets them go now.
     Pause { thread: str, until_ms: u64 }
     Answer { thread: str, ask: str, reply: Reply }

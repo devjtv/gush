@@ -25,6 +25,8 @@ pub trait Speaks {
     fn hello(mut t: Self) -> Vec<str>
     fn take(mut t: Self, line: str) -> gush.harness.Heard
     fn say(mut t: Self, id: str, text: str) -> Vec<str>
+    /// Something for in the middle of a turn. It's `Sent` once the agent has read it.
+    fn tell(mut t: Self, id: str, text: str, says: str) -> Vec<str>
     fn answer(mut t: Self, ask: str, reply: gush.core.Reply) -> Vec<str>
     fn stop(mut t: Self) -> Vec<str>
     fn gone(mut t: Self, why: str) -> Vec<gush.core.Happening>
@@ -49,6 +51,7 @@ impl Speaks for gush.harness.Talk {
     fn hello(mut t: gush.harness.Talk) -> Vec<str> { gush.harness.Talk.hello(mut t) }
     fn take(mut t: gush.harness.Talk, line: str) -> gush.harness.Heard { gush.harness.Talk.take(mut t, line) }
     fn say(mut t: gush.harness.Talk, id: str, text: str) -> Vec<str> { gush.harness.Talk.say(mut t, id, text) }
+    fn tell(mut t: gush.harness.Talk, id: str, text: str, says: str) -> Vec<str> { gush.harness.Talk.tell(mut t, id, text, says) }
     fn answer(mut t: gush.harness.Talk, ask: str, reply: gush.core.Reply) -> Vec<str> { gush.harness.Talk.answer(mut t, ask, reply) }
     fn stop(mut t: gush.harness.Talk) -> Vec<str> { gush.harness.Talk.stop(mut t) }
     fn gone(mut t: gush.harness.Talk, why: str) -> Vec<gush.core.Happening> { gush.harness.Talk.gone(mut t, why) }
@@ -60,6 +63,8 @@ impl Speaks for gush.harness.Talk {
 @std.Json(tag: "type")
 pub enum ToAgent {
     Say { id: str, text: str }
+    /// `text` is what was written, and `says` what the agent reads.
+    Tell { id: str, text: str, says: str }
     Answer { ask: str, reply: gush.core.Reply }
     Stop
     Close
@@ -243,6 +248,7 @@ priv fn talk<T: Speaks + std.Storable>(mut child: gush.holder.Held, mut speaker:
                 active_at = std.sys.Clock.now()
                 writes = match order {
                     .Say { id, text } => Speaks.say<T>(mut speaker, id, text),
+                    .Tell { id, text, says } => Speaks.tell<T>(mut speaker, id, text, says),
                     .Answer { ask, reply } => Speaks.answer<T>(mut speaker, ask, reply),
                     .Stop => Speaks.stop<T>(mut speaker),
                     .Close => return .Some(""),

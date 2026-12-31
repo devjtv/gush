@@ -11,6 +11,8 @@ pub struct Turn {
     pub asks: Vec<str> = []
     /// Messages that came while the agent was busy, oldest first.
     pub next: Vec<(str, str)> = []
+    /// Which of those the agent was given already, to read at its next step.
+    pub told: Vec<str> = []
     /// Nothing goes to the agent before this time, or 0.
     pub paused_ms: u64 = 0
     /// The last turn went wrong.
@@ -107,6 +109,7 @@ pub fn Turn.remember(mut t: Turn, what: gush.core.Happening) {
         .Sent { id, .. } => {
             let _ = t.sent.insert(id.clone())
             t.next = [(n.0.clone(), n.1.clone()) for n in t.next if n.0 != id]
+            t.told.retain({ x => x != id })
             t.working = true
             t.failed = false
             // A word from Gush itself only carries on with what it was at.
@@ -137,6 +140,7 @@ pub fn Turn.remember(mut t: Turn, what: gush.core.Happening) {
         },
         .Answered { id, .. } => t.asks.retain({ a => a != id }),
         .Ended { problem, .. } => {
+            t.told.clear()
             t.working = false
             t.failed = !problem.is_empty()
             t.problem = problem.clone()

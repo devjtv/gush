@@ -8,7 +8,14 @@ pub fn be_agent(args: Vec<str>) -> u8
         let reader = fork { read_orders(inbox) }
         let session = if args[0] == "new" { "session-${std.sys.Process.pid()}" } else { args[0].clone() }
         tell(.Began { session, model: "pretend" })
-        while (inbox.recv() ?? ToPretend.Stop) is .Say { text, .. } { act(text, args, inbox) }
+        loop {
+            match inbox.recv() ?? ToPretend.Stop {
+                .Say { text, .. } => act(text, args, inbox)
+                // Too late for the turn it was meant for.
+                .Tell { .. } => {}
+                _ => break
+            }
+        }
         // The engine hung up. The reader is done too then, unless it was a stray stop.
         std.sys.Process.exit(0)
         reader.join_ok()
@@ -102,9 +109,10 @@ priv fn act(text: str, args: Vec<str>, inbox: std.sync.Channel<ToPretend>) needs
         },
         "count" => for i in 1..=number(words, 1) {
             pause(number(words, 2))
-            if inbox.try_recv() is .Ok(order) && order is .Stop {
-                tell(.Ended { stopped: true, problem: "" })
-                return
+            match inbox.try_recv() {
+                .Ok(.Stop) => { tell(.Ended { stopped: true, problem: "" }); return }
+                .Ok(.Tell { id, text: written, says }) => { tell(.Sent { id, text: written }); say("(heard $says) ") }
+                _ => {}
             }
             say("w$i ")
         },
@@ -116,6 +124,13 @@ priv fn act(text: str, args: Vec<str>, inbox: std.sync.Channel<ToPretend>) needs
                 say("got $reply")
                 break
             }
+        },
+        // Ends without reading what it's told, and begins on that by itself.
+        "late" => if (inbox.recv() ?? ToPretend.Stop) is .Tell { id, text: written, .. } {
+            let both: Vec<gush.core.Happening> = [.Ended { stopped: false, problem: "" }, .Sent { id: id.clone(), text: written.clone() }]
+            std.sys.Stdio.write_out("${gush.link.write_line(both)}\n") ?? ()
+            pause(300)
+            say("(by itself $written) ")
         },
         "die" => {
             say("before ")

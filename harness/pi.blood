@@ -150,7 +150,7 @@ priv fn pi_answered(mut t: Talk, v: std.json.Value, mut h: Heard) {
         }
         // One of Pi's own commands can be done at once, and then no turn follows.
         .Turn => if failed || text_at(v, ["data", "disposition"]) == "handled" { end_turn(mut t, mut h, false, problem) }
-        .Start | .Stop | .Setting { .. } => ()
+        .Start | .Stop | .Tell | .Setting { .. } => ()
     }
 }
 

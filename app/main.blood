@@ -15,6 +15,7 @@ priv fn read_args(args: [str]) -> Ask {
         else if args[i] == "--to" && i + 1 < args.len() { i += 1; a.to = args[i].clone() }
         else if args[i] == "--takes-over" && i + 1 < args.len() { i += 1; a.takes = args[i].clone() }
         else if args[i] == "--small" { a.w = 860.0; a.h = 560.0 }
+        else if args[i] == "--tall" { a.h = 1400.0 }
         else if args[i] == "--theme" && i + 1 < args.len() { i += 1; a.theme = args[i].clone() }
         else if args[i] == "--point" && i + 2 < args.len() { i += 2; a.x = seconds(args[i - 1]); a.y = seconds(args[i]) }
         else if args[i] == "--at" && i + 1 < args.len() { i += 1; a.moment = seconds(args[i]) }
@@ -81,7 +82,7 @@ priv fn pose(mut s: State, screen: str) {
         "deploying" => { s.side_open = true; s.tab = .Site; s.env = 1; s.sample_run(false) }
         "stopped" => { s.side_open = true; s.tab = .Site; s.env = 1; s.sample_run(true) }
         "settings" => { s.page = .SiteSettings; s.part = .Environment(1) }
-        "general" => s.page = .Settings
+        "general" => { s.page = .Settings; s.settings.busy = .Tell }
         "app-icon" => { s.page = .Settings; s.settings_page = .General; s.settings.icon = "Blood" }
         "agents" => { s.page = .Settings; s.settings_page = .Agents; s.open_agent = .Some(.Codex); s.open_row = "model" }
         "subagents" => { s.page = .Settings; s.settings_page = .Subagents }
@@ -144,6 +145,7 @@ priv fn pose(mut s: State, screen: str) {
         "stars" => { s.many_models(); s.page = .New; update(mut s, .Pick(.Model)); update(mut s, .PickModel(3)); for i in [0u64, 4, 6] { let r = s.model_rows()[i].model; let id = s.list_of(s.model_agent()).models[r].id.clone(); update(mut s, .Star(id)) }; let d = s.model_rows()[1].model; let id = s.list_of(s.model_agent()).models[d].id.clone(); update(mut s, .MakeDefault(id)); s.at = 0 }
         "waiting" => {
             s.threads[0].next = [("a", "Do the same in the refund code"), ("b", "Write down in the readme how the seat check works now, with a short example, so the next person knows")]
+            s.threads[0].told = ["a"]
             s.threads[0].files = ["C:\\Sites\\harbour-booking\\docs\\seats.md", "C:\\Pictures\\the plan of the ferry.png"]
             s.threads[0].draft = "One more thing. The office also sells seats by phone, and those go through the old page.\n\nPlease check whether that one has the same problem, and tell me before you change anything there."
         }

@@ -179,6 +179,9 @@ priv const WAIT_HEAD: f32 = 34.0
 /// More messages than this are only counted.
 priv const WAIT_MOST: u64 = 4
 
+/// How wide a button of this row is.
+priv fn word_w(mut v: ui.View<Msg>, text: str) -> f32 { std.f32.ceil(v.measure_text(text, ui.Font.sized(13.0, TEXT_MEDIUM))) + 14.0 }
+
 /// Your messages that go to the agent once it's free, in order. They're the top of the box they were written in.
 priv fn waiting(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, width: f32) {
     let l = s.look
@@ -199,16 +202,25 @@ priv fn waiting(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, w
                 let (id, whole) = (t.next[i].0.clone(), t.next[i].1.clone())
                 let (words, files) = gush.core.without_files(whole)
                 let st = v.style(listed(ui.Style { radius: 9.0, hover_bg: .Some(l.tint(l.raised, 0.05)) }))
-                let now_w = if can { std.f32.ceil(v.measure_text("Send now", ui.Font.sized(13.0, TEXT_MEDIUM))) + 14.0 } else { 0.0 }
+                let given = t.told.contains(id)
+                // While it works, going first means that it stops.
+                let first = if t.status == .Working { "Interrupt" } else { "Send now" }
+                let tell = can && !given && t.status == .Working && !t.changed_setup && s.can_tell(t)
+                let now_w = (if can { word_w(mut v, first) } else { 0.0 }) + (if tell { word_w(mut v, "Tell it now") } else { 0.0 }) + (if given { word_w(mut v, "Not read yet") } else { 0.0 })
                 let with = if files.is_empty() { 0.0 } else { 44.0 }
                 let said = fit(mut v, words.trim().replace("\n", " "), font, width - 16.0 - 33.0 - 80.0 - now_w - with)
                 v.row("n-$id", ui.Box { h: .Fixed { pt: WAIT_H }, align: .Center, gap: 6.0, pad: ui.Insets { left: 33.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: st }) { mut v =>
                     v.text_box("t", said, .Hug, .Hug, v.style(ink(13.0, TEXT, l.ink)))
                     if !files.is_empty() { icon(s, mut v, "f", "paperclip", .Faint); v.text_box("fn", "${files.len()}", .Hug, .Hug, faint) }
                     v.space()
-                    if can { quiet_button(l, mut v, "now", "Send now", .SendNow { side, id: id.clone() }); v.spacer("g", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }) }
-                    small(s, mut v, "edit", "pencil", "Change it", l.raised, .TakeBack { side, id: id.clone() })
-                    small(s, mut v, "x", "x", "Leave it out", l.raised, .DropWaiting { side, id: id.clone() })
+                    if given { v.text_box("given", "Not read yet", .Hug, .Hug, faint); v.spacer("g3", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }) }
+                    if tell { quiet_button(l, mut v, "tell", "Tell it now", .TellNow { side, id: id.clone() }) }
+                    if can { quiet_button(l, mut v, "now", first, .SendNow { side, id: id.clone() }); v.spacer("g", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }) }
+                    // The agent has it already, so there's nothing to change any more.
+                    if !given {
+                        small(s, mut v, "edit", "pencil", "Change it", l.raised, .TakeBack { side, id: id.clone() })
+                        small(s, mut v, "x", "x", "Leave it out", l.raised, .DropWaiting { side, id: id.clone() })
+                    }
                 }
             }
             if more { v.row("more", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(33.0, 0.0) }) { mut v => v.text_box("t", "and ${n - shown} more", .Hug, .Hug, faint) } }

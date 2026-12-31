@@ -10,8 +10,6 @@ What it does that Gush doesn't, best first. Features only: no code or branding i
 2. Done 2026-12-31: @ for files and threads, # for threads, / for commands and skills.
 3. Done 2026-12-31: pasting pictures, files and long text.
 4. Done 2026-12-31: tables, links, coloured code with a copy button. Not yet: paths that open the file at its line.
-5. **Say something in the middle of a turn, without stopping it.** Claude: a user message with `priority: "next"` and an own
-   uuid that comes back once it's read; unread ones have to be sent again. Codex: `turn/steer {expectedTurnId}`. Others can't.
 6. Done 2026-12-31: how full the context is, at the end of a chat from 40 %.
 7. Done 2026-12-31: button to the newest message.
 8. Done 2026-12-31: find in a chat, with Ctrl+F.

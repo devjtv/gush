@@ -123,7 +123,7 @@ priv fn run_one(at: u64, folder: str) -> str needs { Everything } fails { Wrong 
             31 => helpers(p)?,
             32 => helper_limits(p)?,
             33 => helper_questions(p)?,
-            34 => goes_now(p)?,
+            34 => { let _ = goes_now(p)?; told_now(p)? }
             35 => files(p)?,
             36 => replaced(p)?,
             37 => looked_at(p)?,
@@ -1218,6 +1218,51 @@ priv fn goes_now(p: Place) -> str needs { Everything } fails { Wrong } {
     for e in w.entries { if e.what is .Sent { id, .. } { went.push(id.clone()) } }
     make_sure(went == ["m1", "m4", "m2", "m3"], "it sent $went")?
     make_sure(!w.said().contains(words(2000)), "the first turn wasn't stopped")?
+    ""
+}
+
+/// A message is read in the middle of a turn, and the turn goes on. One the agent never comes to is sent as always.
+priv fn told_now(p: Place) -> str needs { Everything } fails { Wrong } {
+    let w = window(p, "t2", 0)?
+    defer w.close()
+    let s = setup(p, "t2")
+    s.agent = .Claude
+    w.client.order(.Open(s))
+    w.say("t2", "m1", "count 150 20")
+    w.say("t2", "m2", "later")
+    w.say("t2", "m3", "sooner")
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while w.said().is_empty() && std.sys.Clock.now() < until { w.look(SECOND / 50) }
+    w.client.order(.TellNow { thread: "t2", id: "m3" })
+    w.client.order(.TellNow { thread: "t2", id: "never" })
+    w.ended(2, 20)?
+    w.in_order(1)?
+    let went: Vec<str> = []
+    for e in w.entries { if e.what is .Sent { id, .. } { went.push(id.clone()) }; if e.what is .Ended { .. } { went.push("end") } }
+    make_sure(went == ["m1", "m3", "end", "m2", "end"], "it went $went")?
+    make_sure(w.said().contains("(heard sooner) ") && w.said().contains("w150 "), "it said ${w.said()}")?
+    // This one asks, and doesn't read anything in between.
+    w.say("t2", "m4", "ask")
+    w.say("t2", "m5", "never read")
+    let asked = std.sys.Clock.now() + 10 * SECOND
+    while !was_asked(w) && std.sys.Clock.now() < asked { w.look(SECOND / 50) }
+    w.client.order(.TellNow { thread: "t2", id: "m5" })
+    w.client.order(.TakeBack { thread: "t2", id: "m5" })
+    w.ended(4, 15)?
+    make_sure(w.problems.any({ x => x.contains("has that message already") }), "it could be taken back: ${w.problems}")?
+    make_sure(w.said().contains("you said: never read"), "it got lost: ${w.said()}")?
+    // Claude Code begins by itself on what it didn't get to. What else waits comes after that.
+    w.entries = []
+    w.say("t2", "m6", "late")
+    w.say("t2", "m7", "after")
+    w.say("t2", "m8", "told")
+    let begun = std.sys.Clock.now() + 10 * SECOND
+    while !w.entries.any({ e => e.what is .Waits { id, .. } && id == "m8" }) && std.sys.Clock.now() < begun { w.look(SECOND / 50) }
+    w.client.order(.TellNow { thread: "t2", id: "m8" })
+    w.ended(3, 15)?
+    let then: Vec<str> = []
+    for e in w.entries { if e.what is .Sent { id, .. } { then.push(id.clone()) }; if e.what is .Ended { .. } { then.push("end") } }
+    make_sure(then == ["m6", "end", "m8", "end", "m7", "end"] && w.said().contains("(by itself told)"), "it went $then: ${w.said()}")?
     ""
 }
 

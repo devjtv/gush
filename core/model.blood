@@ -208,6 +208,8 @@ pub struct Thread {
     pub files: Vec<str> = []
     /// Your messages that wait until the agent is free, by their id.
     pub next: Vec<(str, str)> = []
+    /// Which of those the agent was given already, to read at its next step.
+    pub told: Vec<str> = []
     /// What kind of problem ended its last turn, and the limit if that was it.
     pub cause: Cause = .Other
     pub ended_by: Option<Limit> = .None

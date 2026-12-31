@@ -342,7 +342,8 @@ priv fn Hub.take_report(mut h: Hub, r: FromAgent) needs { std.sys.Fs, std.sys.Cl
     }
     if r.left is .Some(l) { h.agent_left(at, l); h.drop_agent(at); return }
     let .Some(why) = r.gone else {
-        if free { h.send_next(at) }
+        // It may have begun on something it was told by itself.
+        if free && !h.threads[at].turn.working { h.send_next(at) }
         return
     }
     h.drop_agent(at)
@@ -522,8 +523,9 @@ priv fn Hub.carry_out<T: Speaks>(mut h: Hub, conn: u64, order: gush.core.Order) 
             let problem = h.take_message<T>(id, message, text)
             if !problem.is_empty() { h.say(conn, .Problem { thread: id.clone(), about: message.clone(), text: problem }) }
         },
-        .TakeBack { id: message, .. } => for keep in h.threads[at].turn.hear(.TakenBack { id: message.clone() }, std.sys.Clock.now()) { h.write_down(at, keep) },
+        .TakeBack { id: message, .. } => if h.threads[at].turn.told.contains(message) { h.say(conn, .Problem { thread: id.clone(), text: "The agent has that message already, so it can't be taken back." }) } else { for keep in h.threads[at].turn.hear(.TakenBack { id: message.clone() }, std.sys.Clock.now()) { h.write_down(at, keep) } },
         .SendNow { id: message, .. } => h.send_now(at, message),
+        .TellNow { id: message, .. } => h.tell_now(at, message),
         .Pause { until_ms, .. } => { h.pause(at, until_ms); if until_ms == 0 && !h.threads[at].turn.working { h.send_next(at) } },
         .Answer { ask, reply, .. } => {
             // With two windows open, only the first answer counts.
@@ -620,6 +622,20 @@ priv fn Hub.send_now(mut h: Hub, at: u64, message: str) needs { std.sys.Fs, std.
     if !h.threads[at].turn.working { h.send_next(at) } else if h.threads[at].agent is .Some(_) { h.tell(at, .Stop) }
 }
 
+/// The agent reads a message at its next step. It stays with those that wait until that's so, and when it never comes to it, it's
+/// sent like the others.
+priv fn Hub.tell_now(mut h: Hub, at: u64, message: str) {
+    let setup = h.threads[at].setup.clone()
+    if !h.threads[at].turn.waits(message) || h.threads[at].turn.told.contains(message) || !gush.core.can_be_told(setup.agent) { return }
+    // What needs another model or account needs the agent started again, and that's for the next turn.
+    if !h.threads[at].turn.working || h.threads[at].closing || h.threads[at].agent is .None || h.threads[at].later is .Some(_) || h.threads[at].account != h.account_of(setup.agent) { return }
+    for n in h.threads[at].turn.next.clone() {
+        if n.0 != message { continue }
+        h.threads[at].turn.told.push(message.clone())
+        h.tell(at, .Tell { id: message.clone(), text: n.1.clone(), says: h.labelled(message, n.1) })
+    }
+}
+
 /// Gives the agent a message, starting it again first when something else was chosen meanwhile, or another account.
 priv fn Hub.hand_over(mut h: Hub, at: u64, id: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
     let later = std.mem.replace<Option<gush.core.Setup>>(mut h.threads[at].later, .None)
@@ -631,7 +647,7 @@ priv fn Hub.hand_over(mut h: Hub, at: u64, id: str, text: str) needs { std.sys.F
 priv fn thread_of(order: gush.core.Order) -> str {
     match order {
         .Open(setup) | .BringBack(setup) => setup.thread.clone(),
-        .Send { thread, .. } | .SendNow { thread, .. } | .TakeBack { thread, .. } | .Pause { thread, .. } | .Answer { thread, .. } | .Stop { thread } | .Close { thread } | .Follow { thread, .. } | .Unfollow { thread } | .Repo { thread, .. } | .Term { thread, .. } => thread.clone(),
+        .Send { thread, .. } | .SendNow { thread, .. } | .TellNow { thread, .. } | .TakeBack { thread, .. } | .Pause { thread, .. } | .Answer { thread, .. } | .Stop { thread } | .Close { thread } | .Follow { thread, .. } | .Unfollow { thread } | .Repo { thread, .. } | .Term { thread, .. } => thread.clone(),
     }
 }
 

@@ -404,3 +404,62 @@ test "a conversation written down can be picked up, and nonsense can't" {
     }
     assert Talk.picked_up("") is .None && Talk.picked_up("{}") is .None
 }
+
+priv fn life(mark: str, state: str) -> str { "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$mark\",\"state\":\"$state\"}" }
+priv const OVER: str = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}"
+
+test "Claude Code reads something in the middle of a turn" {
+    let t = ready(.Claude)
+    assert t.tell("m0", "early", "early").is_empty()
+    let _ = t.say("m1", "go")
+    let sent = t.tell("m2", "more", "from a: more")
+    assert sent.len() == 1 && sent[0].contains("\"priority\":\"next\"") && sent[0].contains("from a: more")
+    let mark = claude_mark("m2")
+    assert mark.len() == 36 && sent[0].contains(mark)
+    // Once is enough.
+    assert t.tell("m2", "more", "more").is_empty()
+    assert t.take(life(mark, "queued")).happenings.is_empty()
+    t = Talk.picked_up(t.write_down()) ?? t
+    assert t.take(life(mark, "started")).happenings == [.Sent { id: "m2", text: "more" }]
+    assert t.take(life(mark, "completed")).happenings.is_empty()
+    let over = t.take(OVER).happenings
+    assert over.len() == 1 && over[0] is .Ended { .. }
+}
+
+test "what Claude Code didn't get to is its next turn, which it begins by itself" {
+    let t = ready(.Claude)
+    let _ = t.say("m1", "go")
+    let _ = t.tell("m2", "more", "more")
+    let h = t.take(OVER)
+    assert h.happenings.len() == 2 && h.happenings[0] is .Ended { .. } && h.happenings[1] == .Sent { id: "m2", text: "more" }
+    assert h.replies.is_empty()
+    assert t.take(life(claude_mark("m2"), "started")).happenings.is_empty()
+    let over = t.take(OVER).happenings
+    assert over.len() == 1 && over[0] is .Ended { .. }
+}
+
+test "Codex reads something in the middle of a turn, and what it refuses still waits" {
+    let t = ready(.Codex)
+    let _ = t.say("m1", "go")
+    // It hasn't named the turn yet.
+    assert t.tell("m2", "more", "more").is_empty()
+    let _ = t.take("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"s1\",\"turn\":{\"id\":\"x\"}}}")
+    let sent = t.tell("m2", "more", "from a: more")
+    assert sent.len() == 1 && sent[0].contains("turn/steer") && sent[0].contains("\"expectedTurnId\":\"x\"") && sent[0].contains("from a: more")
+    let read = "{\"method\":\"item/started\",\"params\":{\"threadId\":\"s1\",\"turnId\":\"x\",\"item\":{\"type\":\"userMessage\",\"id\":\"i\",\"clientId\":\"m2\",\"content\":[]}}}"
+    assert t.take(read).happenings == [.Sent { id: "m2", text: "more" }]
+    assert t.take(read.replace("item/started", "item/completed")).happenings.is_empty()
+    let again = t.tell("m3", "late", "late")
+    let number = number_at(parsed(again[0]), ["id"])
+    let refused = t.take("{\"id\":$number,\"error\":{\"code\":-32600,\"message\":\"no active turn to steer\"}}")
+    assert refused.happenings.is_empty() && refused.replies.is_empty()
+    assert t.take(read.replace("m2", "m3")).happenings.is_empty()
+}
+
+test "the others can't be told anything while they work" {
+    for a in [gush.core.Agent.OpenCode, .OhMyPi, .Pi, .Antigravity] {
+        let t = ready(a)
+        let _ = t.say("m1", "go")
+        assert t.tell("m2", "more", "more").is_empty() && !gush.core.can_be_told(a)
+    }
+}

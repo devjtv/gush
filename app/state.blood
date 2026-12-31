@@ -480,6 +480,7 @@ pub enum Msg {
     /// Leaves a waiting message out for good.
     DropWaiting { side: u64, id: str }
     SendNow { side: u64, id: str }
+    TellNow { side: u64, id: str }
     /// Opens the system's window for choosing a file to go with the message, and takes one out again.
     Attach(u64)
     DropAttached { side: u64, at: u64 }
@@ -754,6 +755,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .CopyText(text) => { s.copied = text.clone(); s.just_copied = move text; s.just_copied_ms = s.now_ms }
         .TakeBack { side, id } => s.take_back(side, id, true)
         .DropWaiting { side, id } => s.take_back(side, id, false)
+        .TellNow { side, id } => { let at = s.owner_of(side); if at != NEW_ONE { s.tell_now(at, id) } }
         .SendNow { side, id } => { let at = s.owner_of(side); if at != NEW_ONE { s.send_now(at, id) } }
         .Attach(side) => if !s.choosing { if s.page != .New { s.focus = side }; s.ask_file = .Some(s.owner_of(side)) }
         .DropAttached { side, at } => { let o = s.owner_of(side); let left = s.files_of(o); let _ = left.remove(at) ?? ""; s.set_files(o, move left) }
@@ -1013,6 +1015,14 @@ fn State.name_thread(mut s: State, stays: bool) {
     let name = gush.core.title_from(text)
     if !stays || name.is_empty() { return }
     for t in mut s.threads { if t.id == id { t.title = name.clone() } }
+}
+
+/// The agent reads a waiting message at its next step, and goes on.
+pub fn State.tell_now(mut s: State, at: u64, id: str) {
+    let t = s.threads[at]
+    if t.status != .Working || t.told.contains(id) || !t.next.any({ n => n.0 == id }) || !s.can_tell(t) { return }
+    s.orders.push(.TellNow { thread: s.threads[at].id.clone(), id: id.clone() })
+    s.threads[at].told.push(id.clone())
 }
 
 /// A message that waits comes out again. Its words go back in the box when that's empty.

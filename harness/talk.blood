@@ -32,6 +32,10 @@ pub struct Heard {
 @derive(std.Json)
 priv struct Message { id: str, text: str }
 
+/// Given to the agent in the middle of a turn, and not read yet. `mark` is what the agent calls it, and `call` the request it went with.
+@derive(std.Json)
+priv struct Aside { id: str, text: str, mark: str, call: u64 = 0 }
+
 /// A question waiting for a person, with the exact line to write for each answer.
 @derive(std.Json)
 priv struct OpenAsk { id: str, call: str, step: str, once: str, always: str, no: str }
@@ -51,7 +55,7 @@ priv struct OpenStep {
 priv struct Call { id: u64, what: CallKind }
 
 @derive(Copy, Eq, std.Json)
-priv enum CallKind { Hello, Start, Setting { must: bool }, Turn, Stop }
+priv enum CallKind { Hello, Start, Setting { must: bool }, Turn, Stop, Tell }
 
 @derive(std.Json)
 pub struct Talk {
@@ -74,6 +78,7 @@ pub struct Talk {
     /// The agent's own name for the current turn.
     priv turn: str = ""
     priv waiting: Vec<Message> = []
+    priv unread: Vec<Aside> = []
     priv asks: Vec<OpenAsk> = []
     priv steps: Vec<OpenStep> = []
     priv calls: Vec<Call> = []
@@ -178,6 +183,24 @@ pub fn Talk.say(mut t: Talk, id: str, text: str) -> Vec<str> {
     h.replies
 }
 
+/// Tells the agent something it reads at its next step, while it goes on. `text` is what was written, and `says` what the agent
+/// gets. It's `Sent` once the agent has read it. Nothing happens when there's no turn to do that in: it's still waiting then.
+pub fn Talk.tell(mut t: Talk, id: str, text: str, says: str) -> Vec<str> {
+    if !t.working || t.stopping || t.unread.any({ a => a.id == id }) { return [] }
+    match t.setup.agent {
+        .Claude => claude_tell(mut t, id, text, says)
+        .Codex => codex_tell(mut t, id, text, says)
+        _ => []
+    }
+}
+
+/// The agent has read one of those.
+priv fn was_read(mut t: Talk, mut h: Heard, mark: str) {
+    let at = t.unread.find_index({ a => a.mark == mark }) ?? return
+    let a = t.unread.remove(at) ?? return
+    h.happenings.push(.Sent { id: a.id.clone(), text: a.text.clone() })
+}
+
 pub fn Talk.answer(mut t: Talk, ask: str, reply: gush.core.Reply) -> Vec<str> {
     let at = t.asks.find_index({ a => a.id == ask }) ?? return []
     let a = t.asks.remove(at) ?? return []
@@ -206,6 +229,7 @@ pub fn Talk.gone(mut t: Talk, why: str) -> Vec<gush.core.Happening> {
     let busy = t.working || !t.waiting.is_empty()
     t.ready = false
     t.waiting.clear()
+    t.unread.clear()
     if busy {
         let problem = if why.trim().is_empty() { "${t.setup.agent.title()} closed before it was done." } else { why.clone() }
         end_turn(mut t, mut h, false, problem)
@@ -269,6 +293,17 @@ priv fn end_turn(mut t: Talk, mut h: Heard, stopped: bool, problem: str) {
     let cause: gush.core.Cause = if by_hand || problem.is_empty() { .Other } else { t.cause }
     h.happenings.push(.Ended { stopped: by_hand, problem: if by_hand { "" } else { problem.clone() }, cause, limit: if cause == .Limit { t.used_up } else { .None } })
     t.cause = .Other
+    // Claude Code begins on what it didn't get to read by itself. For the others it still waits, and is sent as any message.
+    if t.setup.agent == .Claude && !t.unread.is_empty() {
+        t.working = true
+        t.message = t.unread[0].id.clone()
+        t.problem = ""
+        t.tokens = 0
+        let mark = t.unread[0].mark.clone()
+        was_read(mut t, mut h, mark)
+        return
+    }
+    t.unread.clear()
     give_next(mut t, mut h)
 }
 
@@ -276,6 +311,7 @@ priv fn end_turn(mut t: Talk, mut h: Heard, stopped: bool, problem: str) {
 priv fn cannot_start(mut t: Talk, mut h: Heard, problem: str) {
     t.ready = false
     t.broken = true
+    t.unread.clear()
     t.session = t.setup.session.clone()
     t.waiting.clear()
     end_turn(mut t, mut h, false, problem)

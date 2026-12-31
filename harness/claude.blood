@@ -40,6 +40,18 @@ priv fn claude_send(mut t: Talk, text: str, mut h: Heard) {
     h.replies.push("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${quoted(text)}}}")
 }
 
+/// Claude Code only knows messages by a name of this shape.
+priv fn claude_mark(id: str) -> str {
+    let d = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(id)))
+    "${d[0..8]}-${d[8..12]}-4${d[13..16]}-8${d[17..20]}-${d[20..32]}"
+}
+
+priv fn claude_tell(mut t: Talk, id: str, text: str, says: str) -> Vec<str> {
+    let mark = claude_mark(id)
+    t.unread.push(Aside { id: id.clone(), text: text.clone(), mark: mark.clone() })
+    ["{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${quoted(says)}},\"uuid\":\"$mark\",\"priority\":\"next\"}"]
+}
+
 priv fn claude_stop(mut t: Talk) -> Vec<str> {
     let id = t.next
     t.next += 1
@@ -56,6 +68,8 @@ priv fn claude_take(mut t: Talk, v: std.json.Value, mut h: Heard) {
         claude_message(mut t, v, from_helper, mut h)
     } else if kind == "user" {
         claude_results(mut t, v, mut h)
+    } else if kind == "command_lifecycle" {
+        if text_at(v, ["state"]) == "started" { was_read(mut t, mut h, text_at(v, ["command_uuid"])) }
     } else if kind == "control_request" {
         claude_asks(mut t, v, mut h)
     } else if kind == "control_cancel_request" {

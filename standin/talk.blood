@@ -7,6 +7,7 @@ pub struct Talk { priv ready: bool }
 @derive(Eq, std.Show, std.Json)
 pub enum ToPretend {
     Say { id: str, text: str }
+    Tell { id: str, text: str, says: str }
     Answer { ask: str, reply: gush.core.Reply }
     Stop
 }
@@ -54,10 +55,13 @@ impl gush.engine.Speaks for Talk {
     fn begin(_setup: gush.core.Setup, _tools: gush.harness.Tools) -> Talk { Talk { ready: true } }
     fn hello(mut _t: Talk) -> Vec<str> { [] }
     fn take(mut _t: Talk, line: str) -> gush.harness.Heard {
+        // Several at once, as when one turn ends and the next begins with it.
+        if gush.link.read_line<Vec<gush.core.Happening>>(line) is .Some(all) { return gush.harness.Heard { happenings: [h.clone() for h in all], replies: [] } }
         let .Some(h) = gush.link.read_line<gush.core.Happening>(line) else { return gush.harness.Heard { happenings: [], replies: [] } }
         gush.harness.Heard { happenings: [h], replies: [] }
     }
     fn say(mut _t: Talk, id: str, text: str) -> Vec<str> { [gush.link.write_line(ToPretend.Say { id: id.clone(), text: text.clone() })] }
+    fn tell(mut _t: Talk, id: str, text: str, says: str) -> Vec<str> { [gush.link.write_line(ToPretend.Tell { id: id.clone(), text: text.clone(), says: says.clone() })] }
     fn answer(mut _t: Talk, ask: str, reply: gush.core.Reply) -> Vec<str> { [gush.link.write_line(ToPretend.Answer { ask: ask.clone(), reply })] }
     fn stop(mut _t: Talk) -> Vec<str> { [gush.link.write_line(ToPretend.Stop)] }
     fn gone(mut _t: Talk, _why: str) -> Vec<gush.core.Happening> { [] }
