@@ -1,7 +1,7 @@
 /// The window: everything you see.
 Package {
     name: "gush"
-    version: "0.2.13"
+    version: "0.2.14"
     entry: "gush.main"
     windows: Windows { icon: "win/gush.ico", product: "Gush", description: "Gush" }
     ffi: Ffi { symbols: ["blood_win_hwnd_for_host", "blood_win_set_titlebar", "blood_win_system_appearance", "GetFocus", "gush_choose_folder", "gush_choose_file", "gush_chosen_folder", "gush_open_page", "gush_scale", "gush_mac_asked", "gush_mac_used", "gush_mac_choose", "gush_mac_chosen", "gush_mac_open_page", "gush_mac_dock", "gush_drag", "gush_drag_takes", "gush_dropped", "gush_mac_drag", "gush_mac_drag_takes", "gush_mac_dropped", "gush_linux_begin", "gush_linux_asked", "gush_linux_can_choose", "gush_linux_choose", "gush_linux_chosen", "gush_linux_open_page", "gush_seen", "gush_dpi", "gush_icon", "gush_mac_seen", "gush_pasted", "gush_mac_pasted", "gush_linux_pasted", "gush_window_id", "gush_place", "gush_put", "gush_show_unseen", "gush_uncover", "gush_let_go", "gush_start_unseen", "gush_tell", "gush_told", "gush_mac_tell", "gush_mac_told", "gush_linux_tell"], windows: Link { c_sources: ["win/folder_win.c", "win/drop_win.c", "win/paste_win.c", "win/place_win.c", "win/tell_win.c"], c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"], libs: ["ole32", "shell32", "user32", "gdi32", "windowscodecs", "dwmapi", "runtimeobject", "advapi32", "winmm"] }, linux: Link { c_sources: ["linux/system_linux.c"], c_flags: ["-std=c23"] }, macos: Link { c_sources: ["mac/system_mac.m", "mac/place_mac.m", "mac/tell_mac.m"], c_flags: ["-std=c23", "-fobjc-arc"], frameworks: ["AppKit", "QuartzCore", "UserNotifications"] } }
