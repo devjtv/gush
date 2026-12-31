@@ -8,6 +8,8 @@
 # The window on Linux needs these to build: libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libxcb-render0-dev
 # libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev, and wgpu-native v29 in /usr/local.
 set -eu
+# Without this, a Mac's tar can put a hidden ._ file beside a program.
+export COPYFILE_DISABLE=1
 cd "$(dirname "$0")"; mkdir -p out
 export BLOOD_CPU="${BLOOD_CPU:-generic}"
 what=${1:-all}; [ $# -gt 0 ] && shift
