@@ -75,13 +75,9 @@ const STOP_NS: u64 = 5_000_000_000
 
 /// The lock on this data folder. The engine that has it may be on its way out.
 priv fn own_data(data: str, wait_ns: u64) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
-    let until = std.sys.Clock.now() + wait_ns
-    loop {
-        let got = std.sys.Fs.try_lock_path(gush.link.contact_path(data)) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't lock $data" } }
-        if move got is .Some(lock) { return move lock }
-        if std.sys.Clock.now() >= until { fail Trouble { why: "Gush's engine is already running" } }
-        std.sys.Clock.sleep(std.time.millis(2))
-    }
+    let got = gush.link.own(gush.link.contact_path(data), wait_ns) catch { std.sys.IoError { .. } => fail Trouble { why: "couldn't lock $data" } }
+    let .Some(lock) = move got else { fail Trouble { why: "Gush's engine is already running" } }
+    move lock
 }
 
 /// Runs until it's told to stop. Fails at once when another engine already uses this data folder.

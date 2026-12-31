@@ -106,6 +106,7 @@ def main():
             run([sys.executable, "tools/keys_check.py", "out/gush.exe"], "the passwords' checks"); print("done: checks", flush=True)
         finally:
             for t in others: t.join()
+            if wrong: print("\n".join(wrong))
         if wrong: stop("\n".join(wrong))
         made[WINDOWS] = open("out/pack/%s.tar.gz" % WINDOWS, "rb").read()
         downloads = []

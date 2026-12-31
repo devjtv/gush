@@ -1,0 +1,27 @@
+namespace gush.standin
+
+/// Whoever looks if an engine runs has its lock for a moment. One that starts right then has to wait, not give up.
+fn looked_at(p: Place) -> str needs { Everything } fails { Wrong } {
+    end_engine(p)
+    let lock = std.sys.Fs.try_lock_path(gush.link.contact_path(p.data)) catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't lock it" } }
+    let .Some(held) = move lock else { fail Wrong { what: "the engine still has it" } }
+    let cmd = std.sys.command(p.own)
+    cmd.args = ["serve"]
+    let env = ["$name=$value" for (name, value) in std.sys.Env.vars() if name != "GUSH_DATA"]
+    env.push("GUSH_DATA=${p.data}")
+    cmd.env = .Some(env)
+    let started = try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })
+    std.sys.Clock.sleep(std.time.millis(150))
+    std.sys.Fs.Lock.release(move held)
+    match move started {
+        .Err(_) => fail Wrong { what: "it couldn't be started" }
+        .Ok(c) => {
+            let until = std.sys.Clock.now() + 5 * SECOND
+            while !gush.engine.is_running(p.data) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(10)) }
+            let there = gush.engine.is_running(p.data)
+            if there { let_go(move c) } else { std.sys.IoChild.abort(move c) }
+            make_sure(there, "it gave up")?
+        }
+    }
+    ""
+}

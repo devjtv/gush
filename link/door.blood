@@ -29,3 +29,17 @@ priv fn socket_path(data: str, name: str) -> str needs { std.sys.Fs, std.sys.Ran
     std.sys.Fs.create_dir_mode(folder, 448)?
     "$folder/$name"
 }
+
+/// Someone who looks whether a program runs has its lock for a moment.
+const LOOK_NS: u64 = 400_000_000
+
+/// The lock that says this program is the one for `path`, or none when another one has it. It waits `wait_ns` for that one to leave.
+pub fn own(path: str, wait_ns: u64) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + std.num.max(wait_ns, LOOK_NS)
+    loop {
+        let got = std.sys.Fs.try_lock_path(path)?
+        if move got is .Some(lock) { return .Some(move lock) }
+        if std.sys.Clock.now() >= until { return .None }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}

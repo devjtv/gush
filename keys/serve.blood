@@ -21,7 +21,7 @@ pub fn contact_of(data: str) -> Option<gush.link.Contact> needs { std.sys.Fs } {
 /// Runs until it's told to leave.
 pub fn serve(data: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Random, std.sys.Process, System } fails { Trouble } {
     let path = contact_path(data)
-    let lock = std.sys.Fs.try_lock_path(path) catch { _ => fail Trouble { why: "couldn't lock $data" } }
+    let lock = gush.link.own(path, 0) catch { _ => fail Trouble { why: "couldn't lock $data" } }
     let .Some(held) = move lock else { fail Trouble { why: "it's already running" } }
     defer std.sys.Fs.Lock.release(move held)
     let (listener, contact) = gush.link.open_door(data, path, "keys.sock", ("", "")) catch { _ => fail Trouble { why: "couldn't open a way in" } }
