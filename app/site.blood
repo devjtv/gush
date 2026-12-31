@@ -86,7 +86,7 @@ priv fn server(s: State, mut v: ui.View<Msg>, site: gush.core.Site, inner: f32) 
 /// Everything that's about to happen, before it does.
 priv fn confirm(s: State, mut v: ui.View<Msg>, site: gush.core.Site, way: gush.core.Way, inner: f32) {
     let l = s.look
-    let e = site.environments[s.env]
+    let e = site.environments[std.num.min(s.env, site.environments.len() - 1)]
     let steps = site.steps(e, way)
     let head = v.style(ink(15.0, TEXT_BOLD, l.ink))
     let says = match way {

@@ -18,7 +18,8 @@ pub fn preferences(s: State, mut v: ui.View<Msg>, width: f32) {
         }
         v.row("body", ui.Box { h: .Fill, gap: 28.0, pad: ui.Insets { left: 12.0, top: 10.0, right: 22.0, bottom: 0.0 } }) { mut v =>
             v.col("rail", ui.Box { w: .Fixed { pt: side }, gap: 1.0 }) { mut v =>
-                for p in gush.core.PAGES { rail_row(s, mut v, p.title(), page_icon(p), p.title(), s.settings_page == p, .ShowSettings(p)) }
+                // Sites aren't built yet, so there's nothing to set.
+                for p in gush.core.PAGES { if p == .Sites && s.live { continue }; rail_row(s, mut v, p.title(), page_icon(p), p.title(), s.settings_page == p, .ShowSettings(p)) }
             }
             let room = std.num.min(620.0, width - side - 62.0)
             v.scroll("part", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 30.0 } }) { mut v =>
@@ -276,8 +277,11 @@ priv fn deep_said(n: u64) -> str {
 priv fn code_page(s: State, mut v: ui.View<Msg>, room: f32) {
     let l = s.look
     title(l, mut v, "Code", "")
-    flip_row(s, mut v, "copy", "Give each new thread its own copy of the code", "Off means they share one folder.", s.settings.own_copy, room, .FlipCode(false))
-    words_row(s, mut v, "branch", "Start branch names with", s.settings.branch_start, room)
+    // The first two aren't built yet.
+    if !s.live {
+        flip_row(s, mut v, "copy", "Give each new thread its own copy of the code", "Off means they share one folder.", s.settings.own_copy, room, .FlipCode(false))
+        words_row(s, mut v, "branch", "Start branch names with", s.settings.branch_start, room)
+    }
     flip_row(s, mut v, "push", "Push after every commit", "", s.settings.push_after_commit, room, .FlipCode(true))
 }
 
@@ -294,6 +298,8 @@ priv fn alerts(s: State, mut v: ui.View<Msg>, room: f32) {
     flip_row(s, mut v, "needs", "Needs you", "", a.tell_needs, room, .FlipAlert(.NeedsYou))
     flip_row(s, mut v, "finished", "Finishes", "", a.tell_finished, room, .FlipAlert(.Finished))
     flip_row(s, mut v, "failed", "Stops with an error", "", a.tell_failed, room, .FlipAlert(.Failed))
+    // There's no sound yet.
+    if s.live { return }
     v.spacer("gap1", .Fill, .Fixed { pt: 14.0 })
     flip_row(s, mut v, "sound", "Play a sound too", "", a.sound, room, .FlipAlert(.Idle))
 }

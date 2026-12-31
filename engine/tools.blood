@@ -74,7 +74,24 @@ priv fn Hub.root_of(h: Hub, id: str) -> str {
 priv fn Hub.at_work(h: Hub, id: str) -> bool {
     if h.lists.list.thread_at(id) is .Some(i) && h.lists.list.threads[i].doing == .Working { return true }
     if h.places.lookup(id) is .Some(at) && h.threads[at].agent is .Some(_) && !h.threads[at].turn.helpers.is_empty() { return true }
-    h.helpers.untold.any({ u => u.asker == id })
+    // Two that wait for each other don't: then neither would ever hear anything.
+    h.helpers.untold.any({ u => u.asker == id && !h.waits_for(u.thread, id) })
+}
+
+/// Whether `id` is to hear about `other`, or about one that is, and so on.
+priv fn Hub.waits_for(h: Hub, id: str, other: str) -> bool {
+    let seen: Vec<str> = [id.clone()]
+    let i: u64 = 0
+    while i < seen.len() {
+        let now = seen[i].clone()
+        for u in h.helpers.untold {
+            if u.asker != now { continue }
+            if u.thread == other { return true }
+            if !seen.contains(u.thread) { seen.push(u.thread.clone()) }
+        }
+        i += 1
+    }
+    false
 }
 
 priv fn Hub.status_of(h: Hub, t: gush.core.ListedThread) -> gush.core.Status {
@@ -338,7 +355,7 @@ priv fn Hub.try_call<T: Speaks>(mut h: Hub, move w: Pending, late: bool) -> Opti
             let .Some(t) = h.thread_named(thread) else { h.reply_to<T>(w, no_thread(thread)); return .None }
             let to = h.target_of(t)
             if gush.toolbox.may_stop(h.caller_of(w.asker), to) is .Refuse { why } { h.reply_to<T>(w, .Refused { why }); return .None }
-            let others = h.stop_under(t.id)
+            let others = h.stop_under<T>(t.id)
             h.stop_one(t.id)
             h.reply_to<T>(w, .Stopped { thread: "t${t.number}", others })
         }
@@ -598,16 +615,23 @@ fn Hub.tell_done<T: Speaks>(mut h: Hub) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 /// Stops everything a thread started, and what those started. Returns how many were at work.
-fn Hub.stop_under(mut h: Hub, id: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+fn Hub.stop_under<T: Speaks>(mut h: Hub, id: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
     let n: u64 = 0
+    let under: Vec<str> = [id.clone()]
     for t in h.lists.list.threads.clone() {
         if t.parent.is_empty() || !h.lists.list.above(t.id).contains(id) { continue }
+        under.push(t.id.clone())
         for k in h.lists.list.above(t.id) { h.heard_of(k, t.id) }
         if h.stop_one(t.id) { n += 1 }
     }
     // Whatever was asked for on their behalf is off as well.
-    let gone = [w.ask.clone() for w in h.helpers.waiting if w.asker == id && !w.ask.is_empty()]
-    for ask in gone { h.helpers.waiting.retain({ w => w.ask != ask }); h.settle_ask(id, ask) }
+    let gone = [w.clone() for w in h.helpers.waiting if under.contains(w.asker) && !w.ask.is_empty()]
+    for w in gone {
+        h.helpers.waiting.retain({ x => x.ask != w.ask })
+        // The call itself is still open when only the turn was stopped.
+        if w.from is .Some(_) { h.reply_to<T>(w, .Refused { why: "It was stopped before anyone answered." }) }
+        h.settle_ask(w.asker, w.ask)
+    }
     n
 }
 

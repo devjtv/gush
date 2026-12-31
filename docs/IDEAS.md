@@ -27,3 +27,15 @@ recent threads; asking about selected text; dev server found by its port; checks
 - Pi refuses every message while it sums up. OpenCode 1.x: "always" counts for every chat in the project.
 - Antigravity: start its program again after Stop, or a stuck message spoils the next ones.
 - Following the end of a chat: only a person's own scrolling may stop it, never a change of size.
+
+## Left from the review of the whole code
+
+Checked against the code or likely, and not done yet:
+
+- Slowness with very long chats and hundreds of models: settled messages are laid out again on every frame, model lists are
+  copied often, and a long history is read on the engine's main loop.
+- A git job on another computer stays "Committing" when the link drops halfway.
+- `gush computer add --install` can wait for ever when ssh there says a lot before it takes the program.
+- Lowering a thread's permission only counts for what its helpers may start and ask for, not for helpers that already run.
+- On Linux, opening a second web page leaves a finished process behind.
+- Less movement, when the system asks for it, doesn't count for menus and scrolling yet.

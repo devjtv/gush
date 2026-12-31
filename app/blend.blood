@@ -61,7 +61,7 @@ pub fn State.start_blend(mut s: State, host: u64, was: Look) needs { ui.WindowHo
 }
 
 /// One beat. Says how long until the next, or None when everything is at rest for good.
-pub fn State.beat(mut s: State, host: u64) -> Option<u64> needs { ui.WindowHost, Watch } {
+pub fn State.beat(mut s: State, host: u64) -> Option<u64> needs { ui.WindowHost, std.sys.Fs, Watch } {
     if s.blend is .Some(b) {
         let t = std.f32.min((ui.WindowHost.now_ns() - b.began).to_f32() / BLEND_NS.to_f32(), 1.0)
         let k = ease(0.0, 1.0, t)

@@ -20,6 +20,8 @@ pub struct OpenTerm {
     /// Where a selection began and where it is now, as row and column.
     pub from: Option<Cell> = .None
     pub upto: Cell = Cell {}
+    /// The button is still down.
+    pub held: bool = false
 }
 
 @derive(Copy, Eq)
@@ -145,9 +147,9 @@ pub fn State.restart_shell(mut s: State, thread: u64) {
 pub fn State.term_point(mut s: State, thread: u64, kind: gush.core.TermKind, row: u64, col: u64, press: Press) {
     let i = s.term_at(thread, kind) ?? return
     match press {
-        .Down => { s.terms[i].from = .Some(Cell { row, col }); s.terms[i].upto = Cell { row, col }; s.typing = .Some(kind); s.to_field = true; if kind == .Agent { for p in 0..s.panes.len() { if s.panes[p] == thread { s.focus = p } } } }
+        .Down => { s.terms[i].from = .Some(Cell { row, col }); s.terms[i].upto = Cell { row, col }; s.terms[i].held = true; s.typing = .Some(kind); s.to_field = true; if kind == .Agent { for p in 0..s.panes.len() { if s.panes[p] == thread { s.focus = p } } } }
         .Drag => s.terms[i].upto = Cell { row, col }
-        .Up => if s.terms[i].from is .Some(f) && f == s.terms[i].upto { s.terms[i].from = .None }
+        .Up => { s.terms[i].held = false; if s.terms[i].from is .Some(f) && f == s.terms[i].upto { s.terms[i].from = .None } }
     }
 }
 
@@ -264,7 +266,7 @@ pub fn terminal(s: State, mut v: ui.View<Msg>, thread: u64, kind: gush.core.Term
             }
             .Down { button, .. } => if button == .Left { .Send(.TermPoint { thread, kind, row, col, press: .Down }) } else { .Pass }
             .Up { .. } => .Send(.TermPoint { thread, kind, row, col, press: .Up })
-            .Move => if selected { .Send(.TermPoint { thread, kind, row, col, press: .Drag }) } else { .Pass }
+            .Move => if t.held { .Send(.TermPoint { thread, kind, row, col, press: .Drag }) } else { .Pass }
             .Focus => .Send(.TermFocused(kind))
             _ => .Pass
         }

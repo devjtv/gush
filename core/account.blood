@@ -119,7 +119,7 @@ priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// The time on the clock then: "15:40", or "Fri 09:00" when that isn't today. `zone_ms` is how far local time is ahead.
 pub fn clock_said(now: u64, then: u64, zone_ms: i64) -> str {
-    let (here, there) = ((now.to_i64() + zone_ms).to_u64(), (then.to_i64() + zone_ms).to_u64())
+    let (here, there) = (std.num.max(now.to_i64() + zone_ms, 0).to_u64(), std.num.max(then.to_i64() + zone_ms, 0).to_u64())
     let minutes = there / 60_000 % 1440
     let time = "${two(minutes / 60)}:${two(minutes % 60)}"
     let names: [str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]

@@ -59,7 +59,7 @@ pub fn hold_line(data: str, env: Vec<str>, orders: std.sync.Channel<gush.link.To
         for m in client.wait(if now - last_news > QUIET_AFTER_NS { QUIET_NS } else { BUSY_NS }) {
             last_news = now
             let _ = news.send(.Heard(m.clone()))
-            if m is .Status { status } && !replaced && client.engine_level() < gush.engine.HANDS_OVER && is_older(client, data) && status.terminals == 0 && !status.threads.any({ t => t.working }) { replaced = true; client.ask(.Shutdown) }
+            if m is .Status { status } && !replaced && client.engine_level() < gush.engine.HANDS_OVER && is_older(client, data) && status.terminals == 0 && !status.threads.any({ t => t.working || t.terminal }) { replaced = true; client.ask(.Shutdown) }
         }
         match client.reach() {
             .Ready => {

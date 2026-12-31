@@ -9,7 +9,7 @@ priv const INSIDE: u64 = 60
 priv const ACROSS: u64 = 12
 priv const DOWN: u64 = 10
 /// The most pixels a picture may have. Bigger ones are left out: nobody draws a logo that big.
-priv const MOST_PIXELS: u64 = 50_000_000
+priv const MOST_PIXELS: u64 = 16_000_000
 /// How large a chosen picture is kept.
 priv const PICTURE: u64 = 256
 

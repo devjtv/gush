@@ -50,3 +50,9 @@ test "names with accents don't trip anything" {
     for _ in 0..30 { odd.push("\u{e9}") }
     assert read_head(odd) == "" && read_head("0123456789abcdef0123456789abcdef01234567\n") == "0123456"
 }
+
+test "odd names and numbers from outside don't trip anything" {
+    assert !is_inside("/a/b", "") && is_inside("/a/b", "/a") && effort_name("\u{e9}xtra").contains("xtra") && effort_name("quick") == "Quick"
+    assert clock_said(0, 0, -36_000_000) == "00:00"
+    assert read_patch("@@ -1 +1 @@\n\u{e9}odd\n+new\n").any({ l => l.text == "new" })
+}

@@ -48,7 +48,8 @@ pub fn is_effort(word: str) -> bool { level(word) is .Some(_) }
 pub fn effort_name(id: str) -> str {
     if level(id) is .Some(i) { return LEVELS[i].1.clone() }
     if id.is_empty() { return "" }
-    "${id[0..1].upper()}${id[1..id.len()]}"
+    let n = std.text.next_grapheme(id, 0)
+    "${id[0..n].upper()}${id[n..id.len()]}"
 }
 
 /// The effort this model gets when `want` was chosen, maybe for another one: the same, or else the nearest it has.

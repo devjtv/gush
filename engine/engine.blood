@@ -532,8 +532,8 @@ priv fn Hub.carry_out<T: Speaks>(mut h: Hub, conn: u64, order: gush.core.Order) 
             if ask.starts_with(OWN_ASK) { h.person_said<T>(ask, reply); return }
             h.tell(at, .Answer { ask: ask.clone(), reply })
         },
-        .Stop { .. } => { let _ = h.stop_under(id); if h.threads[at].turn.working && (h.threads[at].agent is .Some(_) || h.has_left(at)) { h.tell(at, .Stop) } },
-        .Close { .. } => { let _ = h.stop_under(id); h.close_agent(at) },
+        .Stop { .. } => { let _ = h.stop_under<T>(id); if h.threads[at].turn.working && (h.threads[at].agent is .Some(_) || h.has_left(at)) { h.tell(at, .Stop) } },
+        .Close { .. } => { let _ = h.stop_under<T>(id); h.close_agent(at) },
         .Follow { after, .. } => h.follow(conn, at, after),
         .Unfollow { .. } => h.unfollow(conn, at),
         .Repo { ask, .. } => h.add_job(at, ask),

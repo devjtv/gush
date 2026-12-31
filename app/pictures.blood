@@ -129,10 +129,12 @@ priv fn State.ask_shot(mut s: State, x: Shot, key: str, most: u64, asks: std.syn
 
 /// Gives the window the pictures that were drawn. Ones that aren't wanted any more make room.
 fn State.keep_shots(mut s: State, host: u64, wanted: Vec<Shot>) needs { ui.WindowHost } {
+    // The one that's open large isn't in the list, and has to stay as well.
+    let open = if s.over == .Picture && s.viewing.at < s.viewing.all.len() { "$LARGE${s.viewing.all[s.viewing.at].key}" } else { "" }
     for d in std.mem.take(mut s.drawn_shots) {
         s.shots.asked.retain({ k => k != d.key })
         let at = s.shots.find(d.key)
-        if at is .None && s.shots.held.len() >= MOST_HELD { at = s.shots.held.find_index({ h => !wanted.any({ x => h.key == x.key }) && !(h.key == d.key) }) }
+        if at is .None && s.shots.held.len() >= MOST_HELD { at = s.shots.held.find_index({ h => !wanted.any({ x => h.key == x.key }) && !(h.key == d.key) && h.key != open }) }
         let id = if at is .Some(i) { s.shots.held[i].id } else { ui.ImageId.none() }
         if d.w > 0 { id = put(host, id, d.pixels.view_of(), d.w, d.h) }
         let one = Held { key: d.key.clone(), id, w: if id.is_none() { 0 } else { d.w }, h: d.h }
@@ -157,7 +159,7 @@ pub fn draw_shot(a: ShotAsk) -> Drawn needs { std.sys.Fs } {
         opened(bytes.view_of()) ?? return none
     }
     let (w, h) = gush.core.fitted(whole.w.to_f32(), whole.h.to_f32(), a.most.to_f32(), a.most.to_f32())
-    if w.to_u32() < whole.w { whole = image.resample(whole, w.to_u32(), h.to_u32(), .Lanczos) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return none } }
+    if w.to_u32() < whole.w || h.to_u32() < whole.h { whole = image.resample(whole, w.to_u32(), h.to_u32(), .Lanczos) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return none } }
     Drawn { key: a.key.clone(), w: whole.w.to_u64(), h: whole.h.to_u64(), pixels: whole.pixels.clone() }
 }
 

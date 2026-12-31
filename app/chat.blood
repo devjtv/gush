@@ -299,7 +299,7 @@ fn State.changed_in(s: State, thread: u64, at: u64) -> Vec<Edited> {
         for x in steps {
             if x.kind != .Edit || x.failed || x.what.trim().is_empty() { continue }
             let path = x.what.replace("\\", "/")
-            if home.len() > 1 && path.len() > home.len() && gush.core.same_folder(path[0..path.floor_char_boundary(home.len())].clone(), home) { path = path[home.len()..path.len()].clone() }
+            if home.len() > 1 && path.len() > home.len() && path.is_char_boundary(home.len()) && gush.core.same_folder(path[0..home.len()].clone(), home) { path = path[home.len()..path.len()].clone() }
             let known = false
             for o in mut out { if o.path == path { o.added += x.added; o.removed += x.removed; known = true } }
             if !known { out.push(Edited { path, added: x.added, removed: x.removed }) }

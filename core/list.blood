@@ -97,6 +97,7 @@ pub fn List.project_around(l: List, folder: str) -> Option<u64> {
 /// Whether `folder` is somewhere under `around`.
 pub fn is_inside(folder: str, around: str) -> bool {
     let n = around.len()
+    if n == 0 { return false }
     while n > 1 && (around.byte(n - 1) == '/' || around.byte(n - 1) == '\\') { n -= 1 }
     if folder.len() <= n || !folder.is_char_boundary(n) || !same_folder(folder[0..n].clone(), around[0..n].clone()) { return false }
     folder.byte(n) == '/' || folder.byte(n) == '\\' || around.byte(n - 1) == '/'

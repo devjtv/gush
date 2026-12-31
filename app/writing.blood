@@ -105,6 +105,8 @@ pub fn Writing.obey(mut w: Writing, ask: WriteAsk) {
     let all = w.text.len()
     let typing = false
     let aimed = false
+    // Letters that aren't settled yet belong to where the caret was.
+    if !(ask is .Scroll(_) | .LetGo | .Form(_)) { w.forming = "" }
     match ask {
         .Scroll(line) => { w.first = line; w.loose = true; return }
         .LetGo => { w.held = false; return }

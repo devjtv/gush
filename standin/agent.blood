@@ -128,6 +128,11 @@ priv fn act(text: str, args: Vec<str>, inbox: std.sync.Channel<ToPretend>) needs
             for _ in 0..number(words, 1) { std.sys.Stdio.eprintln(line) }
             say("still here")
         },
+        // Faster than a chat can glide to its end.
+        "paragraphs" => for i in 1..=number(words, 1) {
+            pause(number(words, 2))
+            for part in ["a", "b", "c"] { say("Line $i$part of an answer that comes fast.\n\n") }
+        },
         "big" => for i in 0..number(words, 1) { tell(.Said { id: "big$i", more: "b".repeat(number(words, 2) * 1024) }) },
         "children" => {
             // A child with a child of its own, neither of which would ever end by itself.

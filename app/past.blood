@@ -28,7 +28,7 @@ pub fn State.past_rows(s: State) -> Vec<PastRow> {
             out.push(PastRow { title: chat.title.clone(), agent: chat.agent, model: s.past_model_said(chat.agent, chat.model), at_ms: chat.at_ms, outside: .Some((l, c)) })
         }
     }
-    out.sort_by_key({ r => 0 - r.at_ms.to_i64() })
+    out.sort_by_key({ r => std.u64.MAX - r.at_ms })
     out
 }
 
@@ -94,7 +94,8 @@ pub fn State.bring_back(mut s: State, row: PastRow) {
 pub fn past_when(now_ms: u64, at_ms: u64) -> str {
     let ago = now_ms - std.num.min(now_ms, at_ms)
     if ago < 7 * 86_400_000 { return gush.core.ago(ago) }
-    let d = std.time.utc(std.time.Timestamp { ns: at_ms.to_i64() * 1_000_000 }).date
+    // Another program wrote this down, so it can be anything.
+    let d = std.time.utc(std.time.Timestamp { ns: std.num.min(at_ms, 9_000_000_000_000).to_i64() * 1_000_000 }).date
     let year = std.time.utc(std.time.Timestamp { ns: now_ms.to_i64() * 1_000_000 }).date.year
     let day: u8 = d.day
     if d.year == year { "$day ${std.time.month_short(d.month)}" } else { "${std.time.month_short(d.month)} ${d.year}" }

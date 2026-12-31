@@ -3,7 +3,8 @@
 namespace gush
 
 /// What a chat looked like at the last frame.
-struct Talk { id: ui.Id, thread: str, most: f32 }
+/// `at` is where it was then, and `going` whether it was on its way to the end.
+struct Talk { id: ui.Id, thread: str, most: f32, at: f32, going: bool }
 
 /// What the window's system says when a mouse button comes up.
 priv const BUTTON_UP: u32 = 5
@@ -111,16 +112,22 @@ fn keep_in_view(mut w: ui.Scene<Msg>, mut s: State, mut talks: Vec<Talk>) {
             let .Some(range) = w.scroll_range_of(id) else { continue }
             let thread = s.threads[s.panes[i]].id.clone()
             let before: Option<f32> = .None
-            for t in talks { if t.id == id && t.thread == thread { before = .Some(t.most) } }
+            let going = false
+            let at = w.eph.scroll_of(id)
+            // A fast answer grows again before the glide to its end is done. Only someone who scrolls up stops that.
+            for t in talks { if t.id == id && t.thread == thread { before = .Some(t.most); if t.going && at >= t.at - 1.0 { going = true; at = std.num.max(at, t.most) } } }
             if s.swap.land.find_index({ x => x.0 == thread }) is .Some(n) {
                 // Where it was in the window that was here before.
                 let to = std.num.max(0.0, range.most - s.swap.land[n].1)
                 s.swap.land = [x.clone() for x in s.swap.land if x.0 != thread]
                 glide(mut w, id, to, range.most, true)
                 before = .Some(range.most)
+                at = w.eph.scroll_of(id)
+                going = false
             }
             let sent = s.to_end && i == s.focus
-            if sent || goes_to_end(before, range.most, w.eph.scroll_of(id), s.opened_part) {
+            if sent || goes_to_end(before, range.most, at, s.opened_part) {
+                going = true
                 // Far away, or another thread: it's simply there.
                 let far = before is .None || range.most - w.eph.scroll_of(id) > range.height * 1.5
                 glide(mut w, id, range.most, range.most, far)
@@ -138,12 +145,13 @@ fn keep_in_view(mut w: ui.Scene<Msg>, mut s: State, mut talks: Vec<Talk>) {
                 s.find = .Some(next)
             }
             // It's on its way there, or following: not away.
-            let away = !sent && range.most - w.eph.scroll_of(id) > AWAY && !goes_to_end(before, range.most, w.eph.scroll_of(id), false)
+            let away = !sent && range.most - w.eph.scroll_of(id) > AWAY && !going && !goes_to_end(before, range.most, at, false)
             let was = s.away.find_index({ a => a.0 == thread })
             if away && was is .None { s.away.push((thread.clone(), s.threads[s.panes[i]].items.len())); w.invalidate() }
             if !away && was is .Some(_) { s.away = [a.clone() for a in s.away if a.0 != thread]; w.invalidate() }
             up.push((thread.clone(), std.num.max(0.0, range.most - w.eph.scroll_of(id))))
-            seen.push(Talk { id, thread, most: range.most })
+            let here = w.eph.scroll_of(id)
+            seen.push(Talk { id, thread, most: range.most, at: here, going: going && here < range.most - 0.5 })
         }
         s.opened_part = false
         s.swap.up = move up

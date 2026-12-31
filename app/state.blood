@@ -535,7 +535,8 @@ pub fn update(mut s: State, move msg: Msg) {
             s.page = .Threads
             s.over = .None
             s.threads[id].closed = false
-            if s.panes.is_empty() { s.panes.push(id) } else { s.panes[s.focus] = id }
+            // One that's open already is simply gone to, instead of being there twice.
+            if s.panes.is_empty() { s.panes.push(id) } else if s.panes.find_index({ p => p == id }) is .Some(there) { s.focus = there } else { s.panes[s.focus] = id }
             if s.threads[id].status == .Finished { s.threads[id].status = .Idle }
         }
         .OpenBeside(id) => {
@@ -543,7 +544,7 @@ pub fn update(mut s: State, move msg: Msg) {
             if s.panes.len() < 3 && !s.panes.contains(id) { s.panes.push(id); s.focus = s.panes.len() - 1 }
         }
         .ClosePane(at) => {
-            if s.panes.len() > 1 { s.panes = [s.panes[i] for i in 0..s.panes.len() if i != at]; s.focus = 0 }
+            if s.panes.len() > 1 { s.panes = [s.panes[i] for i in 0..s.panes.len() if i != at]; s.focus = 0; s.to_field = true }
         }
         .Focus(at) => s.focus = at
         .CloseThread(at) => s.close_thread(at)
@@ -866,7 +867,7 @@ pub fn update(mut s: State, move msg: Msg) {
 }
 
 /// The thread the message box is talking about.
-pub fn State.target(s: State) -> gush.core.Thread { if s.page == .New { s.fresh.clone() } else { s.threads[s.shown()].clone() } }
+pub fn State.target(s: State) -> gush.core.Thread { if s.page == .New || s.threads.is_empty() { s.fresh.clone() } else { s.threads[s.shown()].clone() } }
 
 /// Puts your message in the thread, starting a new one from the new-thread page.
 priv fn State.send(mut s: State) {
@@ -1134,6 +1135,7 @@ priv fn State.start_run(mut s: State, trial: bool) {
     let .Some(way) = s.asking else { return }
     s.asking = .None
     let p = s.site_project()
+    if s.env >= s.projects[p].site.environments.len() { return }
     let e = s.projects[p].site.environments[s.env].clone()
     let steps = s.projects[p].site.steps(e, way)
     steps[0].status = .Working

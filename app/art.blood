@@ -37,6 +37,8 @@ pub struct Art {
     ready: u64 = 0
     fade: f32 = 0.0
     stage: Option<Stage> = .None
+    /// Which scene that is, to load it again for a screen with other dots.
+    drawn: Option<(Scene, bool)> = .None
     /// The scene as it was last painted, and as it was when a change of theme began.
     frame: Vec<u8> = []
     before: Vec<u8> = []
@@ -125,6 +127,7 @@ pub fn Art.swap_icons(mut a: Art) {
 /// Gets the scene for a theme ready, keeping what's on the window now to blend from.
 pub fn Art.stage_for(mut a: Art, scene: Option<Scene>, dark: bool, host: u64) needs { ui.WindowHost, std.sys.Fs } {
     a.before = std.mem.take(mut a.frame)
+    a.drawn = if scene is .Some(which) { .Some((which, dark)) } else { .None }
     a.stage = if scene is .Some(which) { Stage.load(a.folder, which, dark, dots(host)) } else { .None }
 }
 
@@ -142,12 +145,24 @@ pub fn Art.has_scene(a: Art) -> bool { a.stage is .Some(_) }
 pub fn Art.room(a: Art) -> f32 { if a.has_scene() { SCENE_ROOM } else { 0.0 } }
 
 /// Paints the scene `t` seconds in, `blend` of the way from what was there when the theme changed.
-pub fn Art.paint(mut a: Art, host: u64, t: f32, blend: f32) needs { ui.WindowHost } {
+pub fn Art.paint(mut a: Art, host: u64, t: f32, blend: f32) needs { ui.WindowHost, std.sys.Fs } {
     let w = (SIDE_W * dots(host) + 0.5).to_u64()
     let h = (SCENE_H * dots(host) + 0.5).to_u64()
+    // On another screen, or at another size, everything has other dots.
+    if a.stage is .Some(had) && (had.w != w || had.h != h) {
+        a.before = []
+        a.stage = if a.drawn is .Some((scene, dark)) { Stage.load(a.folder, scene, dark, dots(host)) } else { .None }
+    }
     if a.stage is .Some(stage) { stage.at(t, mut a.frame) } else { a.frame = [] }
+    if a.before.len() != w * h * 4 { a.before = [] }
     if blend >= 1.0 { a.before = [] }
-    if a.frame.is_empty() && a.before.is_empty() { a.scene = ui.ImageId.none(); a.hood = ui.ImageId.none(); return }
+    if a.frame.is_empty() && a.before.is_empty() {
+        // The window holds only so many pictures, so these make room.
+        for id in [a.scene, a.hood] { if !id.is_none() { let _ = ui.WindowHost.release_image(host, id.raw.to_u64()) } }
+        a.scene = ui.ImageId.none()
+        a.hood = ui.ImageId.none()
+        return
+    }
     let shown = if blend < 1.0 { mixed(a.before, a.frame, w * h * 4, (blend * 256.0).to_i32()) } else { a.frame.clone() }
     round_off(mut shown, w, SIDE_ROUND * dots(host))
     a.scene = put(host, a.scene, shown.view_of(), w, h)

@@ -736,3 +736,15 @@ test "a waiting message can go now, be left out, or be changed" {
     let sent = if s.orders[0] is .Send { id, .. } { id.clone() } else { "" }
     assert s.orders.len() == 2 && !sent.is_empty() && s.orders[1] == .SendNow { thread: s.threads[0].id.clone(), id: sent }
 }
+
+test "letters that aren't settled go when the caret moves" {
+    let w = Writing { owner: 0, text: "ab", caret: 2, anchor: 2 }
+    w.obey(.Form("\u{306b}"))
+    assert w.forming == "\u{306b}"
+    w.obey(.Step { unit: .Grapheme, right: false, extend: true })
+    assert w.forming.is_empty() && w.text == "ab" && w.caret == 1 && w.anchor == 2
+}
+
+test "dates another program wrote down can be anything" {
+    assert !past_when(1_700_000_000_000, 1).is_empty() && !past_when(9_000_000_000_000, 1).is_empty()
+}

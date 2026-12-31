@@ -185,6 +185,7 @@ def work():
             elif "--far" in sys.argv: far(shot, click, hover, text, key)
             elif "--past" in sys.argv: past(shot, click, text, key)
             elif "--names" in sys.argv: names(shot, click, hover, text, key)
+            elif "--fast" in sys.argv: fast(hwnd, shot, text, key)
             elif "--writing" in sys.argv: writing(hwnd, shot, click, drag, text, key)
             elif "--select" in sys.argv: selecting(hwnd, shot, click, drag, text, key)
             elif "--reading" in sys.argv: reading(hwnd, shot, click, drag, text, key)
@@ -577,6 +578,17 @@ def pointed(hwnd, x, y, look):
     at = lambda x, y: (y << 16) | x
     u.PostMessageW(hwnd, 0x201, 1, at(900, 700)); time.sleep(0.1); u.PostMessageW(hwnd, 0x200, 1, at(x, y)); time.sleep(0.4); data = look()
     u.PostMessageW(hwnd, 0x200, 1, at(900, 700)); time.sleep(0.05); u.PostMessageW(hwnd, 0x202, 0, at(900, 700)); time.sleep(0.2); return data
+
+def fast(hwnd, shot, text, key):
+    """An answer that comes faster than the chat can glide is followed to its end, until someone scrolls up."""
+    if chats: return
+    chats.append(1)
+    def middle(data): return data[len(data) // 4:len(data) * 3 // 5]
+    text("paragraphs 150 30"); key(0x0D, 2.0); a = shot("v1-coming"); time.sleep(6); b = shot("v2-done")
+    middle(a) == middle(b) and fails.append("it stopped following")
+    wheel(hwnd, 860, 400, -30); middle(b) == middle(shot("v3-the-end")) or fails.append("it wasn't at the end")
+    text("paragraphs 150 30"); key(0x0D, 1.5); wheel(hwnd, 860, 400, 12); time.sleep(0.6); a = shot("v4-reading"); time.sleep(1.0)
+    middle(a) == middle(shot("v5-still-reading")) or fails.append("it followed while someone was reading further up")
 
 def wheel(hwnd, x, y, notches):
     """Turns the wheel over a place in the window. These messages count from the screen's corner."""

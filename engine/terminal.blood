@@ -217,7 +217,7 @@ priv fn obey(mut child: gush.holder.Held, mut screen: vt.Terminal, ask: gush.cor
         .Wheel { by, row, col } => {
             let m = screen.modes()
             let up = by > 0
-            let times = if up { by } else { -by }
+            let times = if up { by } else { -std.num.max(by, -1000) }
             if !(m.mouse_tracking is .None) {
                 for _ in 0..std.num.min(times, 10) {
                     let bytes = screen.encode_mouse(vt.MouseEvent { button: if up { .WheelUp } else { .WheelDown }, col, row })

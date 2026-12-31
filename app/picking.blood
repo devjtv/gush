@@ -90,7 +90,8 @@ pub fn State.picked_text(s: State) -> str {
             out.push(std.mem.take(mut blank))
             if first { if !out.is_empty() { out.push("\n\n") } } else { out.push(parts[n].gap) }
             if a == 0 { out.push(parts[n].lead_in) }
-            out.push(whole[a..b])
+            // What's selected can have changed since.
+            out.push(whole[whole.floor_char_boundary(a)..whole.floor_char_boundary(b)])
             first = false
         }
     }
@@ -146,6 +147,7 @@ fn part_id(item: ui.Id, p: Piece) -> ui.Id { let id = item; for k in p.keys { id
 priv fn State.place_under(s: State, w: ui.Scene<Msg>, host: u64, pane: u64, x: f32, y: f32) -> Option<Place> needs { ui.WindowHost } {
     let lines = s.lines_id(pane)
     let items = s.threads[s.panes[pane]].items
+    if items.is_empty() { return .None }
     let at: Option<u64> = .None
     // Later items are further down, so the last one that begins above it is the one.
     let low: u64 = 0

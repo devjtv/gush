@@ -112,7 +112,7 @@ fn is_light(said: str) -> bool {
 }
 
 /// Ctrl+], as in other programs that show a terminal inside a terminal.
-fn leaves(ev: terminal.Event) -> bool { if ev is .Key { code, mods, .. } { code == ']' && mods == terminal.MOD_CTRL } else { false } }
+fn leaves(ev: terminal.Event) -> bool { if ev is .Key { code, mods, kind, .. } { kind != terminal.KEY_RELEASE && code == ']' && mods == terminal.MOD_CTRL } else { false } }
 
 /// What a key or the wheel means for the program in there.
 fn pressed_here(ev: terminal.Event) -> Option<gush.core.TermAsk> {
