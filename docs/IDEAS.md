@@ -3,10 +3,7 @@
 What it does that Gush doesn't, best first. Features only: no code or branding is taken over. Read in its code, not tried.
 
 ## Next
-1. **Undo a turn.** A snapshot before each turn with a temporary `GIT_INDEX_FILE`, `add -A`, `write-tree`, kept under its own
-   refs, so branch and index stay as they are. Cap on new objects (256 MB) and on time (5 s). Files are only put back when
-   no other thread works in the same folder; otherwise only the conversation goes back.
-   Codex: `thread/revert {beforeTurnId}`. Claude: resume with `resumeSessionAt`, `forkSession` for a branch.
+1. Not wanted (2026-12-31): undoing a turn.
 2. Done 2026-12-31: @ for files and threads, # for threads, / for commands and skills.
 3. Done 2026-12-31: pasting pictures, files and long text.
 4. Done 2026-12-31: tables, links, coloured code with a copy button. Not yet: paths that open the file at its line.
