@@ -1,4 +1,4 @@
 /// Which Gush this is. The release command writes this file, so there's no other place with the number.
 namespace gush.core
 
-pub const VERSION: str = "0.2.16"
+pub const VERSION: str = "0.2.17"
