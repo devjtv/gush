@@ -24,6 +24,9 @@ fn seeking(p: Place) -> str needs { Everything } fails { Wrong } {
     make_sure(hidden.0.len() == 1 && hidden.0[0].sure && hidden.0[0].folder.ends_with("tool"), "a hidden folder with the same address: ${hidden.0}")?
     let named = w.finds("Plain", "")?
     make_sure(named.0.len() == 1 && !named.0[0].sure && named.0[0].folder.ends_with("plain"), "by its name it found ${named.0}")?
+    // Without a name it's all of them, by name, and not what's made or hidden or no project.
+    let every = [f.folder.replace("\\", "/") for f in w.finds("", "")?.0 if f.folder.replace("\\", "/").contains("/home/")]
+    make_sure(every.len() == 2 && every[0].ends_with("team/boat") && every[1].ends_with("team/ferry"), "all of them were $every")?
     let none = w.finds("ferry", "git@example.com:nobody/ferry.git")?
     make_sure(none.0.is_empty(), "another project of the same name counted: ${none.0}")?
     // A folder that's there is used as it is, and one that isn't needs an address.

@@ -329,6 +329,9 @@ pub struct Joining {
     pub leaving: str = ""
     /// The computer a project is being added on, its folder there, and why it couldn't be.
     pub placing: str = ""
+    /// The projects that are there, once that's known.
+    pub near: Vec<str> = []
+    pub near_known: bool = false
     pub folder: str = ""
     pub placed: str = ""
     /// The system of the computer the steps are for.

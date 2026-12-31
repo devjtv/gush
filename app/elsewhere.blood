@@ -109,6 +109,10 @@ priv fn State.place_there(mut s: State, c: u64, folder: str) {
 }
 
 pub fn State.found_project(mut s: State, c: u64, name: str, places: Vec<gush.core.FoundFolder>, into: str) {
+    if name.is_empty() {
+        if s.computers[c].name == s.joining.placing { s.joining.near = [p.folder.clone() for p in places]; s.joining.near_known = true }
+        return
+    }
     let .Some(i) = s.seek_at(c, name) else { return }
     s.seeks[i].done = true
     s.seeks[i].places = [p.clone() for p in places]
@@ -198,4 +202,28 @@ fn ask_place(s: State, mut v: ui.View<Msg>, p: Placing, read: f32) {
         let said = if !p.why.is_empty() { p.why.clone() } else if p.waits { "" } else if has_address { "A folder that's there already is used as it is." } else { "This project has no git address, so it has to be there already." }
         if !said.is_empty() { v.text("why", said, small) }
     }
+}
+
+// Picking one of another computer's projects, on the page with computers
+
+/// Asks which projects are there.
+pub fn State.look_there(mut s: State) {
+    s.joining.near = []
+    s.joining.near_known = false
+    let .Some(c) = s.computers.find_index({ k => k.name == s.joining.placing && !k.gone }) else { return }
+    if s.can_seek(c) { s.ask_on(c, .Find { name: "" }) } else { s.joining.near_known = true }
+}
+
+/// The projects there that aren't in the list yet and have what's typed in their name.
+fn State.near_there(s: State) -> Vec<str> {
+    let on = s.joining.placing
+    let want = s.joining.folder.trim().lower()
+    s.joining.near.filter({ f => gush.core.folder_name(f.replace("\\", "/")).lower().contains(want) && !s.projects.any({ p => p.places.any({ x => x.on == on && gush.core.same_folder(x.folder, f) }) }) })
+}
+
+pub fn State.place_far(mut s: State) {
+    let f = s.joining.folder.trim().clone()
+    if f.is_empty() || s.joining.placing.is_empty() { return }
+    s.joining.placed = ""
+    s.commands.push(["project", "add", f, "--on", s.joining.placing.clone()])
 }

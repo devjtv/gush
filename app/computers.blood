@@ -68,9 +68,9 @@ priv fn computer(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
                     v.text_box("s", fit(mut v, if away { state } else { "Connected. $state" }, ui.Font.sized(13.0, TEXT), room - 330.0), .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
                 }
             }
-            if at > 0 && !leaving && !busy { tool(s, mut v, "out", "x", "Take it out of the list", false, l.raised, .LeaveComputer(c.name.clone())) }
+            if at > 0 && !leaving && !busy && s.joining.placing != c.name { tool(s, mut v, "out", "x", "Take it out of the list", false, l.raised, .LeaveComputer(c.name.clone())) }
             if away && at > 0 { button(l, mut v, "try", "Try now", false, l.raised, .TryComputer(c.name.clone())) }
-            else if at > 0 && !leaving && !busy && s.joining.placing != c.name { button(l, mut v, "place-it", "Add a project there", false, l.raised, .PlaceOn(c.name.clone())) }
+            else if at > 0 && !leaving && !busy && s.joining.placing != c.name { button(l, mut v, "place-it", "Add one of its projects", false, l.raised, .PlaceOn(c.name.clone())) }
         }
         if s.look_of == .Some(c.name.clone()) && !away && !c.old { look_picker(s, mut v, at, room) }
         if leaving {
@@ -184,15 +184,55 @@ priv fn add_there(s: State, mut v: ui.View<Msg>, c: gush.core.Computer, width: f
     let text = s.joining.folder
     let back = l.tint(l.raised, 0.05)
     v.col("place", ui.Box { gap: 6.0 }) { mut v =>
+        v.text_box("what", fit(mut v, "Pick a project that's on ${c.name}. It shows up in your list, and its agents work over there. Nothing is copied.", ui.Font.sized(13.0, TEXT), width), .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
         v.row("line", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 5.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(back), radius: 9.0 }) }) { mut v =>
             let field = v.style(ui.Style { font: ui.Font.sized(13.5, TEXT), color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(back), pad: ui.Insets.xy(1.0, 0.0) })
-            v.field("folder", if c.system == .Windows { "Its folder there" } else { "Its folder there, such as ~/code/ferry" }, text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move typed => .PlaceFolder(move typed) }
+            v.field("folder", "Search, or type its folder there", text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move typed => .PlaceFolder(move typed) }
             v.key(.Enter, ui.Mods {}, .PlaceIt)
             v.on_key(.Escape, ui.Mods {}, .PlaceOn(""))
             button(l, mut v, "no", "Cancel", false, back, .PlaceOn(""))
-            if !text.trim().is_empty() { button(l, mut v, "go", "Add", true, back, .PlaceIt) }
+            if is_path(text) { button(l, mut v, "go", "Add", true, back, .PlaceIt) }
         }
         if !s.joining.placed.is_empty() { paragraph(l, mut v, "why", s.joining.placed, width - 24.0, 13.0, 19.0, TEXT, l.failed) }
+        // A path is typed for one that wasn't found.
+        if !is_path(text) { its_projects(s, mut v, c, width) }
+    }
+}
+
+/// More of them than this are only counted: typing brings the right one up.
+priv const NEAR_MOST: u64 = 8
+
+/// What's on that computer and isn't in the list yet. A press adds one.
+priv fn its_projects(s: State, mut v: ui.View<Msg>, c: gush.core.Computer, width: f32) {
+    let l = s.look
+    let faint = v.style(ink(12.5, TEXT, l.faint))
+    let all = s.near_there()
+    let some = std.num.min(all.len(), NEAR_MOST)
+    let each = (width - 8.0) / 2.0
+    v.col("near", ui.Box { gap: 2.0 }) { mut v =>
+        let n: u64 = 0
+        while n < some {
+            v.row("r$n", ui.Box { h: .Fixed { pt: 46.0 }, gap: 8.0 }) { mut v => for i in n..std.num.min(n + 2, some) {
+                let path = all[i].replace("\\", "/")
+                v.row("p$i", ui.Box { w: .Fixed { pt: each }, h: .Fixed { pt: 46.0 }, align: .Center, gap: 11.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 9.0, hover_bg: .Some(l.tint(l.raised, 0.06)) }) }) { mut v =>
+                    v.on_click(.PlaceThat(all[i].clone()))
+                    v.describe_label("Add ${gush.core.folder_name(path)}")
+                    icon(s, mut v, "i", "plus", .Quiet)
+                    v.col("w", ui.Box { gap: 1.0 }) { mut v =>
+                        v.text_box("n", fit(mut v, gush.core.folder_name(path), ui.Font.sized(13.5, TEXT_MEDIUM), each - 60.0), .Hug, .Hug, v.style(ink(13.5, TEXT_MEDIUM, l.ink)))
+                        v.text_box("f", fit(mut v, short_path(path), ui.Font.sized(12.5, TEXT), each - 60.0), .Hug, .Hug, faint)
+                    }
+                }
+            } }
+            n += 2
+        }
+        let more = if !s.joining.near_known { "Looking for projects on ${c.name}…" }
+            else if all.len() > some { "And ${all.len() - some} more. Type a few letters to find one." }
+            else if !all.is_empty() { "" }
+            else if s.joining.near.is_empty() { "No projects found there. Type the folder of yours, such as ~/code/ferry." }
+            else if s.joining.folder.trim().is_empty() { "Every project found there is in your list already. Type a folder for another one." }
+            else { "Nothing there has that name. You can type its folder instead." }
+        if !more.is_empty() { v.row("m", ui.Box { pad: ui.Insets.xy(12.0, 6.0) }) { mut v => v.text_box("t", more, .Hug, .Hug, faint) } }
     }
 }
 

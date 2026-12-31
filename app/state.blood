@@ -393,6 +393,8 @@ pub enum Msg {
     /// Adding a project on another computer. Empty closes it.
     PlaceOn(str)
     PlaceFolder(str)
+    /// The one that was picked from what's there.
+    PlaceThat(str)
     PlaceIt
     Move { down: bool }
     Choose
@@ -651,9 +653,10 @@ pub fn update(mut s: State, move msg: Msg) {
         .TryComputer(name) => { for c in mut s.computers { if c.name == name { c.away = "Getting there…" } }; s.again = move name }
         .UpdateComputer(name) => { s.joining.busy = name.clone(); s.commands.push(["computer", "update", name]) }
         .LeaveComputer(name) => s.joining.leaving = move name
-        .PlaceOn(name) => { s.joining.placing = move name; s.joining.folder = ""; s.joining.placed = ""; s.to_field = true }
+        .PlaceOn(name) => { s.joining.placing = move name; s.joining.folder = ""; s.joining.placed = ""; s.to_field = true; s.look_there() }
         .PlaceFolder(text) => { s.joining.folder = move text; s.joining.placed = "" }
-        .PlaceIt => { let f = s.joining.folder.trim().clone(); if !f.is_empty() && !s.joining.placing.is_empty() { s.commands.push(["project", "add", f, "--on", s.joining.placing.clone()]) } }
+        .PlaceThat(folder) => { s.joining.folder = move folder; s.place_far() }
+        .PlaceIt => { if !is_path(s.joining.folder) && s.near_there().len() > 0 { s.joining.folder = s.near_there()[0].clone() }; s.place_far() }
         .DropComputer(name) => { s.joining.leaving = ""; s.commands.push(["computer", "rm", name]) }
         .Move { down } => {
             let n = if s.offer is .Some(o) { o.rows.len() } else if s.over == .None && s.page == .AddProject { s.candidates().len() } else if s.choosing_model() { s.model_rows().len() } else if s.over == .Pick { s.options().len() } else { s.hits().len() }

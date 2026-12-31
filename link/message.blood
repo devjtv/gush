@@ -49,7 +49,8 @@ pub enum ToEngine {
     List { ask: gush.core.ListAsk, change: u64 = 0 }
     /// Asks for the copy of a picture an agent looked at.
     Picture { thread: str, name: str }
-    /// Looks for a project another computer has. `address` is where its repository comes from, or empty.
+    /// Looks for a project another computer has. `address` is where its repository comes from, or empty. Without a name either,
+    /// it's every project that's there.
     Find { name: str, address: str = "" }
     /// Uses `folder` for it, or clones the project into it when there's nothing.
     Fetch { name: str, address: str = "", folder: str }

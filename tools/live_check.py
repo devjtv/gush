@@ -461,10 +461,10 @@ def far(shot, click, hover, text, key):
     text("bare"); key(0x0D, 3.0); shot("j4-bare"); click(1150, 384, 0.6)
     subprocess.run([engine, "computer", "add", "hub"], capture_output=True); time.sleep(5); shot("j5-added")
     there = [t for t in kept()["threads"] if t.get("on") == "hub"]; (len(there) == 1 and there[0]["title"] == "Started over there") or fails.append("its thread isn't here: %r" % kept()["threads"])
-    os.makedirs(os.path.join(os.environ["PRETEND_HOSTS"], "hub", "code", "pier")); click(1246, 307, 0.6); text("~/code/peir"); key(0x0D, 1.5); shot("j5-wrong-folder"); key(0x08); key(0x08); key(0x08); text("ier"); key(0x0D, 2.0); shot("j5-placed")
+    os.makedirs(os.path.join(os.environ["PRETEND_HOSTS"], "hub", "code", "pier", ".git")); click(1246, 307, 0.6); text("~/code/peir"); key(0x0D, 1.5); shot("j5-wrong-folder"); [key(0x08, 0.03) for _ in range(11)]; time.sleep(4); text("pier"); time.sleep(0.6); shot("j5-picked"); click(560, 440, 3.0); shot("j5-placed")
     any(p["name"] == "pier" and p.get("on") == "hub" for p in kept()["projects"]) or fails.append("the project wasn't added there: %r" % kept()["projects"])
     # Taking a computer out asks first, and the cross is there without looking for it.
-    a = shot("j5-before-out"); click(1147, 307, 0.6); hover(700, 700); b = shot("j5-asks-out"); a != b or fails.append("the cross did nothing"); json.load(open(os.path.join(os.environ["GUSH_DATA"], "computers.json"), encoding="utf-8")) or fails.append("it was taken out without asking")
+    a = shot("j5-before-out"); click(1112, 307, 0.6); hover(700, 700); b = shot("j5-asks-out"); a != b or fails.append("the cross did nothing"); json.load(open(os.path.join(os.environ["GUSH_DATA"], "computers.json"), encoding="utf-8")) or fails.append("it was taken out without asking")
     click(130, 115, 1.2); shot("j6-opened"); text("and from here"); key(0x0D, 2.0); shot("j7-answered"); "you said: and from here" in said() or fails.append("it didn't get there: " + said())
     # Cut in the middle of an answer. What's written meanwhile arrives once it's back.
     text("count 80 50"); key(0x0D, 1.5)

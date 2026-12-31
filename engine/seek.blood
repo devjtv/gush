@@ -12,6 +12,8 @@ enum Seek {
 const SEEK_NS: u64 = 3_000_000_000
 const SEEK_FOLDERS: u64 = 5000
 const SEEK_DEEP: u64 = 3
+/// As many as are told about when someone picks one.
+const MOST_LISTED: u64 = 300
 const CLONE_NS: u64 = 900_000_000_000
 
 struct Search { name: str, address: str, until: u64, seen: Map<str, bool> = [], found: Vec<gush.core.FoundFolder> = [] }
@@ -34,6 +36,11 @@ fn find_project(j: FilesJob, name: str, address: str, near: Vec<str>) -> gush.li
     }
     for folder in near { if !roots.any({ r => is_same(r, folder) }) { roots.push(folder.clone()) } }
     for at in roots { s.look_in(at, 0) }
+    // Without a name it's every project there is, for someone who picks one.
+    if name.is_empty() && address.is_empty() {
+        s.found.sort_by_key({ f => gush.core.folder_name(f.folder.replace("\\", "/")).lower() })
+        return .Found { name: "", places: [s.found[i].clone() for i in 0..std.num.min(s.found.len(), MOST_LISTED)], into }
+    }
     // A project can also be a hidden folder, such as someone's settings. Those only count with the same address.
     if !home.is_empty() && !gush.core.address_key(address).is_empty() {
         for at in [home.clone(), gush.link.join(home, ".config")] { s.look_beside(at) }
@@ -78,7 +85,7 @@ priv fn Search.look_in(mut s: Search, folder: str, deep: u64) needs { std.sys.Fs
         let named = e.name.lower() == s.name.lower()
         if std.sys.Fs.exists(gush.link.join(at, ".git")) ?? false {
             let its = address_of(at)
-            if gush.core.same_address(its, s.address) { s.found.push(gush.core.FoundFolder { folder: at, sure: true }) }
+            if s.name.is_empty() && s.address.is_empty() || gush.core.same_address(its, s.address) { s.found.push(gush.core.FoundFolder { folder: at, sure: true }) }
             // With two addresses that differ it's another project that happens to have the name.
             else if named && (gush.core.address_key(its).is_empty() || gush.core.address_key(s.address).is_empty()) { s.found.push(gush.core.FoundFolder { folder: at }) }
             continue

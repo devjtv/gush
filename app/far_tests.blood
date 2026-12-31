@@ -338,3 +338,22 @@ test "a computer can't say anything about another one's threads" {
     s.take_thread(gush.core.ListedThread { id: id.clone(), folder: "/x", agent: .Claude, title: "forged", permission: "Full access" }, 1, 0)
     assert s.threads[own].items.len() == items && s.terms.len() == terms && s.threads[own].title == title
 }
+
+test "one of another computer's projects is picked from what's there" {
+    let s = with_hub()
+    s.live = true
+    s.take_far("hub", .Ready { old: false, level: 99 })
+    s.far[0].asks = []
+    update(mut s, .PlaceOn("hub"))
+    assert s.far[0].asks.any({ a => a is .Find { name, .. } && name.is_empty() }) && !s.joining.near_known
+    s.take_far("hub", .Heard(.Found { name: "", places: [gush.core.FoundFolder { folder: "/h/code/boat" }, gush.core.FoundFolder { folder: "/h/code/tide" }] }))
+    assert s.joining.near_known && s.near_there() == ["/h/code/boat", "/h/code/tide"]
+    update(mut s, .PlaceFolder("TI"))
+    assert s.near_there() == ["/h/code/tide"]
+    s.commands = []
+    update(mut s, .PlaceIt)
+    assert s.commands == [["project", "add", "/h/code/tide", "--on", "hub"]]
+    update(mut s, .PlaceFolder("~/other"))
+    update(mut s, .PlaceIt)
+    assert s.commands.len() == 2 && s.commands[1][2] == "~/other"
+}

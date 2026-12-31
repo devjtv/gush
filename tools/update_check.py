@@ -14,7 +14,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); EXE = ".exe"
 SYSTEM = "windows" if WIN else "mac" if MAC else "linux"; CHIP = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
 NAME = "gush-%s-%s" % (SYSTEM, CHIP); 
 VERSION = re.search(r'VERSION: str = "([\d.]+)"', open(os.path.join(HERE, "core/version.blood"), encoding="utf-8").read())[1]
-LATER = [VERSION[:-1] + str(int(VERSION[-1]) + n) for n in (1, 2)]
+PARTS = lambda v: [int(n) for n in v.split(".")]
+LATER = ["%d.%d.%d" % (*PARTS(VERSION)[:2], PARTS(VERSION)[2] + n) for n in (1, 2)]
 fails, count, files = [], 0, {}
 
 
@@ -62,7 +63,7 @@ def package(version, runs=True):
 
 def release(version, data, **odd):
     d = dict(system=SYSTEM, chip=CHIP, file=NAME + ".tar.gz", size=len(data), sum=hashlib.sha256(data).hexdigest()); d.update(odd)
-    news = [dict(version=v, date="", lines=["News of " + v]) for v in reversed([VERSION] + LATER) if v <= version]
+    news = [dict(version=v, date="", lines=["News of " + v]) for v in reversed([VERSION] + LATER) if PARTS(v) <= PARTS(version)]
     text = json.dumps(dict(version=version, downloads=[d], news=news)).encode()
     files["/latest/download/latest.json"] = files["/download/v%s/latest.json" % version] = text; files["/download/v%s/%s.tar.gz" % (version, NAME)] = data
 
