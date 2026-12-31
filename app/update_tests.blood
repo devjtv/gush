@@ -96,9 +96,15 @@ test "someone who wants to be asked is told once" {
     heard(mut s, next, true)
     s.look_after_updates()
     assert s.commands.is_empty() && s.updates.said is .Some(t) && t.version == next && !t.done
-    s.updates.said = .None
+    // It waits for an answer, and once it's closed there's still a way to it.
+    s.now_ms += 86_400_000
+    assert s.updates.said is .Some(u) && s.now_ms < u.until_ms
+    update(mut s, .NotNow)
+    s.updates.next_ms = s.now_ms + 1000
     s.look_after_updates()
-    assert s.updates.said is .None
+    assert s.updates.said is .None && s.asks_update()
+    update(mut s, .GetUpdate)
+    assert !s.asks_update()
 }
 
 test "one that was built here only says that there's a newer one" {

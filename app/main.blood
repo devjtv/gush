@@ -88,6 +88,12 @@ priv fn pose(mut s: State, screen: str) {
         "holds" => { s.page = .AddProject; s.holds = .Some(("C:\\Sites", 12)) }
         "updated" => { s.updates.mine = ["Gush keeps itself up to date", "Threads show a small sign for what they're doing"]; s.updates.said = .Some(Told { version: gush.core.VERSION, done: true, until_ms: s.now_ms + 60_000 }) }
         "update" => { s.page = .Settings; s.open_row = "news"; s.updates.newest = gush.core.next_version(gush.core.VERSION); s.updates.before = "0.1.9"; s.updates.news = [gush.core.WhatsNew { version: s.updates.newest.clone(), lines: ["Gush keeps itself up to date", "Threads show a small sign for what they're doing, and nothing when they're quiet"] }] }
+        "update-asks" | "update-later" => {
+            s.settings.updates = .AskMe
+            s.updates.can = true
+            s.updates.newest = gush.core.next_version(gush.core.VERSION)
+            if screen == "update-asks" { s.updates.said = .Some(Told { version: s.updates.newest.clone(), done: false, until_ms: s.now_ms + 60_000 }) }
+        }
         "size-said" => { s.settings.size = 130; s.size_said_ms = s.now_ms + 60_000 }
         "many" => { s.many_projects(); s.page = .New; s.over = .Pick; s.picking = .Project }
         "hover-empty" => { s.projects[0].awake = true; for i in 0..s.threads.len() { if s.threads[i].project == 0 { s.threads[i].closed = true; s.threads[i].status = .Idle } } }

@@ -330,6 +330,8 @@ pub enum Msg {
     SetOpens(gush.core.Opens)
     SetUpdates(gush.core.Updates)
     /// Gush itself: look for a newer one, get it, let it take over now, go back, and what's new.
+    /// Closes the question about an update.
+    NotNow
     LookForUpdate
     GetUpdate
     SwitchNow
@@ -745,6 +747,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .SetOpens(o) => s.settings.opens = o
         .SetUpdates(u) => s.settings.updates = u
         .LookForUpdate => s.look_for_update()
+        .NotNow => s.updates.said = .None
         .GetUpdate => { s.updates.said = .None; s.updates.failed = ""; s.swap.now = true; s.get_update() }
         .SwitchNow => { s.swap.now = true; s.swap.again_ms = 0 }
         .GoBack => s.go_back()

@@ -384,6 +384,8 @@ priv fn computers_row(s: State, mut v: ui.View<Msg>) {
             if away > 0 { v.text_box("a", "$away away", .Hug, .Hug, small) }
             v.space()
         }
+        // The question was closed. This is how to come back to it.
+        if s.asks_update() && s.updates.said is .None { tool(s, mut v, "update", "download", "Gush ${s.updates.newest} is out", true, l.ground, .ShowNews) }
         tool(s, mut v, "settings", "settings", "Settings", s.page == .Settings, l.ground, .ShowSettings(.General))
     }
 }

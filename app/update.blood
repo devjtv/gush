@@ -8,6 +8,8 @@ priv const LOOK_EVERY_MS: u64 = 15 * 60_000
 pub const UPDATES_AT: f32 = 700.0
 /// How long it says that something happened.
 priv const TOLD_MS: u64 = 9000
+/// A question stays until it's answered.
+priv const ASKS_MS: u64 = 31_536_000_000
 
 @derive(Copy, Eq)
 pub enum Doing { Nothing, Looking, Getting, GoingBack }
@@ -41,6 +43,9 @@ pub struct Told { pub version: str, pub done: bool, pub until_ms: u64 }
 @derive(std.Json)
 priv struct UpdateHeard { newest: str = "", before: str = "", left: str = "", can: bool = true, news: Vec<gush.core.WhatsNew> = [], mine: Vec<str> = [] }
 
+/// Someone wants to be asked, and hasn't said yes yet.
+pub fn State.asks_update(s: State) -> bool { s.settings.updates == .AskMe && s.has_newer() && s.updates.can && s.updates.doing == .Nothing && !s.is_placed() }
+
 pub fn State.has_newer(s: State) -> bool { gush.core.is_newer(s.updates.newest, gush.core.VERSION) }
 
 /// It's on this computer already, and only waits for its turn.
@@ -59,7 +64,7 @@ pub fn State.look_after_updates(mut s: State) {
         if alone { s.get_update() }
         else if !s.updates.told.contains(newest) {
             s.updates.told.push(newest.clone())
-            s.updates.said = .Some(Told { version: newest, done: false, until_ms: s.now_ms + TOLD_MS * 2 })
+            s.updates.said = .Some(Told { version: newest, done: false, until_ms: s.now_ms + ASKS_MS })
             s.changed = true
         }
         return
@@ -182,7 +187,7 @@ pub fn update_rows(s: State, mut v: ui.View<Msg>, room: f32) {
 /// "Updated to 0.2.4", for a moment, at the top.
 pub fn update_said(s: State, mut v: ui.View<Msg>, w: f32) {
     let l = s.look
-    let on = s.updates.said is .Some(t) && s.now_ms < t.until_ms
+    let on = s.updates.said is .Some(t) && s.now_ms < t.until_ms && (t.done || s.asks_update() || !s.live)
     let seen = std.f32.clamp(v.spring("update-seen", if on { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
     let .Some(t) = s.updates.said else { return }
     if seen < 0.01 { return }
@@ -193,7 +198,7 @@ pub fn update_said(s: State, mut v: ui.View<Msg>, w: f32) {
     v.col("update-said", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOP_H + 60.0 }, align: .Center, pad: ui.Insets { left: SIDE_W, top: TOP_H + 8.0 - 6.0 * (1.0 - seen), right: 0.0, bottom: 0.0 }, style: whole }) { mut v =>
         v.row("box", ui.Box { w: .Hug, h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 5.0, bottom: 0.0 }, style: box }) { mut v =>
             v.text_box("t", if t.done { "Updated to ${t.version}" } else { "Gush ${t.version} is out" }, .Hug, .Hug, text)
-            if t.done { button(l, mut v, "news", "What's new", false, back, .ShowNews) } else { button(l, mut v, "get", "Update now", true, back, .GetUpdate) }
+            if t.done { button(l, mut v, "news", "What's new", false, back, .ShowNews) } else { button(l, mut v, "get", "Update now", true, back, .GetUpdate); tool(s, mut v, "no", "x", "Not now", false, back, .NotNow) }
         }
     }
 }
