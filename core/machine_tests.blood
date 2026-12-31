@@ -1,0 +1,17 @@
+namespace gush.core
+
+test "what a system says about itself is read, whatever is missing" {
+    let m = read_machine("system=Microsoft Windows 11 Pro Insider Preview\r\nchip=AMD Ryzen 9 7900X 12-Core Processor            \r\ncores=24\nmemory=67767214080\nfree=\nnonsense\nup=330442.7\n")
+    assert m.system == "Windows 11 Pro" && m.chip == "AMD Ryzen 9 7900X" && m.cores == 24 && m.memory == 67767214080 && m.memory_free == 0 && m.up == 330442
+    assert read_machine("system=\"Ubuntu 24.04.5 LTS\"").system == "Ubuntu 24.04.5 LTS" && read_machine("") == Machine {}
+}
+
+test "a chip is called what people call it" {
+    assert chip_name("AMD Ryzen 7 7735HS with Radeon Graphics") == "AMD Ryzen 7 7735HS" && chip_name("Apple M3") == "Apple M3"
+    assert chip_name("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz") == "Intel Core i7-9700K"
+}
+
+test "sizes and times are short" {
+    assert size_said(17179869184, true) == "16 GB" && size_said(67767214080, true) == "63 GB" && size_said(1_800_000_000_000, false) == "1.8 TB" && size_said(2_000_000_000_000, false) == "2 TB" && size_said(300_000_000, false) == "300 MB"
+    assert up_said(330442) == "3 days" && up_said(7300) == "2 hours" && up_said(3700) == "an hour" && up_said(20) == "1 minute"
+}

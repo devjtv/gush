@@ -59,6 +59,10 @@ pub struct State {
     pub commands: Vec<Vec<str>> = []
     /// Adding a computer: whether the page is open for it, what's typed, what's going on, and what went wrong.
     pub joining: Joining = Joining {}
+    /// What each computer is made of, by its name, and when that was last asked.
+    pub machines: Map<str, gush.core.Machine> = []
+    pub machines_ms: u64 = 0
+    pub show_join: bool = false
     pub projects: Vec<gush.core.Project> = []
     pub threads: Vec<gush.core.Thread> = []
     pub page: Page = .Threads
@@ -377,6 +381,10 @@ pub enum Msg {
     Join(JoinStep)
     JoinHost(str)
     JoinOffer(str)
+    JoinKind(gush.core.System)
+    /// Goes to the part of the page for adding a computer.
+    JoinHere
+    OnlyOn(str)
     TryComputer(str)
     UpdateComputer(str)
     /// Asks before one goes out of the list. Empty keeps it.
@@ -587,7 +595,11 @@ pub fn update(mut s: State, move msg: Msg) {
             if s.opened.contains((thread, item)) { s.opened.retain({ o => o != (thread, item) }) } else { s.opened.push((thread, item)) }
         }
         .Review(thread) => { for i in 0..s.panes.len() { if s.panes[i] == thread { s.focus = i } }; s.side_open = true; s.tab = .Changes }
-        .ShowPage(p) => { s.page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = false }
+        .JoinKind(k) => s.joining.kind = k
+        .JoinHere => { s.show_join = true; s.joining.placing = ""; s.to_field = true }
+        // Everything of that computer, in the list.
+        .OnlyOn(name) => s.settings.list.filter = gush.core.ListFilter { computers: [move name] }
+        .ShowPage(p) => { if p == .Computers { if s.joining.step == .Closed { s.joining.step = .Typing }; s.machines_ms = 0 }; s.page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = false }
         .ToggleSide => { s.side_open = !s.side_open; s.type_in_shell() }
         .ShowTab(t) => { s.tab = t; s.asking = .None; s.type_in_shell() }
         .OpenTab(t) => { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
@@ -628,8 +640,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .AddFound(at) => s.choose_candidate(at)
         .NewIn(at) => { s.projects[at].awake = true; s.fresh.project = at; s.page = .New; s.over = .None }
         .Join(step) => match step {
-            .Closed => s.joining = Joining {}
-            .Typing => { s.joining = Joining { step: .Typing }; s.to_field = true }
+            .Closed | .Typing => { s.joining = Joining { step: if step == .Typing || s.page == .Computers { .Typing } else { .Closed }, offers: s.joining.offers.clone(), read: s.joining.read, kind: s.joining.kind }; s.to_field = true }
             .Looking => s.join_computer(false)
             .Copying => s.join_computer(true)
             .Bare => {}
@@ -1051,7 +1062,10 @@ pub fn State.field_id(s: State) -> ui.Id {
         else if s.naming_thread is .Some(_) { parts.child("panes").child("pane${s.focus}").child("body").child("head${s.shown()}").child("name") }
         else { box_id(parts.child("panes").child("pane${s.focus}").child("body").child("write")) }
         .AddProject => parts.child("add").child("mid").child("box").child("line").child("text")
-        .Computers => if s.joining.step == .Typing { parts.child("board").child("join-place").child("join").child("line").child("host") } else if !s.joining.placing.is_empty() { parts.child("board").child("all").child("c-${s.joining.placing}").child("place").child("line").child("folder") } else { ui.Id.none() }
+        .Computers => {
+            let all = parts.child("board").child("all")
+            if !s.joining.placing.is_empty() { all.child("c-${s.joining.placing}").child("place").child("line").child("folder") } else if s.joining.step == .Typing { all.child("join").child("line").child("host") } else { ui.Id.none() }
+        }
         .SiteSettings | .Settings | .Welcome => ui.Id.none()
     }
 }

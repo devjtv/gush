@@ -1,0 +1,65 @@
+/// What a computer is made of, and how much of it is in use.
+namespace gush.core
+
+@derive(Eq, std.Show, std.Json)
+pub struct Machine {
+    /// "Windows 11 Pro", "macOS 27.2", "Ubuntu 24.04.5 LTS".
+    pub system: str = ""
+    pub chip: str = ""
+    pub cores: u64 = 0
+    /// In bytes, like everything here. 0 when it isn't known.
+    pub memory: u64 = 0
+    pub memory_free: u64 = 0
+    pub disk: u64 = 0
+    pub disk_free: u64 = 0
+    /// How many seconds ago it was started.
+    pub up: u64 = 0
+}
+
+/// Reads what `gush.engine` lets the system's own tools say: a name and a value on every line.
+pub fn read_machine(said: str) -> Machine {
+    let m = Machine {}
+    for raw in said.lines() {
+        let line = raw.trim()
+        let at = line.find("=") ?? continue
+        let value = line[at + 1..line.len()].trim().replace("\"", "")
+        let n = (try std.text.parse_u64(value.split(".")[0])).ok() ?? 0
+        match line[0..at] {
+            "system" => m.system = value.replace("Microsoft ", "").replace(" Insider Preview", "").trim().clone()
+            "chip" => m.chip = chip_name(value)
+            "cores" => m.cores = n
+            "memory" => m.memory = n
+            "free" => m.memory_free = n
+            "disk" => m.disk = n
+            "room" => m.disk_free = n
+            "up" => m.up = n
+            _ => {}
+        }
+    }
+    m
+}
+
+/// A chip's name without what its maker adds to it: "AMD Ryzen 9 7900X 12-Core Processor" is an "AMD Ryzen 9 7900X".
+pub fn chip_name(name: str) -> str {
+    let n = name.replace("(R)", "").replace("(TM)", "").replace("(tm)", "")
+    for end in [" with ", " @ ", " CPU"] { if (try n.find(end)) is .Ok(i) { n = n[0..i].clone() } }
+    let out: Vec<str> = []
+    for w in n.split(" ") { if !w.is_empty() && w != "Processor" && !w.ends_with("-Core") { out.push(w.clone()) } }
+    std.text.join(out, " ")
+}
+
+/// "16 GB", "1.8 TB". Memory counts in 1024s and disks in 1000s, as systems and makers do.
+pub fn size_said(bytes: u64, memory: bool) -> str {
+    let k: u64 = if memory { 1024 } else { 1000 }
+    let gb = k * k * k
+    if bytes >= gb * k { let tenths = bytes * 10 / (gb * k); return if tenths % 10 == 0 || tenths >= 100 { "${tenths / 10} TB" } else { "${tenths / 10}.${tenths % 10} TB" } }
+    if bytes >= gb { return "${(bytes + gb / 2) / gb} GB" }
+    "${bytes / (k * k)} MB"
+}
+
+/// "3 days", "5 hours".
+pub fn up_said(seconds: u64) -> str {
+    if seconds >= 172_800 { return "${seconds / 86400} days" }
+    if seconds >= 7200 { return "${seconds / 3600} hours" }
+    if seconds >= 3600 { "an hour" } else { counted(std.num.max(1, seconds / 60), "minute") }
+}

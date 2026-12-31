@@ -70,6 +70,7 @@ pub fn Session.ask(mut s: Session, message: ToEngine) {
         // Old by the time there's a connection. The window asks again.
         .Past { .. } => if s.ready && s.level >= 9 { s.put(message) },
         .Files { .. } | .Skills { .. } => if s.ready && s.level >= 16 { s.put(message) },
+        .Machine => if s.ready && s.level >= 20 { s.put(message) },
         .Find { .. } | .Fetch { .. } => if s.ready && s.level >= 19 { s.put(message) },
         .Computer { .. } => if s.ready && s.level >= 17 { s.put(message) },
         .Account { .. } => if s.ready && s.level >= 10 { s.put(message) },
@@ -134,7 +135,7 @@ pub fn Session.take(mut s: Session, bytes: [u8]) -> Vec<FromEngine> {
                 if says is .Ended { .. } { s.remember(thread, kind, .Close) }
                 news.push(message.clone())
             },
-            .Found { .. } | .Fetched { .. } | .HandOver { .. } | .Status { .. } | .Repo { .. } | .Models { .. } | .Project { .. } | .Logo { .. } | .Past { .. } | .Files { .. } | .Skills { .. } | .Computer { .. } | .Account { .. } | .AccountSays { .. } | .Picture { .. } | .List { .. } => news.push(message.clone()),
+            .Machine { .. } | .Found { .. } | .Fetched { .. } | .HandOver { .. } | .Status { .. } | .Repo { .. } | .Models { .. } | .Project { .. } | .Logo { .. } | .Past { .. } | .Files { .. } | .Skills { .. } | .Computer { .. } | .Account { .. } | .AccountSays { .. } | .Picture { .. } | .List { .. } => news.push(message.clone()),
         }
     }
     news

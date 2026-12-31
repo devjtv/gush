@@ -304,3 +304,24 @@ test "a thread on another computer shows how full the plan there is" {
     s.page = .Settings
     assert s.usage() is .Some(m) && m.who == "me" && s.usage_on() == 0
 }
+
+test "every computer is asked what it's made of while someone looks" {
+    let s = with_hub()
+    s.live = true
+    s.take_far("hub", .Ready { old: false, level: 99 })
+    s.asks = []
+    s.far[0].asks = []
+    s.look_at_machines()
+    assert s.asks.is_empty()
+    update(mut s, .ShowPage(.Computers))
+    s.look_at_machines()
+    s.look_at_machines()
+    assert s.asks.filter({ a => a is .Machine }).len() == 1 && s.far[0].asks.filter({ a => a is .Machine }).len() == 1 && s.joining.step == .Typing
+    s.take_far("hub", .Heard(.Machine { about: gush.core.Machine { chip: "Fast one" } }))
+    assert (s.machines.get("hub") ?? gush.core.Machine {}).chip == "Fast one" && !s.machines.contains(s.computers[0].name)
+}
+
+test "the steps for a new computer fit both ends" {
+    assert join_steps(.Linux, .Windows, "me@box")[1].types.contains("ssh me@box") && join_steps(.Linux, .Mac, "")[1].types == "ssh-copy-id name@address"
+    assert join_steps(.Windows, .Mac, "me@box")[0].types.contains("OpenSSH.Server") && join_steps(.Mac, .Linux, "x")[0].types.is_empty()
+}

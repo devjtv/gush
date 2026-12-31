@@ -20,7 +20,7 @@ const MADE: [str; 7] = ["node_modules", "target", "dist", "build", "vendor", "__
 fn files_task(jobs: std.sync.Channel<FilesJob>, done: std.sync.Channel<FilesDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let .Ok(j) = jobs.try_recv() else { return }
     if j.seek is .Some(s) {
-        let says = match s { .Find { name, address, near } => find_project(j, name, address, near), .Fetch { name, address, folder } => fetch_project(j, name, address, folder) }
+        let says = match s { .Find { name, address, near } => find_project(j, name, address, near), .Fetch { name, address, folder } => fetch_project(j, name, address, folder), .Machine => gush.link.FromEngine.Machine { about: ask_machine(j) } }
         let _ = done.send(.Project { conn: j.conn, says })
         waker.wake()
         return

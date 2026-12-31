@@ -61,7 +61,15 @@ priv fn pose(mut s: State, screen: str) {
         "one-agent" => { s.with_agents(1); update(mut s, .NewIn(0)); update(mut s, .Pick(.Model)) }
         "no-agents" => { s.with_agents(0); s.page = .Welcome; s.step = 1 }
         "search-add" => { s.page = .AddProject; update(mut s, .Move { down: true }); s.threads[1].title = "Can you look at the images in this project's theme and tell me what each of them is for"; update(mut s, .ToggleSearch); for _ in 0..4 { update(mut s, .Move { down: true }) } }
-        "computers" => s.page = .Computers
+        "computers" | "computers-join" | "computers-end" => {
+            s.page = .Computers
+            s.joining = Joining { step: .Typing, offers: ["render-box", "old-laptop", "studio-nas"], kind: if screen == "computers-end" { .Windows } else { .Linux }, host: if screen == "computers-join" { "sam@render-box" } else { "" } }
+            s.updates.newest = gush.core.VERSION.clone()
+            s.far[0].version = gush.core.VERSION.clone()
+            s.machines.insert("This PC", gush.core.Machine { system: "Windows 11 Pro", chip: "AMD Ryzen 9 7900X", cores: 24, memory: 68_719_476_736, memory_free: 34_828_660_736, disk: 2_000_000_000_000, disk_free: 412_000_000_000, up: 330_442 })
+            s.machines.insert("studio-server", gush.core.Machine { system: "Ubuntu 24.04.5 LTS", chip: "AMD Ryzen 7 7735HS", cores: 16, memory: 30_209_716_224, memory_free: 21_233_971_200, disk: 1_000_000_000_000, disk_free: 41_000_000_000, up: 1_348_254 })
+            if screen == "computers-end" { for i in 1..s.computers.len() { s.computers[i].gone = true } }
+        }
         "looks" => { s.page = .Computers; s.look_of = .Some("This PC"); s.computers[1].look = gush.core.ComputerLook { system: "ubuntu" } }
         "site" => { s.side_open = true; s.tab = .Site }
         "deploy" => { s.side_open = true; s.tab = .Site; s.env = 1; s.asking = .Some(.Deploy) }

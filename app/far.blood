@@ -161,6 +161,7 @@ pub fn State.take_far(mut s: State, on: str, news: FarNews) {
             .Logo { logo } => { let mine = logo.clone(); mine.folder = "$on:${logo.folder}"; s.new_logos.push(mine) }
             .Past { list } => { let mine = list.clone(); mine.folder = "$on:${list.folder}"; s.take_past(mine) }
             .Files { list } => s.take_files(on, list)
+            .Machine { about } => s.machines.insert(s.computers[at].name.clone(), about.clone())
             .Found { name, places, into, .. } => s.found_project(at, name, places, into)
             .Fetched { name, folder, why } => s.fetched_project(at, name, folder, why)
             .Skills { list } => s.take_skills(on, list)
@@ -314,6 +315,8 @@ pub struct Joining {
     pub placing: str = ""
     pub folder: str = ""
     pub placed: str = ""
+    /// The system of the computer the steps are for.
+    pub kind: gush.core.System = .Linux
 }
 
 /// Asks ssh for the computer. `put` also puts Gush there.
@@ -348,7 +351,7 @@ pub fn State.command_ran(mut s: State, words: Vec<str>, good: bool, said: str) {
     match words[1] {
         "add" => {
             if s.joining.step == .Closed || s.joining.host.trim() != words[2] { return }
-            if good { s.joining = Joining { offers: s.joining.offers.clone() }; return }
+            if good { s.joining = Joining { step: if s.page == .Computers { .Typing } else { .Closed }, offers: s.joining.offers.clone(), read: true, kind: s.joining.kind }; return }
             // It got there, and only Gush is missing.
             if s.joining.step == .Looking && said.contains("--install") { s.joining.step = .Bare; return }
             s.joining.step = .Typing

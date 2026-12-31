@@ -190,6 +190,7 @@ pub fn State.hear(mut s: State, news: Vec<gush.link.FromEngine>) {
             .Logo { logo } => s.new_logos.push(logo.clone())
             .Past { list } => s.take_past(list)
             .Files { list } => s.take_files("", list)
+            .Machine { about } => s.machines.insert(s.computers[0].name.clone(), about.clone())
             .Found { name, places, into, .. } => s.found_project(0, name, places, into)
             .Fetched { name, folder, why } => s.fetched_project(0, name, folder, why)
             .Skills { list } => s.take_skills("", list)
@@ -224,6 +225,7 @@ pub fn State.settle(mut s: State) {
         if s.threads[i].turn_ms > 0 && s.threads[i].status == .Working { s.threads[i].ran = gush.core.span(s.now_ms - std.num.min(s.now_ms, s.threads[i].turn_ms)) }
     }
     s.look_after_toasts()
+    s.look_at_machines()
     s.fit_computer()
     s.look_after_projects()
     s.look_after_accounts()

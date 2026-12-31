@@ -1238,6 +1238,11 @@ priv fn files(p: Place) -> str needs { Everything } fails { Wrong } {
     let looked = std.sys.Clock.now() + 5 * SECOND
     while w.looks.len() < 4 && std.sys.Clock.now() < looked { w.look(SECOND / 50) }
     make_sure(w.looks.len() == 4 && !w.looks[0].system.is_empty() && w.looks[0].icon.is_empty() && w.looks[1].icon == gush.core.OWN_PICTURE && !w.looks[1].picture.is_empty() && w.looks[2].icon == "pc-rack" && w.looks[2].picture.is_empty() && w.looks[3] == w.looks[2], "the computer looks like ${w.looks.len()} things")?
+    w.client.ask(.Machine)
+    let machine: Option<gush.core.Machine> = .None
+    let until = std.sys.Clock.now() + 25 * SECOND
+    while machine is .None && std.sys.Clock.now() < until { for m in w.client.wait(SECOND / 20) { if m is .Machine { about } { machine = .Some(about.clone()) } } }
+    make_sure(machine is .Some(m) && !m.system.is_empty() && !m.chip.is_empty() && m.cores > 0 && m.memory > m.memory_free && m.memory_free > 0 && m.disk > m.disk_free && m.disk_free > 0 && m.up > 0, "the computer is made of $machine")?
     // An agent that can be asked, one that can't, and what's kept for the next time.
     for (a, want) in [(gush.core.Agent.Claude, "/tide /timetable-check"), (.Codex, "$$tide $$timetable-check"), (.OpenCode, "")] {
         w.skills = []

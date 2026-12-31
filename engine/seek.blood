@@ -4,6 +4,8 @@ namespace gush.engine
 enum Seek {
     Find { name: str, address: str, near: Vec<str> }
     Fetch { name: str, address: str, folder: str }
+    /// What this computer is made of.
+    Machine
 }
 
 /// Looking may take this long and see this many folders, no deeper than this under where people keep projects.

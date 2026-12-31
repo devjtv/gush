@@ -488,6 +488,7 @@ fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) nee
             h.say(conn, .Picture { thread: thread.clone(), name: name.clone(), data })
         },
         .Computer { ask } => h.ask_computer(conn, ask),
+        .Machine => h.want_machine(conn),
         .Account { ask } => h.ask_account<T>(conn, ask, std.sys.Clock.now()),
         .HandOver { notes } => h.want_handover(conn, notes),
         .Shutdown => {

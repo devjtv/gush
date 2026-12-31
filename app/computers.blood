@@ -1,86 +1,38 @@
-/// Every computer, and what's running on each.
+/// Every computer: what it's made of, what runs there, and how to add another one.
 namespace gush
 
-/// A column narrower than this isn't worth reading, so then they go under each other.
-priv const COLUMN_W: f32 = 240.0
+/// The page is no wider than this, so a line never gets long to follow.
+priv const BOARD_W: f32 = 940.0
+priv const CARD_IN: f32 = 18.0
+priv const LOOK_AGAIN_MS: u64 = 15_000
+/// Threads shown for one computer. The rest is one click away.
+priv const SOME: u64 = 4
+
+/// Asks every computer what it's made of, now and then, for as long as someone looks at them.
+pub fn State.look_at_machines(mut s: State) {
+    if !s.live || s.page != .Computers || (s.machines_ms > 0 && s.now_ms < s.machines_ms + LOOK_AGAIN_MS) { return }
+    s.machines_ms = std.num.max(1, s.now_ms)
+    for c in s.known_computers() { if s.computers[c].away.is_empty() { s.ask_on(c, .Machine) } }
+}
+
+pub fn board_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("board").child("all") }
 
 pub fn computers(s: State, mut v: ui.View<Msg>, width: f32) {
     let l = s.look
     let bg = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
-    let title = v.style(ink(14.0, TEXT_BOLD, l.ink))
-    let gap = v.style(ui.Style { bg: .Some(l.line) })
     let all = s.known_computers()
-    let n = std.num.max(1, all.len()).to_f32()
-    let each = (width - 28.0 - (n - 1.0) * 25.0) / n
+    let wide = std.num.min(BOARD_W, width - 44.0)
+    let side = std.num.max(22.0, (width - wide) / 2.0)
     v.col("board", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: bg }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, gap: 8.0, pad: ui.Insets { left: 22.0, top: 0.0, right: 12.0 + caption_w(), bottom: 0.0 } }) { mut v =>
-            v.text_box("t", "Computers", .Hug, .Hug, title)
+        v.row("head", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, pad: ui.Insets { left: 22.0, top: 0.0, right: 12.0 + caption_w(), bottom: 0.0 } }) { mut v =>
+            v.text_box("t", "Computers", .Hug, .Hug, v.style(ink(14.0, TEXT_BOLD, l.ink)))
             v.space()
-            if s.joining.step == .Closed { button(l, mut v, "add", "Add a computer", false, l.sheet, .Join(.Typing)) }
+            button(l, mut v, "add", "Add a computer", false, l.sheet, .JoinHere)
+            v.spacer("e", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
         }
-        join_card(s, mut v, width)
-        if each < COLUMN_W {
-            v.scroll("all", ui.Box { h: .Fill, gap: 22.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 20.0 } }) { mut v =>
-                for c in all { computer(s, mut v, c, width - 28.0) }
-            }
-        } else {
-            v.row("all", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 20.0 } }) { mut v =>
-                for i in 0..all.len() {
-                    if i > 0 { v.rect("g$i", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: gap }) }
-                    computer(s, mut v, all[i], each)
-                }
-            }
-        }
-    }
-}
-
-/// Adding one: its name for ssh, then whether to put Gush there.
-priv fn join_card(s: State, mut v: ui.View<Msg>, width: f32) {
-    let j = s.joining
-    if j.step == .Closed { return }
-    let l = s.look
-    let busy = j.step == .Looking || j.step == .Copying
-    let wide = std.num.min(640.0, width - 44.0)
-    let host = j.host.trim().clone()
-    let quiet = v.style(ink(13.0, TEXT, l.quiet))
-    v.row("join-place", ui.Box { h: .Hug, pad: ui.Insets { left: 22.0, top: 6.0, right: 22.0, bottom: 14.0 } }) { mut v =>
-        v.col("join", ui.Box { w: .Fixed { pt: wide }, style: v.style(arrives(ui.Style { bg: .Some(l.raised), radius: 14.0, border_w: 1.0, border: .Some(l.line) })) }) { mut v =>
-            v.row("line", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 11.0, bottom: 0.0 } }) { mut v =>
-                if j.step == .Typing {
-                    let field = v.style(ui.Style { font: ui.Font.sized(14.0, TEXT), color: .Some(if j.host.is_empty() { l.faint } else { l.ink }), bg: .Some(l.raised), pad: ui.Insets.xy(1.0, 0.0) })
-                    v.field("host", "A name from your ssh settings, or user@address", j.host, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move text => .JoinHost(move text) }
-                    v.key(.Enter, ui.Mods {}, .Join(.Looking))
-                    v.on_key(.Escape, ui.Mods {}, .Join(.Closed))
-                } else {
-                    v.text_box("h", fit(mut v, host, ui.Font.sized(14.0, TEXT_MEDIUM), wide - 260.0), .Hug, .Hug, v.style(ink(14.0, TEXT_MEDIUM, l.ink)))
-                    v.text_box("w", match j.step { .Looking => "Getting there…", .Copying => "Putting Gush there…", _ => "answers" }, .Hug, .Hug, quiet)
-                    v.space()
-                }
-                button(l, mut v, "no", "Cancel", false, l.raised, .Join(.Closed))
-                if j.step == .Typing && !host.is_empty() { button(l, mut v, "go", "Add", true, l.raised, .Join(.Looking)) }
-                if j.step == .Bare { button(l, mut v, "put", "Put Gush there", true, l.raised, .Join(.Copying)) }
-            }
-            if j.step == .Bare {
-                v.row("about", ui.Box { pad: ui.Insets { left: 17.0, top: 0.0, right: 17.0, bottom: 14.0 } }) { mut v =>
-                    paragraph(l, mut v, "t", "Gush isn't on it yet. It goes in your own folder there, about 5 MB, and needs no administrator. Agents there use the logins they already have.", wide - 34.0, 13.0, 19.0, TEXT, l.quiet)
-                }
-            }
-            if !j.trouble.is_empty() && !busy {
-                v.row("trouble", ui.Box { pad: ui.Insets { left: 17.0, top: 0.0, right: 17.0, bottom: 14.0 } }) { mut v => paragraph(l, mut v, "t", j.trouble, wide - 34.0, 13.0, 19.0, TEXT, l.failed) }
-            }
-            let left = [o.clone() for o in j.offers if !s.computers.any({ c => !c.gone && c.host == o }) && (host.is_empty() || std.text.ascii_lower_str(o).contains(std.text.ascii_lower_str(host))) && o != host]
-            if j.step == .Typing && !left.is_empty() {
-                v.col("offers", ui.Box { pad: ui.Insets { left: 7.0, top: 0.0, right: 7.0, bottom: 7.0 } }) { mut v =>
-                    for i in 0..std.num.min(left.len(), 6) {
-                        v.row("o-${left[i]}", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.raised, 0.06)) }) }) { mut v =>
-                            v.on_click(.JoinOffer(left[i].clone()))
-                            v.describe_label("Add ${left[i]}")
-                            icon(s, mut v, "i", "server", .Quiet)
-                            v.text_box("t", left[i], .Hug, .Hug, v.style(ink(13.5, TEXT_MEDIUM, l.ink)))
-                        }
-                    }
-                }
-            }
+        v.scroll("all", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { left: side, top: 12.0, right: side, bottom: 28.0 } }) { mut v =>
+            for c in all { computer(s, mut v, c, wide) }
+            join_card(s, mut v, wide)
         }
     }
 }
@@ -89,94 +41,292 @@ priv fn computer(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
     let l = s.look
     let c = s.computers[at]
     let away = !c.away.is_empty()
-    let name = v.style(ink(16.0, TEXT_BOLD, if away { l.quiet } else { l.ink }))
-    let small = v.style(ink(12.5, TEXT, l.faint))
     let key = "c-${c.name}"
     let over = v.hover_within(v.scope_id().child(key))
     let leaving = s.joining.leaving == c.name
     let busy = s.joining.busy == c.name
-    v.col(key, ui.Box { w: .Fixed { pt: width }, gap: 2.0 }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 7.0, pad: ui.Insets { left: 1.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+    let room = width - 2.0 * CARD_IN
+    let about = s.machines.get(c.name) ?? gush.core.Machine {}
+    let version = s.version_on(at)
+    v.col(key, ui.Box { w: .Fixed { pt: width }, gap: 14.0, pad: ui.Insets.all(CARD_IN), style: v.style(ui.Style { bg: .Some(l.raised), radius: 14.0, border_w: 1.0, border: .Some(l.line) }) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 13.0 }) { mut v =>
             // It keeps its own icon, so it has to be there to get another.
             let can = !away && !c.old
             let open = s.look_of == .Some(c.name.clone())
-            let face = v.style(ui.Style { radius: 8.0, bg: if open { .Some(l.tint(l.sheet, 0.10)) } else { .None }, hover_bg: if can { .Some(l.tint(l.sheet, 0.08)) } else { .None } })
-            v.row("face", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: face }) { mut v =>
+            let face = v.style(ui.Style { radius: 11.0, bg: .Some(l.tint(l.raised, if open { 0.14 } else { 0.06 })), hover_bg: if can { .Some(l.tint(l.raised, 0.12)) } else { .None } })
+            v.row("face", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: face }) { mut v =>
                 if can { v.on_click(.ShowLooks(c.name.clone())); v.describe_label("Change the icon of ${c.name}") }
-                icon(s, mut v, "i", computer_icon(c), if away { .Faint } else { .Ink })
+                s.art.icon(mut v, "i", computer_icon(c), if away { .Faint } else { .Ink }, 22.0)
             }
-            v.text_box("n", fit(mut v, c.name, ui.Font.sized(16.0, TEXT_BOLD), width - 80.0), .Hug, .Hug, name)
-            v.space()
-            if at > 0 && over && !leaving && !busy { tool(s, mut v, "out", "x", "Take it out of the list", false, l.sheet, .LeaveComputer(c.name.clone())) }
-        }
-        if s.look_of == .Some(c.name.clone()) && !away && !c.old { look_picker(s, mut v, at, width) }
-        let version = s.version_on(at)
-        let said = if away { c.away.clone() } else if version.is_empty() { doing(s, at) } else { "${doing(s, at)}, Gush $version" }
-        v.row("state", ui.Box { pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 2.0 } }) { mut v => paragraph(l, mut v, "s", said, width - 16.0, 12.5, 18.0, TEXT, l.faint) }
-        let who = s.agents_on(at)
-        if !away && !who.is_empty() { v.row("who", ui.Box { pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 2.0 } }) { mut v => v.text("w", fit(mut v, who, ui.Font.sized(12.5, TEXT), width - 16.0), small) } }
-        if leaving {
-            v.col("leave", ui.Box { gap: 9.0, pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 4.0 } }) { mut v =>
-                paragraph(l, mut v, "q", "Take it out of the list? Gush and its agents there go on as they were.", width - 16.0, 13.0, 19.0, TEXT, l.ink)
-                v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, gap: 8.0 }) { mut v =>
-                    button(l, mut v, "yes", "Take it out", true, l.sheet, .DropComputer(c.name.clone()))
-                    button(l, mut v, "no", "Keep it", false, l.sheet, .LeaveComputer(""))
+            v.col("words", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.row("one", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center, gap: 9.0 }) { mut v =>
+                    v.text_box("n", fit(mut v, c.name, ui.Font.sized(16.0, TEXT_BOLD), room - 380.0), .Hug, .Hug, v.style(ink(16.0, TEXT_BOLD, if away { l.quiet } else { l.ink })))
+                    if c.here { v.text_box("h", "You're here", .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+                }
+                let state = if away { c.away.clone() } else { doing(s, at) }
+                v.row("two", ui.Box { h: .Fixed { pt: 18.0 }, align: .Center, gap: 7.0 }) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { radius: 3.5, bg: .Some(if away { l.faint } else { l.finished }) }) })
+                    v.text_box("s", fit(mut v, if away { state } else { "Connected. $state" }, ui.Font.sized(13.0, TEXT), room - 330.0), .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
                 }
             }
-        } else if busy {
-            v.row("busy", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v => v.text("t", "Putting this Gush there…", v.style(ink(13.0, TEXT, l.quiet))) }
-        } else if c.old && !away {
-            v.col("old", ui.Box { gap: 9.0, pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 4.0 } }) { mut v =>
-                paragraph(l, mut v, "q", "An older Gush runs there, so not everything works.", width - 16.0, 13.0, 19.0, TEXT, l.ink)
-                v.row("do", ui.Box { h: .Fixed { pt: 32.0 } }) { mut v => button(l, mut v, "now", "Update it", true, l.sheet, .UpdateComputer(c.name.clone())) }
-            }
-        } else if away && at > 0 {
-            v.row("try", ui.Box { pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 4.0 } }) { mut v => button(l, mut v, "now", "Try now", false, l.sheet, .TryComputer(c.name.clone())) }
+            if at > 0 && over && !leaving && !busy { tool(s, mut v, "out", "x", "Take it out of the list", false, l.raised, .LeaveComputer(c.name.clone())) }
+            if away && at > 0 { button(l, mut v, "try", "Try now", false, l.raised, .TryComputer(c.name.clone())) }
+            else if at > 0 && !leaving && !busy && s.joining.placing != c.name { button(l, mut v, "place-it", "Add a project there", false, l.raised, .PlaceOn(c.name.clone())) }
         }
-        if at > 0 && !away && !leaving && !busy { add_there(s, mut v, c, width) }
-        v.spacer("sp", .Fill, .Fixed { pt: 8.0 })
-        for want in [gush.core.Status.NeedsYou, gush.core.Status.Failed, gush.core.Status.Finished, gush.core.Status.Working, gush.core.Status.Idle] {
-            for i in 0..s.threads.len() {
-                if s.threads[i].computer == at && s.threads[i].status == want && !s.threads[i].closed { running(s, mut v, i, width, away) }
+        if s.look_of == .Some(c.name.clone()) && !away && !c.old { look_picker(s, mut v, at, room) }
+        if leaving {
+            v.row("leave", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: BUTTON_GAP }) { mut v =>
+                v.text_box("q", "Take it out of the list? Gush and its agents there go on as they were.", .Hug, .Hug, v.style(ink(13.0, TEXT, l.ink)))
+                v.space()
+                button(l, mut v, "no", "Keep it", false, l.raised, .LeaveComputer(""))
+                button(l, mut v, "yes", "Take it out", true, l.raised, .DropComputer(c.name.clone()))
+            }
+        } else if busy { v.text("busy", "Putting this Gush there…", v.style(ink(13.0, TEXT, l.quiet))) }
+        else if c.old && !away {
+            v.row("old", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
+                v.text_box("q", "An older Gush runs there, so not everything works.", .Hug, .Hug, v.style(ink(13.0, TEXT, l.ink)))
+                v.space()
+                button(l, mut v, "now", "Update it", true, l.raised, .UpdateComputer(c.name.clone()))
             }
         }
+        if s.joining.placing == c.name { add_there(s, mut v, c, room) }
+        if !away { facts(s, mut v, about, version, room) }
+        let who: Vec<gush.core.Agent> = [x.agent for x in s.lists_on(at) if !x.models.is_empty()]
+        if !away && !who.is_empty() { agent_chips(s, mut v, who, room) }
+        its_threads(s, mut v, at, room, away)
+    }
+}
+
+/// One thing about a computer: what it is, its value, and for memory and disk how much of it is taken.
+priv struct Fact { what: str, value: str, more: str = "", full: Option<f32> = .None }
+
+priv fn share(all: u64, free: u64) -> Option<f32> { if all == 0 || free > all { .None } else { .Some((all - free).to_f32() / all.to_f32()) } }
+
+priv fn facts(s: State, mut v: ui.View<Msg>, m: gush.core.Machine, version: str, room: f32) {
+    let l = s.look
+    let all: Vec<Fact> = []
+    // Known at once, so it's first and nothing moves when the rest comes in.
+    if !version.is_empty() { all.push(Fact { what: "Gush", value: version.clone(), more: if s.updates.newest.is_empty() { "" } else if gush.core.is_newer(s.updates.newest, version) { "${s.updates.newest} is out" } else { "Up to date" } }) }
+    if !m.system.is_empty() { all.push(Fact { what: "System", value: m.system.clone(), more: if m.up > 0 { "On for ${gush.core.up_said(m.up)}" } else { "" } }) }
+    if !m.chip.is_empty() { all.push(Fact { what: "Chip", value: m.chip.clone(), more: if m.cores > 0 { "${m.cores} CPU threads" } else { "" } }) }
+    if m.memory > 0 { all.push(Fact { what: "Memory", value: gush.core.size_said(m.memory, true), more: if m.memory_free > 0 { "${gush.core.size_said(m.memory_free, true)} free" } else { "" }, full: share(m.memory, m.memory_free) }) }
+    if m.disk > 0 { all.push(Fact { what: "Disk", value: gush.core.size_said(m.disk, false), more: "${gush.core.size_said(m.disk_free, false)} free", full: share(m.disk, m.disk_free) }) }
+    if all.is_empty() { return }
+    let across: u64 = if room >= 720.0 { 5 } else { 3 }
+    let each = (room - (across - 1).to_f32() * 16.0) / across.to_f32()
+    let n: u64 = 0
+    while n < all.len() {
+        v.row("facts$n", ui.Box { h: .Fixed { pt: 62.0 }, gap: 16.0 }) { mut v =>
+            for i in n..std.num.min(n + across, all.len()) {
+                let f = all[i]
+                v.col("f$i", ui.Box { w: .Fixed { pt: each }, gap: 2.0 }) { mut v =>
+                    v.text_box("w", f.what, .Hug, .Hug, v.style(ink(12.0, TEXT, l.faint)))
+                    v.text_box("v", fit(mut v, f.value, ui.Font.sized(13.5, TEXT_MEDIUM), each), .Hug, .Hug, v.style(ink(13.5, TEXT_MEDIUM, l.ink)))
+                    v.text_box("m", fit(mut v, f.more, ui.Font.sized(12.0, TEXT), each), .Hug, .Hug, v.style(ink(12.0, TEXT, l.quiet)))
+                    if f.full is .Some(k) {
+                        let bar = std.num.min(each, 130.0)
+                        let to = std.f32.clamp(v.spring("full", k, MOVE), 0.0, 1.0) * bar
+                        v.row("bar", ui.Box { w: .Fixed { pt: bar }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.tint(l.raised, 0.10)), radius: 2.0, clip_children: true }) }) { mut v =>
+                            v.rect("u", ui.Box { w: .Fixed { pt: to }, h: .Fill, style: v.style(ui.Style { bg: .Some(if k > 0.92 { l.needs } else { l.quiet }) }) })
+                        }
+                    }
+                }
+            }
+        }
+        n += across
+    }
+}
+
+priv fn agent_chips(s: State, mut v: ui.View<Msg>, who: Vec<gush.core.Agent>, room: f32) {
+    let l = s.look
+    let font = ui.Font.sized(12.5, TEXT_MEDIUM)
+    let rows: Vec<Vec<gush.core.Agent>> = [[]]
+    let left = room
+    for a in who {
+        let w = v.measure_text(a.title(), font) + 46.0
+        if w > left { rows.push([]); left = room }
+        rows[rows.len() - 1].push(a)
+        left -= w
+    }
+    v.col("who", ui.Box { gap: 6.0 }) { mut v =>
+        for r in 0..rows.len() { v.row("r$r", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0 }) { mut v =>
+            for a in rows[r] {
+                v.row("a-${a.title()}", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { bg: .Some(l.tint(l.raised, 0.05)), radius: 8.0 }) }) { mut v =>
+                    s.art.icon(mut v, "i", agent_icon(a), .Quiet, 15.0)
+                    v.text_box("t", a.title(), .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.quiet)))
+                }
+            }
+        } }
+    }
+}
+
+priv fn its_threads(s: State, mut v: ui.View<Msg>, at: u64, room: f32, away: bool) {
+    let l = s.look
+    let rows: Vec<u64> = []
+    for want in [gush.core.Status.NeedsYou, .Failed, .Finished, .Working, .Idle] { for i in 0..s.threads.len() { if s.threads[i].computer == at && s.threads[i].status == want && !s.threads[i].closed { rows.push(i) } } }
+    if rows.is_empty() { return }
+    let across: u64 = if room >= 640.0 { 2 } else { 1 }
+    let each = (room - (across - 1).to_f32() * 8.0) / across.to_f32()
+    let some = std.num.min(rows.len(), SOME)
+    v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+    v.col("threads", ui.Box { gap: 2.0 }) { mut v =>
+        let n: u64 = 0
+        while n < some {
+            v.row("r$n", ui.Box { h: .Fixed { pt: 52.0 }, gap: 8.0 }) { mut v => for i in n..std.num.min(n + across, some) { running(s, mut v, rows[i], each, away) } }
+            n += across
+        }
+        if rows.len() > some { v.row("more", ui.Box { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => quiet_button(l, mut v, "b", "Show all ${rows.len()} in the list", .OnlyOn(s.computers[at].name.clone())) } }
     }
 }
 
 /// Adding a project that's on that computer.
 priv fn add_there(s: State, mut v: ui.View<Msg>, c: gush.core.Computer, width: f32) {
     let l = s.look
-    if s.joining.placing != c.name {
-        v.row("place", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 0.0 } }) { mut v => quiet_button(l, mut v, "add", "Add a project there", .PlaceOn(c.name.clone())) }
-        return
-    }
     let text = s.joining.folder
-    v.col("place", ui.Box { gap: 6.0, pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 4.0 } }) { mut v =>
-        let box = v.style(ui.Style { bg: .Some(l.raised), radius: 9.0, border_w: 1.0, border: .Some(l.line) })
-        v.row("line", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 5.0, bottom: 0.0 }, style: box }) { mut v =>
-            let field = v.style(ui.Style { font: ui.Font.sized(13.5, TEXT), color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(l.raised), pad: ui.Insets.xy(1.0, 0.0) })
+    let back = l.tint(l.raised, 0.05)
+    v.col("place", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("line", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 5.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(back), radius: 9.0 }) }) { mut v =>
+            let field = v.style(ui.Style { font: ui.Font.sized(13.5, TEXT), color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(back), pad: ui.Insets.xy(1.0, 0.0) })
             v.field("folder", if c.system == .Windows { "Its folder there" } else { "Its folder there, such as ~/code/ferry" }, text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move typed => .PlaceFolder(move typed) }
             v.key(.Enter, ui.Mods {}, .PlaceIt)
             v.on_key(.Escape, ui.Mods {}, .PlaceOn(""))
-            if text.trim().is_empty() { button(l, mut v, "no", "Cancel", false, l.raised, .PlaceOn("")) } else { button(l, mut v, "go", "Add", true, l.raised, .PlaceIt) }
+            button(l, mut v, "no", "Cancel", false, back, .PlaceOn(""))
+            if !text.trim().is_empty() { button(l, mut v, "go", "Add", true, back, .PlaceIt) }
         }
         if !s.joining.placed.is_empty() { paragraph(l, mut v, "why", s.joining.placed, width - 24.0, 13.0, 19.0, TEXT, l.failed) }
     }
 }
 
-/// "Claude Code, Oh My Pi": the agents that can be used there.
-priv fn State.agents_on(s: State, at: u64) -> str { std.text.join([l.agent.title() for l in s.lists_on(at) if !l.models.is_empty()], ", ") }
+priv const KINDS: [gush.core.System; 3] = [.Windows, .Mac, .Linux]
+
+/// One thing to do, and what to type for it.
+struct Step { says: str, types: str = "", more: str = "" }
+
+/// How a computer of this kind gets ready, for someone who sits at `here`. `who` is what they'd type to reach it.
+fn join_steps(kind: gush.core.System, here: gush.core.System, who: str) -> Vec<Step> {
+    let them = if who.is_empty() { "name@address" } else { who.clone() }
+    let let_in = if kind == .Windows { Step { says: "Let this computer in without a password", more: "Put the key from here (the .pub file in your .ssh folder) on a line in .ssh\\authorized_keys there. For an account with administrator rights that's C:\\ProgramData\\ssh\\administrators_authorized_keys." } }
+        else if here == .Windows { Step { says: "Let this computer in without a password, by running this here", types: "type $$env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh $them \"mkdir -p .ssh; cat >> .ssh/authorized_keys\"", more: "No key here yet? Run ssh-keygen first, and press Enter at every question." } }
+        else { Step { says: "Let this computer in without a password, by running this here", types: "ssh-copy-id $them", more: "No key here yet? Run ssh-keygen first, and press Enter at every question." } }
+    let open = match kind {
+        .Windows => Step { says: "Turn on ssh there, in PowerShell as administrator", types: "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Set-Service sshd -StartupType Automatic; Start-Service sshd" }
+        .Mac => Step { says: "Turn on ssh there", more: "In System Settings, open General, then Sharing, and switch on Remote Login." }
+        .Linux => Step { says: "Turn on ssh there, if it isn't on already", types: "sudo apt install openssh-server", more: "Servers nearly always have it. Other systems than Ubuntu and Debian have their own word for apt." }
+    }
+    [open, let_in]
+}
+
+/// Adding one: how it gets ready, its name for ssh, then whether to put Gush there.
+priv fn join_card(s: State, mut v: ui.View<Msg>, width: f32) {
+    let j = s.joining
+    let l = s.look
+    let busy = j.step == .Looking || j.step == .Copying
+    let typing = j.step == .Typing || j.step == .Closed
+    let host = j.host.trim().clone()
+    let room = width - 2.0 * CARD_IN
+    let quiet = v.style(ink(13.0, TEXT, l.quiet))
+    v.col("join", ui.Box { w: .Fixed { pt: width }, gap: 14.0, pad: ui.Insets.all(CARD_IN), style: v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(l.line) }) }) { mut v =>
+        v.col("title", ui.Box { gap: 4.0 }) { mut v =>
+            v.text("t", "Add a computer", v.style(ink(16.0, TEXT_BOLD, l.ink)))
+            paragraph(l, mut v, "p", "Any computer you can reach with ssh works: a desktop, a laptop or a server. Agents run over there, with the logins they have there, and you talk to them from here.", room, 13.0, 19.0, TEXT, l.quiet)
+        }
+        let back = l.tint(l.sheet, 0.05)
+        v.row("line", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 7.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(back), radius: 10.0 }) }) { mut v =>
+            if typing {
+                let field = v.style(ui.Style { font: ui.Font.sized(14.0, TEXT), color: .Some(if j.host.is_empty() { l.faint } else { l.ink }), bg: .Some(back), pad: ui.Insets.xy(1.0, 0.0) })
+                v.field("host", "name@address, or a name from your ssh settings", j.host, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move text => .JoinHost(move text) }
+                v.key(.Enter, ui.Mods {}, .Join(.Looking))
+                v.on_key(.Escape, ui.Mods {}, .Join(.Closed))
+                if !host.is_empty() { button(l, mut v, "go", "Add", true, back, .Join(.Looking)) }
+            } else {
+                v.text_box("h", fit(mut v, host, ui.Font.sized(14.0, TEXT_MEDIUM), room - 330.0), .Hug, .Hug, v.style(ink(14.0, TEXT_MEDIUM, l.ink)))
+                v.text_box("w", match j.step { .Looking => "Getting there…", .Copying => "Putting Gush there…", _ => "answers" }, .Hug, .Hug, quiet)
+                v.space()
+                button(l, mut v, "no", "Cancel", false, back, .Join(.Closed))
+                if j.step == .Bare { button(l, mut v, "put", "Put Gush there", true, back, .Join(.Copying)) }
+            }
+        }
+        if j.step == .Bare { paragraph(l, mut v, "about", "Gush isn't on it yet. It goes in your own folder there, about 5 MB, and needs no administrator.", room, 13.0, 19.0, TEXT, l.quiet) }
+        if !j.trouble.is_empty() && !busy { paragraph(l, mut v, "trouble", j.trouble, room, 13.0, 19.0, TEXT, l.failed) }
+        let left = [o.clone() for o in j.offers if !s.computers.any({ c => !c.gone && c.host == o }) && (host.is_empty() || std.text.ascii_lower_str(o).contains(std.text.ascii_lower_str(host))) && o != host]
+        if typing && !left.is_empty() { offers(s, mut v, left, room) }
+        if typing { how_to(s, mut v, host, room) }
+    }
+}
+
+/// Computers that ssh knows here already.
+priv fn offers(s: State, mut v: ui.View<Msg>, left: Vec<str>, room: f32) {
+    let l = s.look
+    v.col("offers", ui.Box { gap: 7.0 }) { mut v =>
+        v.text("t", "From your ssh settings", v.style(ink(12.5, TEXT, l.faint)))
+        v.row("all", ui.Box { h: .Fixed { pt: 32.0 }, gap: 6.0 }) { mut v =>
+            let used: f32 = 0.0
+            for i in 0..left.len() {
+                let w = v.measure_text(left[i], ui.Font.sized(13.0, TEXT_MEDIUM)) + 45.0
+                used += w + 6.0
+                // More of them come with typing.
+                if used > room { break }
+                v.row("o-${left[i]}", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 32.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(l.tint(l.sheet, 0.05)), hover_bg: .Some(l.tint(l.sheet, 0.10)) }) }) { mut v =>
+                    v.on_click(.JoinOffer(left[i].clone()))
+                    v.describe_label("Add ${left[i]}")
+                    icon(s, mut v, "i", "server", .Quiet)
+                    v.text_box("t", left[i], .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.ink)))
+                }
+            }
+        }
+    }
+}
+
+priv fn how_to(s: State, mut v: ui.View<Msg>, host: str, room: f32) {
+    let l = s.look
+    let kind = s.joining.kind
+    v.rect("line2", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+    v.row("which", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center }) { mut v =>
+        v.text_box("t", "Not set up for ssh yet? It's a", .Hug, .Hug, v.style(ink(13.5, TEXT_MEDIUM, l.ink)))
+        v.spacer("g", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 })
+        let at: u64 = match kind { .Windows => 0, .Mac => 1, .Linux => 2 }
+        choices(l, mut v, "kind", ["Windows PC", "Mac", "Linux"], at) { i => .JoinKind(KINDS[i]) }
+    }
+    let steps = join_steps(kind, s.computers[0].system, host)
+    for i in 0..steps.len() {
+        let step = steps[i]
+        v.row("step$i", ui.Box { gap: 12.0 }) { mut v =>
+            v.row("n", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.09)), radius: 11.0 }) }) { mut v => v.text_box("t", "${i + 1}", .Hug, .Hug, v.style(ink(12.0, TEXT_MEDIUM, l.quiet))) }
+            v.col("what", ui.Box { w: .Fixed { pt: room - 34.0 }, gap: 6.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text("s", step.says, v.style(ink(13.5, TEXT_MEDIUM, l.ink)))
+                if !step.types.is_empty() { typed_line(s, mut v, step.types, room - 34.0) }
+                if !step.more.is_empty() { paragraph(l, mut v, "m", step.more, room - 34.0, 12.5, 18.0, TEXT, l.quiet) }
+            }
+        }
+    }
+    paragraph(l, mut v, "last", "Then type its address above. If it isn't at home with you, an app like Tailscale on both makes its name work from anywhere.", room, 12.5, 18.0, TEXT, l.quiet)
+}
+
+/// A command to run somewhere, with a button that copies all of it.
+priv fn typed_line(s: State, mut v: ui.View<Msg>, text: str, wide: f32) {
+    let l = s.look
+    let done = s.just_copied == text
+    v.row("types", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 5.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 8.0 }) }) { mut v =>
+        v.text_box("t", fit(mut v, text, ui.Font.sized(12.5, CODE), wide - 56.0), .Hug, .Hug, v.style(ink(12.5, CODE, l.ink)))
+        v.space()
+        v.row("copy", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.10)) }) }) { mut v =>
+            v.on_click(.CopyText(text.clone()))
+            v.describe_label(if done { "Copied" } else { "Copy this" })
+            icon(s, mut v, "i", if done { "check" } else { "copy" }, .Quiet)
+        }
+    }
+}
 
 priv fn running(s: State, mut v: ui.View<Msg>, at: u64, width: f32, away: bool) {
     let l = s.look
     let t = s.threads[at]
-    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)), opacity: if away { 0.6 } else { 1.0 } })
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.raised, 0.06)), opacity: if away { 0.6 } else { 1.0 } })
     let font = ui.Font.sized(13.5, TEXT_MEDIUM)
     let title = v.style(ui.Style { font, color: .Some(l.ink) })
     let small = v.style(ink(12.5, TEXT, l.faint))
     let said = fit(mut v, t.title, font, width - 43.0)
     let place = fit(mut v, "${s.projects[t.project].name}, ${t.agent.title()}", ui.Font.sized(12.5, TEXT), width - 43.0)
-    v.row("t$at", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(7.0, 0.0), style: row }) { mut v =>
+    v.row("t$at", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 52.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(7.0, 0.0), style: row }) { mut v =>
         v.on_click(.Open(at))
         mark(s, mut v, "m", if away { .Idle } else { t.status }, 32.0)
         v.col("w", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>

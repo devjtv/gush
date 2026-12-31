@@ -13,8 +13,8 @@ pub const VERSION: u64 = 1
 /// 9 added past chats, 10 accounts and how full their plans are, 11 the list of projects and threads, 12 agents that start agents, 13 a project's own
 /// picture, 14 the pictures agents look at, and 16 a project's files
 /// and what an agent's messages can start with, 17 what its computer looks like, 18 one engine taking over from another,
-/// and 19 finding a project another computer has.
-pub const LEVEL: u64 = 19
+/// 19 finding a project another computer has, and 20 what its computer is made of.
+pub const LEVEL: u64 = 20
 
 /// The longest line either side accepts. The engine keeps every entry well under it.
 pub const MAX_LINE: u64 = 8_388_608
@@ -53,6 +53,8 @@ pub enum ToEngine {
     Find { name: str, address: str = "" }
     /// Uses `folder` for it, or clones the project into it when there's nothing.
     Fetch { name: str, address: str = "", folder: str }
+    /// Asks what the engine's computer is made of, and how much of it is in use.
+    Machine
     /// Ends every agent, then the engine.
     Shutdown
     /// From a new engine that wants to go on where this one is. `notes` says which kind it can read.
@@ -95,6 +97,8 @@ pub enum FromEngine {
     Found { name: str, address: str = "", places: Vec<gush.core.FoundFolder> = [], into: str = "" }
     /// Where it is now, or why not.
     Fetched { name: str, folder: str = "", why: str = "" }
+    /// Only for the window that asked.
+    Machine { about: gush.core.Machine }
     /// Why it can't right now, or nothing: everything is written down, and the engine is on its way out.
     HandOver { why: str }
 }

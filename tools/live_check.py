@@ -454,10 +454,10 @@ def far(shot, click, hover, text, key):
         chats.append(1); time.sleep(3.5); shot("j9-back-again"); hub["run"]("engine", "stop"); return
     chats.append(1); click(90, -26, 0.8); shot("j1-computers"); click(-225, 22, 0.9); shot("j2-adding")
     text("nowhere"); key(0x0D, 2.5); shot("j3-no-such"); key(0x1B, 0.4); click(-225, 22, 0.6)
-    text("bare"); key(0x0D, 3.0); shot("j4-bare"); click(783, 77, 0.6)
+    text("bare"); key(0x0D, 3.0); shot("j4-bare"); click(1150, 384, 0.6)
     subprocess.run([engine, "computer", "add", "hub"], capture_output=True); time.sleep(5); shot("j5-added")
     there = [t for t in kept()["threads"] if t.get("on") == "hub"]; (len(there) == 1 and there[0]["title"] == "Started over there") or fails.append("its thread isn't here: %r" % kept()["threads"])
-    os.makedirs(os.path.join(os.environ["PRETEND_HOSTS"], "hub", "code", "pier")); click(945, 146, 0.6); text("~/code/peir"); key(0x0D, 1.5); shot("j5-wrong-folder"); key(0x08); key(0x08); key(0x08); text("ier"); key(0x0D, 2.0); shot("j5-placed")
+    os.makedirs(os.path.join(os.environ["PRETEND_HOSTS"], "hub", "code", "pier")); click(1246, 307, 0.6); text("~/code/peir"); key(0x0D, 1.5); shot("j5-wrong-folder"); key(0x08); key(0x08); key(0x08); text("ier"); key(0x0D, 2.0); shot("j5-placed")
     any(p["name"] == "pier" and p.get("on") == "hub" for p in kept()["projects"]) or fails.append("the project wasn't added there: %r" % kept()["projects"])
     click(130, 115, 1.2); shot("j6-opened"); text("and from here"); key(0x0D, 2.0); shot("j7-answered"); "you said: and from here" in said() or fails.append("it didn't get there: " + said())
     # Cut in the middle of an answer. What's written meanwhile arrives once it's back.

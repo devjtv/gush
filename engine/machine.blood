@@ -1,0 +1,27 @@
+/// Asks the system what this computer is made of. Nothing is kept: it's asked again whenever someone looks.
+namespace gush.engine
+
+priv const MACHINE_NS: u64 = 20_000_000_000
+
+/// Each says `name=value` lines, for `gush.core.read_machine`.
+priv const ON_LINUX: str = "echo \"system=$$(. /etc/os-release 2>/dev/null; echo \"$$PRETTY_NAME\")\"; echo \"chip=$$(grep -m1 -E '^(model name|Model)' /proc/cpuinfo | cut -d: -f2-)\"; echo \"cores=$$(grep -c ^processor /proc/cpuinfo)\"; awk '/^MemTotal/{printf \"memory=%.0f\\n\",$$2*1024} /^MemAvailable/{printf \"free=%.0f\\n\",$$2*1024}' /proc/meminfo; df -Pk \"$$HOME\" | awk 'NR==2{printf \"disk=%.0f\\nroom=%.0f\\n\",$$2*1024,$$4*1024}'; echo \"up=$$(cut -d' ' -f1 /proc/uptime)\""
+priv const ON_MAC: str = "echo \"system=macOS $$(sw_vers -productVersion)\"; echo \"chip=$$(sysctl -n machdep.cpu.brand_string)\"; echo \"cores=$$(sysctl -n hw.logicalcpu)\"; echo \"memory=$$(sysctl -n hw.memsize)\"; vm_stat | awk '/page size of/{p=$$8} /^Pages (free|inactive|speculative|purgeable)/{gsub(/\\./,\"\",$$NF); n+=$$NF} END{printf \"free=%.0f\\n\",n*p}'; df -Pk \"$$HOME\" | awk 'NR==2{printf \"disk=%.0f\\nroom=%.0f\\n\",$$2*1024,$$4*1024}'; b=$$(sysctl -n kern.boottime | sed 's/.*{ sec = \\([0-9]*\\).*/\\1/'); echo \"up=$$(($$(date +%s)-b))\""
+priv const ON_WINDOWS: str = "$$o=Get-CimInstance Win32_OperatingSystem; $$c=@(Get-CimInstance Win32_Processor)[0]; $$d=Get-CimInstance Win32_LogicalDisk | Where-Object DeviceID -eq $$env:SystemDrive; Write-Output ('system='+$$o.Caption) ('chip='+$$c.Name) ('cores='+$$c.NumberOfLogicalProcessors) ('memory='+([int64]$$o.TotalVisibleMemorySize*1024)) ('free='+([int64]$$o.FreePhysicalMemory*1024)) ('disk='+$$d.Size) ('room='+$$d.FreeSpace) ('up='+[int64]((Get-Date)-$$o.LastBootUpTime).TotalSeconds)"
+
+fn ask_machine(j: FilesJob) -> gush.core.Machine needs { std.sys.Process } {
+    let on_mac = std.os.target() is .MacOs
+    let cmd = std.sys.command(if on_windows() { "${env_value(j.env, "SystemRoot")}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" } else { "/bin/sh" })
+    cmd.args = if on_windows() { ["-NoProfile", "-NonInteractive", "-Command", ON_WINDOWS] } else { ["-c", if on_mac { ON_MAC } else { ON_LINUX }] }
+    cmd.cwd = j.data.clone()
+    cmd.env = .Some(j.env.clone())
+    cmd.timeout_ns = MACHINE_NS
+    match try std.sys.run_bytes(cmd, 65536) {
+        .Ok(o) => gush.core.read_machine(std.text.from_utf8_lossy(o.stdout.view_of()))
+        .Err(_) => gush.core.Machine {}
+    }
+}
+
+fn Hub.want_machine(mut h: Hub, conn: u64) {
+    if h.finds.any({ f => f.conn == conn && f.seek is .Some(s) && s is .Machine }) { return }
+    h.finds.push(FilesJob { folder: "", conn, env: h.env.clone(), data: h.data.clone(), seek: .Some(Seek.Machine) })
+}

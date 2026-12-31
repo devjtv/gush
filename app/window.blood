@@ -102,6 +102,7 @@ fn keep_in_view(mut w: ui.Scene<Msg>, mut s: State, mut talks: Vec<Talk>) {
         }
         s.swap.settings_down = w.eph.scroll_of(id)
     }
+    if s.show_join { s.show_join = false; if s.page == .Computers && w.scroll_range_of(board_id()) is .Some(range) { glide(mut w, board_id(), range.most, range.most, false) } }
     if s.page == .Threads {
         let seen: Vec<Talk> = []
         let up: Vec<(str, f32)> = []
