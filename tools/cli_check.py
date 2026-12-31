@@ -198,7 +198,7 @@ def computers():
     if os.name == "nt": run("engine", "stop", "--on", "hub"); return
     # A newer one goes there only whole, and doesn't cut off an agent.
     old = os.path.join(far, ".local", "bin", "gush"); new = open(old, "rb").read() + b"\0"; os.remove(old); open(old, "wb").write(new); os.chmod(old, 0o755)
-    run("new", "--on", "hub", "--bg", "count 60 50"); r = run("computer", "update", "hub"); ok("update while an agent works", r[0] == 0 and "still working" in r[2], r)
+    run("new", "--on", "hub", "--bg", "count 60 50"); r = run("computer", "update", "hub"); ok("update while an agent works", r[0] == 0 and "Updated hub" in r[1] and "still working" not in r[2], r)
     r = run("wait", "hub/t4"); ok("which goes on", r[0] == 0 and "w60" in r[1], r)
     r = run("computer", "rm", "hub"); ok("rm", r[0] == 0, r)
     r = run("read", "hub/t2"); ok("then it's unknown", r[0] == 1, r)

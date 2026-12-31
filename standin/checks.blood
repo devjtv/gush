@@ -84,7 +84,7 @@ fn line(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") 
 
 priv fn run_one(at: u64, folder: str) -> str needs { Everything } fails { Wrong } {
     let base = gush.link.join(std.sys.Fs.resolve(folder) ?? folder.clone(), "$at-${std.sys.Clock.now() % 100_000_000}")
-    let p = Place { own: std.sys.Process.self_path() ?? "", data: gush.link.join(base, "data"), work: gush.link.join(base, "work ü") }
+    let p = Place { own: std.sys.Process.self_path() ?? "", data: gush.link.join(gush.link.join(base, "tom"), "data"), work: gush.link.join(base, "work ü") }
     std.sys.Fs.make_dir_all(p.work) catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't make ${p.work}" } }
     let started = try gush.engine.start_engine(p.own, p.data)
     if started is .Err(e) { fail Wrong { what: e.why.clone() } }

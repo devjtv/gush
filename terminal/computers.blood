@@ -49,7 +49,7 @@ priv fn is_number(word: str) -> bool {
 /// Runs the command on the computer it names, if it names one.
 fn run_there() -> Option<u8> needs { Everything } fails { Wrong } {
     let args = std.os.args()
-    if args.is_empty() || args[0] == "connect" || args[0] == "tools" || args[0] == "serve" { return .None }
+    if args.is_empty() || args[0] == "connect" || args[0] == "tools" || args[0] == "serve" || args[0] == gush.engine.HOLD { return .None }
     if !args.any({ a => a.starts_with("--on") || a.contains("/t") }) { return .None }
     let data = data_folder()?
     let all = gush.link.read_computers(data)
