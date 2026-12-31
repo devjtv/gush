@@ -42,7 +42,6 @@ priv fn computer(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
     let c = s.computers[at]
     let away = !c.away.is_empty()
     let key = "c-${c.name}"
-    let over = v.hover_within(v.scope_id().child(key))
     let leaving = s.joining.leaving == c.name
     let busy = s.joining.busy == c.name
     let room = width - 2.0 * CARD_IN
@@ -69,7 +68,7 @@ priv fn computer(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
                     v.text_box("s", fit(mut v, if away { state } else { "Connected. $state" }, ui.Font.sized(13.0, TEXT), room - 330.0), .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
                 }
             }
-            if at > 0 && over && !leaving && !busy { tool(s, mut v, "out", "x", "Take it out of the list", false, l.raised, .LeaveComputer(c.name.clone())) }
+            if at > 0 && !leaving && !busy { tool(s, mut v, "out", "x", "Take it out of the list", false, l.raised, .LeaveComputer(c.name.clone())) }
             if away && at > 0 { button(l, mut v, "try", "Try now", false, l.raised, .TryComputer(c.name.clone())) }
             else if at > 0 && !leaving && !busy && s.joining.placing != c.name { button(l, mut v, "place-it", "Add a project there", false, l.raised, .PlaceOn(c.name.clone())) }
         }

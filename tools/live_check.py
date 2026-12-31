@@ -136,6 +136,9 @@ def work():
         def click(x, y, wait=0.45, right=False):
             if x < 0: x += W / sc
             if y < 0: y += H / sc
+            # Posted clicks skip the question every real one begins with: is this a button, or a place to drag the window by?
+            p = w.POINT(int(x * sc), int(y * sc)); u.ClientToScreen(hwnd, c.byref(p))
+            u.SendMessageW(hwnd, 0x84, 0, (p.y & 0xFFFF) << 16 | (p.x & 0xFFFF)) == 2 and fails.append("a click at %d, %d would drag the window" % (x, y))
             u.PostMessageW(hwnd, 0x200, 0, at(x, y)); time.sleep(0.05); u.PostMessageW(hwnd, 0x204 if right else 0x201, 2 if right else 1, at(x, y)); time.sleep(0.04); u.PostMessageW(hwnd, 0x205 if right else 0x202, 0, at(x, y)); time.sleep(wait)
         def drag(x, y, x2, y2):
             if x < 0: x += W / sc; x2 += W / sc
@@ -460,6 +463,8 @@ def far(shot, click, hover, text, key):
     there = [t for t in kept()["threads"] if t.get("on") == "hub"]; (len(there) == 1 and there[0]["title"] == "Started over there") or fails.append("its thread isn't here: %r" % kept()["threads"])
     os.makedirs(os.path.join(os.environ["PRETEND_HOSTS"], "hub", "code", "pier")); click(1246, 307, 0.6); text("~/code/peir"); key(0x0D, 1.5); shot("j5-wrong-folder"); key(0x08); key(0x08); key(0x08); text("ier"); key(0x0D, 2.0); shot("j5-placed")
     any(p["name"] == "pier" and p.get("on") == "hub" for p in kept()["projects"]) or fails.append("the project wasn't added there: %r" % kept()["projects"])
+    # Taking a computer out asks first, and the cross is there without looking for it.
+    a = shot("j5-before-out"); click(1147, 307, 0.6); hover(700, 700); b = shot("j5-asks-out"); a != b or fails.append("the cross did nothing"); json.load(open(os.path.join(os.environ["GUSH_DATA"], "computers.json"), encoding="utf-8")) or fails.append("it was taken out without asking")
     click(130, 115, 1.2); shot("j6-opened"); text("and from here"); key(0x0D, 2.0); shot("j7-answered"); "you said: and from here" in said() or fails.append("it didn't get there: " + said())
     # Cut in the middle of an answer. What's written meanwhile arrives once it's back.
     text("count 80 50"); key(0x0D, 1.5)

@@ -13,9 +13,13 @@ pub extern service TitleBar {
     fn set(hwnd: Option<WinHandle>, height: f32, flags: u32, @ptr buttons: Option<[f32]>, count: u32) -> u32 = "blood_win_set_titlebar"
 }
 
+/// How far from its right edge the list's buttons begin: as many as `sidebar` puts there.
+priv const LIST_TOOLS_W: f32 = 3.0 * 34.0 + 10.0
+
 /// Where the top strip has buttons, as x, y, width, height.
 pub fn strip_buttons(s: State, w: f32) -> Vec<f32> {
-    let out: Vec<f32> = [SIDE_W - 76.0, 0.0, 76.0, TOP_H]
+    // Sort and filter, Search, and New thread.
+    let out: Vec<f32> = [SIDE_W - LIST_TOOLS_W, 0.0, LIST_TOOLS_W, TOP_H]
     if s.over != .None { return [0.0, 0.0, w, TOP_H] }
     if s.page == .Computers { for n in [w - CAPTION_W - 170.0, 0.0, 170.0, TOP_H] { out.push(n) } }
     if s.page == .SiteSettings || s.page == .Settings { for n in [w - CAPTION_W - 50.0, 0.0, 50.0, TOP_H] { out.push(n) } }
