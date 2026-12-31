@@ -2,39 +2,117 @@
 /// they can't disagree.
 namespace gush
 
-/// The narrowest a conversation can be and still read well.
+/// The narrowest a conversation can be and still read well, and the lowest.
 pub const PANE_MIN: f32 = 360.0
+pub const PANE_LOW: f32 = 260.0
 /// The narrowest the right side can be.
 pub const PANEL_MIN: f32 = 340.0
 /// Under the message box.
 pub const WRITE_LOW: f32 = 18.0
 
-@derive(Copy)
+/// Where a chat is in the window. `pane` is its number in `State.panes`, or `NEW_ONE` for the thread that hasn't begun.
+@derive(Copy, Eq, std.Show)
+pub struct Area { pub pane: u64, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// A line between two parts that can be dragged: the one after a column or, with `row`, the one under a part of it.
+@derive(Copy, Eq, std.Show)
+pub struct Line { pub column: u64, pub row: Option<u64>, pub x: f32, pub y: f32, pub long: f32 }
+
 pub struct Layout {
     /// The right side, or 0 when it's closed.
     pub panel: f32
-    /// The first thread shown, and how many beside each other.
-    pub first: u64
-    pub count: u64
-    /// The width of each.
-    pub each: f32
+    pub places: Vec<Area> = []
+    pub lines: Vec<Line> = []
+    /// Where the chats begin, and how much room they have together.
+    pub top: f32 = 0.0
+    pub wide: f32 = 0.0
+    pub high: f32 = 0.0
 }
 
-pub fn State.layout(s: State, w: f32) -> Layout {
+/// Chats are on screen: also while a new thread is being written beside them.
+pub fn State.shows_chats(s: State) -> bool { !s.panes.is_empty() && (s.page == .Threads || s.page == .New && s.fresh_side is .Some(_)) }
+
+/// The number of the message box for a new thread. Beside other chats it comes after theirs.
+pub fn State.fresh_box(s: State) -> u64 { if s.page == .New && s.shows_chats() { s.panes.len() } else { 0 } }
+
+/// What's in the tab in front, with the new thread where it will be.
+fn State.front_tab(s: State) -> gush.core.BoardTab {
+    let t = gush.core.tab_of(s.panes, s.focus)
+    if s.board_at(s.board) is .Some(i) && s.boards[i].at < s.boards[i].tabs.len() {
+        let kept = s.boards[i].tabs[s.boards[i].at]
+        if kept.threads() == s.panes { t = kept.clone(); t.at = s.focus }
+    }
+    if s.page == .New && s.fresh_side is .Some(side) { let _ = t.place(NEW_ONE, s.focus, side) }
+    t
+}
+
+/// Whether all of it can be read in this much room.
+priv fn fits(t: gush.core.BoardTab, wide: f32, high: f32) -> bool {
+    t.columns.len().to_f32() * PANE_MIN <= wide + 0.5 && !t.columns.any({ c => c.parts.len() > 1 && c.parts.len().to_f32() * PANE_LOW > high + 0.5 })
+}
+
+/// Whether another one can go beside or below part `at`.
+pub fn State.can_split(s: State, at: u64, side: gush.core.Edge, thread: u64) -> bool {
+    if s.page != .Threads || at >= s.panes.len() { return false }
+    let t = s.front_tab()
+    let lay = s.layout(if s.win_w < 1.0 { 1440.0 } else { s.win_w })
+    t.place(thread, at, side) && (side == .Middle || fits(t, lay.wide, lay.high))
+}
+
+priv fn State.number_of(s: State, thread: u64) -> u64 { if thread == NEW_ONE { NEW_ONE } else { s.panes.find_index({ p => p == thread }) ?? 0 } }
+
+/// Without `h` it's for a window as high as this one.
+pub fn State.layout(s: State, w: f32, h: f32 = 0.0) -> Layout {
+    let high = if h >= 1.0 { h } else if s.win_h >= 1.0 { s.win_h } else { 900.0 }
     let room = w - SIDE_W
-    let panel = if s.page == .Threads && s.side_open && !s.panes.is_empty() { s.panel_w(w) } else { 0.0 }
-    let left = room - panel
-    let fits = (left / PANE_MIN).to_u64()
-    let count = std.num.min(s.panes.len(), if panel == room { 0 } else { std.num.max(1, fits) })
-    let first = if s.focus >= count && count > 0 { s.focus + 1 - count } else { 0 }
-    Layout { panel, first, count, each: if count == 0 { 0.0 } else { left / count.to_f32() } }
+    let panel = if s.shows_chats() && s.side_open { s.panel_w(w) } else { 0.0 }
+    let top = if s.strip_on() { TOP_H } else { 0.0 }
+    let lay = Layout { panel, top, wide: room - panel, high: high - top }
+    if panel == room || !s.shows_chats() { return lay }
+    let t = s.front_tab()
+    let all = t.threads()
+    // When there isn't room for all of them, the one you're in has all of it.
+    if !fits(t, lay.wide, lay.high) {
+        lay.places.push(Area { pane: s.number_of(all[std.num.min(t.at, all.len() - 1)]), x: SIDE_W, y: top, w: lay.wide, h: lay.high })
+        return lay
+    }
+    let x = SIDE_W
+    let i: u64 = 0
+    let widths = gush.core.sizes([c.share for c in t.columns], lay.wide, PANE_MIN)
+    for c in 0..t.columns.len() {
+        let y = top
+        let heights = gush.core.sizes([p.share for p in t.columns[c].parts], lay.high, PANE_LOW)
+        for r in 0..heights.len() {
+            lay.places.push(Area { pane: s.number_of(all[i]), x, y, w: widths[c], h: heights[r] })
+            y += heights[r]
+            i += 1
+            if r + 1 < heights.len() { lay.lines.push(Line { column: c, row: .Some(r), x, y, long: widths[c] }) }
+        }
+        x += widths[c]
+        if c + 1 < widths.len() { lay.lines.push(Line { column: c, row: .None, x, y: top, long: lay.high }) }
+    }
+    lay
+}
+
+pub fn Layout.of(l: Layout, pane: u64) -> Option<Area> { for p in l.places { if p.pane == pane { return .Some(p) } }; .None }
+
+/// Where the message box of a chat is, or the one for a new thread: menus go by this.
+pub fn State.box_place(s: State, w: f32, h: f32, side: u64) -> Area {
+    let whole = Area { pane: side, x: SIDE_W, y: 0.0, w: w - SIDE_W, h }
+    if s.page == .New && !s.shows_chats() { return whole }
+    let lay = s.layout(w, h)
+    if s.page == .New { return if lay.of(NEW_ONE) is .Some(p) { Area { y: p.y + TOP_H, h: p.h - TOP_H, ..p } } else { whole } }
+    lay.of(side) ?? whole
 }
 
 /// How wide the right side is when it's open. In a small window it takes the conversation's place.
 pub fn State.panel_w(s: State, w: f32) -> f32 {
     let room = w - SIDE_W
     if room - PANEL_MIN < PANE_MIN { return room }
-    std.f32.clamp(s.wide, PANEL_MIN, std.num.max(PANEL_MIN, room - PANE_MIN))
+    // It gives way to chats beside each other as long as it can.
+    let n = if s.shows_chats() { s.front_tab().columns.len().to_f32() } else { 1.0 }
+    let most = if room - n * PANE_MIN >= PANEL_MIN { room - n * PANE_MIN } else { room - PANE_MIN }
+    std.f32.clamp(s.wide, PANEL_MIN, std.num.max(PANEL_MIN, most))
 }
 
 pub fn read_w(width: f32) -> f32 { std.num.min(READ_W, width - 48.0) }

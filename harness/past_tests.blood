@@ -42,3 +42,12 @@ test "Claude Code's folder for a project" {
     let .Some(p) = past_place(.Claude, "C:\\Users\\sam\\my.site ü") else { assert false; return }
     assert p.exact && p.folder == ".claude/projects/C--Users-sam-my-site--"
 }
+
+test "the last message says how old a chat is, whatever was noted after it" {
+    let said = "{\"type\":\"user\",\"timestamp\":\"2026-12-01T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Go\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:09Z\",\"message\":{\"role\":\"assistant\",\"content\":[]}}\n"
+    let notes = "{\"type\":\"user\",\"isMeta\":true,\"timestamp\":\"2026-12-09T10:00:00Z\"}\n{\"type\":\"system\",\"timestamp\":\"2026-12-09T10:00:00Z\"}\n{\"type\":\"mode\"}\n"
+    assert last_said("$said$notes") == when("2026-12-01T10:00:09Z") && last_said(said) > 0
+    // The first line can be cut off, and a part without any message says so.
+    assert last_said("p\":\"2026-12-01T11:00:00Z\"}\n$said") == when("2026-12-01T10:00:09Z")
+    assert last_said(notes) == 0 && last_said("") == 0 && last_said("\n\n{\"type\":\"user\",\"timestamp\":\"soon\"}") == 0
+}

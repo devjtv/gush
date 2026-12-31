@@ -86,6 +86,27 @@ pub fn read_past(agent: gush.core.Agent, name: str, head: str, tail: str) -> Opt
     .Some(c)
 }
 
+/// When somebody last said or did something, or 0 when this part of the file doesn't say. A chat that's left open gets notes of the
+/// agent's own at its end for as long as it's open, so when the file was saved says nothing.
+pub fn last_said(text: str) -> u64 {
+    let end = text.len()
+    let all = std.bytes.of_str(text)
+    while end > 0 {
+        let from = if std.bytes.rfind_byte(all.view_of()[0..end], 10) is .Some(i) { i + 1 } else { 0 }
+        let line = text[from..end]
+        if line.contains("\"timestamp\"") && (line.contains("\"type\":\"user\"") || line.contains("\"type\":\"assistant\"") || line.contains("\"type\":\"message\"")) {
+            let v = value_of(line)
+            let kind = text_at(v, ["type"])
+            let note = v.get_view("isMeta") is .Some(.Bool(b)) && b
+            let at = if !note && (kind == "user" || kind == "assistant" || kind == "message") { when(text_at(v, ["timestamp"])) } else { 0 }
+            if at > 0 { return at }
+        }
+        if from == 0 { break }
+        end = from - 1
+    }
+    0
+}
+
 /// What a line says about the chat's name and model.
 priv fn name_in(mut c: gush.core.PastChat, v: std.json.Value) {
     match text_at(v, ["type"]) {

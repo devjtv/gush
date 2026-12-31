@@ -152,9 +152,9 @@ pub fn KeptBoard.board(k: KeptBoard, find: |str| -> Option<u64>) -> Board {
                 let .Some(n) = find(p.thread) else { continue }
                 if seen.contains(n) || seen.len() >= MOST_PARTS { continue }
                 seen.push(n)
-                parts.push(Pane { thread: n, share: std.num.clamp(p.share, 10, 1000) })
+                parts.push(Pane { thread: n, share: std.num.min(p.share, 1_000_000) })
             }
-            if !parts.is_empty() { t.columns.push(Column { parts: move parts, share: std.num.clamp(c.share, 10, 1000) }) }
+            if !parts.is_empty() { t.columns.push(Column { parts: move parts, share: std.num.min(c.share, 1_000_000) }) }
         }
         if t.columns.is_empty() { continue }
         t.at = std.num.min(k.tabs[i].at, seen.len() - 1)
@@ -162,4 +162,106 @@ pub fn KeptBoard.board(k: KeptBoard, find: |str| -> Option<u64>) -> Board {
         b.tabs.push(move t)
     }
     b
+}
+
+// Splitting, moving and resizing.
+
+/// Where something lands on a part: at one of its edges, or on the part itself.
+@derive(Copy, Eq, std.Show)
+pub enum Edge { Left, Right, Above, Below, Middle }
+
+/// Puts a thread at one side of part `at`. In the middle it takes that part's place, and they change places when it was in this tab
+/// already. False when nothing changed.
+pub fn BoardTab.place(mut t: BoardTab, thread: u64, at: u64, side: Edge) -> bool {
+    let all = t.threads()
+    if at >= all.len() || all[at] == thread { return false }
+    let was = all.find_index({ x => x == thread })
+    if side == .Middle {
+        let .Some((c, r)) = t.spot(at) else { return false }
+        if was is .Some(w) && t.spot(w) is .Some((c2, r2)) { t.columns[c2].parts[r2].thread = all[at] }
+        t.columns[c].parts[r].thread = thread
+        t.at = at
+        return true
+    }
+    if was is .None && all.len() >= MOST_PARTS { return false }
+    let target = all[at]
+    if was is .Some(w) { t.take(w) }
+    let .Some((c, r)) = t.spot(t.threads().find_index({ x => x == target }) ?? 0) else { return false }
+    if side == .Left || side == .Right {
+        // It gets half of what's there, so the others stay as they are.
+        let half = std.num.max(1, t.columns[c].share / 2)
+        t.columns[c].share = half
+        let first = if side == .Left { c } else { c + 1 }
+        let next: Vec<Column> = [t.columns[i].clone() for i in 0..first]
+        next.push(Column { parts: [Pane { thread }], share: half })
+        for i in first..t.columns.len() { next.push(t.columns[i].clone()) }
+        t.columns = move next
+    } else {
+        let half = std.num.max(1, t.columns[c].parts[r].share / 2)
+        t.columns[c].parts[r].share = half
+        let first = if side == .Above { r } else { r + 1 }
+        let next: Vec<Pane> = [t.columns[c].parts[i] for i in 0..first]
+        next.push(Pane { thread, share: half })
+        for i in first..t.columns[c].parts.len() { next.push(t.columns[c].parts[i]) }
+        t.columns[c].parts = move next
+    }
+    if t.threads().find_index({ x => x == thread }) is .Some(i) { t.at = i }
+    true
+}
+
+/// How much each gets of `room` when none may be smaller than `least`: that first, and the rest by their shares.
+pub fn sizes(shares: Vec<u64>, room: f32, least: f32) -> Vec<f32> {
+    let n = shares.len().to_f32()
+    let sum: u64 = 0
+    for x in shares { sum += x }
+    let rest = std.num.max(0.0, room - least * n)
+    let base = std.num.min(least, room / std.num.max(1.0, n))
+    [base + rest * (if sum == 0 { 1.0 / n } else { x.to_f32() / sum.to_f32() }) for x in shares]
+}
+
+/// The shares that give these sizes back.
+priv fn shares_of(all: Vec<f32>, least: f32) -> Vec<u64> { [(std.num.max(0.0, x - least) * 10.0 + 0.5).to_u64() for x in all] }
+
+/// Moves the line after number `i` of `all` to `to`, counted from where the first begins.
+priv fn moved_line(all: Vec<f32>, i: u64, to: f32, least: f32) -> Vec<f32> {
+    let before: f32 = 0.0
+    for k in 0..i { before += all[k] }
+    let both = all[i] + all[i + 1]
+    let now = std.f32.clamp(to - before, least, std.num.max(least, both - least))
+    let next = all.clone()
+    next[i] = now
+    next[i + 1] = both - now
+    next
+}
+
+/// Moves the line after a column. `room` is how wide all of them are together.
+pub fn BoardTab.widen(mut t: BoardTab, column: u64, to: f32, room: f32, least: f32) {
+    if column + 1 >= t.columns.len() || room <= least * t.columns.len().to_f32() { return }
+    let next = shares_of(moved_line(sizes([c.share for c in t.columns], room, least), column, to, least), least)
+    for i in 0..next.len() { t.columns[i].share = next[i] }
+}
+
+/// Moves the line under a part of a column.
+pub fn BoardTab.heighten(mut t: BoardTab, column: u64, row: u64, to: f32, room: f32, least: f32) {
+    if column >= t.columns.len() || row + 1 >= t.columns[column].parts.len() || room <= least * t.columns[column].parts.len().to_f32() { return }
+    let next = shares_of(moved_line(sizes([p.share for p in t.columns[column].parts], room, least), row, to, least), least)
+    for i in 0..next.len() { t.columns[column].parts[i].share = next[i] }
+}
+
+/// Makes the columns equally wide or, with `column`, what's in it equally high.
+pub fn BoardTab.even(mut t: BoardTab, column: Option<u64>) {
+    if column is .Some(c) { if c < t.columns.len() { for p in mut t.columns[c].parts { p.share = 100 } } } else { for c in mut t.columns { c.share = 100 } }
+}
+
+/// Puts a thread at one side of a part in the tab in front, and takes it out of the other tabs: moved, not doubled.
+pub fn Board.land(mut b: Board, thread: u64, at: u64, side: Edge) -> bool {
+    if b.at >= b.tabs.len() || !b.tabs[b.at].place(thread, at, side) { return false }
+    let i = b.tabs.len()
+    while i > 0 {
+        i -= 1
+        if i == b.at { continue }
+        while b.tabs[i].threads().find_index({ t => t == thread }) is .Some(n) { b.tabs[i].take(n) }
+        if b.tabs[i].columns.is_empty() { b.close_tab(i) }
+    }
+    true
 }

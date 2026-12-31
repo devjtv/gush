@@ -1,7 +1,7 @@
 namespace gush
 
 /// Two projects: threads 0 to 3 in the first, and 4 and 5 in the second.
-priv fn two_projects() -> State {
+fn two_projects() -> State {
     let s = sample(Look.graphite())
     let own: [u64; 6] = [0, 0, 0, 0, 1, 1]
     s.threads = [s.threads[i].clone() for i in 0..6]

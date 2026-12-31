@@ -1,0 +1,279 @@
+/// Chats beside and below each other: drawing them where they belong, dragging the lines between them, and dragging a thread or a
+/// tab onto one. `core/board.blood` has the rules, and `app/layout.blood` says where everything is.
+namespace gush
+
+/// A thread in the air, on its way to a place beside a chat.
+@derive(Copy)
+pub struct Carry { pub thread: u64, pub x: f32, pub y: f32, pub onto: Option<(u64, gush.core.Edge)> = .None }
+
+/// Opens the page for a new thread at one side of the chat in front.
+pub fn State.split(mut s: State, side: gush.core.Edge) {
+    if !s.can_split(s.focus, side, NEW_ONE) { return }
+    s.keep_board()
+    s.fresh.project = s.threads[s.shown()].project
+    s.over = .None
+    s.page = .New
+    s.fresh_tab = false
+    s.fresh_side = .Some(side)
+    s.to_field = true
+}
+
+/// Shows a thread that has just begun, where it was written.
+pub fn State.show_new(mut s: State, thread: u64) {
+    let (own, side) = (s.fresh_tab, s.fresh_side)
+    s.fresh_side = .None
+    if side is .Some(e) && !s.panes.is_empty() { s.page = .Threads; if s.land_on(thread, s.focus, e) { return } }
+    s.show_thread(thread, own)
+}
+
+/// Puts a thread at one side of a chat on screen. False when there's no room.
+pub fn State.land_on(mut s: State, thread: u64, at: u64, side: gush.core.Edge) -> bool {
+    s.over = .None
+    if s.page != .Threads || s.panes.is_empty() { return false }
+    s.keep_board()
+    let i = s.board_at(s.board) ?? return false
+    if !s.boards[i].land(thread, at, side) { return false }
+    s.threads[thread].closed = false
+    s.show_board()
+    s.to_end = s.swap.land.is_empty()
+    true
+}
+
+/// Opens a thread beside the chat in front or, when it's too narrow for that, below it.
+pub fn State.show_beside(mut s: State, thread: u64) {
+    if s.panes.is_empty() || s.page != .Threads { s.show_thread(thread, false); return }
+    if s.panes.contains(thread) { s.show_thread(thread, false); return }
+    let side: gush.core.Edge = if !s.can_split(s.focus, .Right, thread) && s.can_split(s.focus, .Below, thread) { .Below } else { .Right }
+    let _ = s.land_on(thread, s.focus, side)
+}
+
+/// The chat at that side of the one in front, or the one after it in a window too small for more.
+pub fn State.go_part(mut s: State, side: gush.core.Edge) {
+    if s.page != .Threads || s.panes.len() < 2 { return }
+    let lay = s.layout(if s.win_w < 1.0 { 1440.0 } else { s.win_w })
+    if lay.places.len() < 2 { let n = s.panes.len(); s.focus = if side == .Right || side == .Below { (s.focus + 1) % n } else { (s.focus + n - 1) % n }; s.to_field = true; return }
+    let .Some(me) = lay.of(s.focus) else { return }
+    let best: Option<(f32, u64)> = .None
+    for p in lay.places {
+        let there = match side { .Left => p.x + p.w <= me.x + 1.0, .Right => p.x >= me.x + me.w - 1.0, .Above => p.y + p.h <= me.y + 1.0 && p.x < me.x + me.w && p.x + p.w > me.x, .Below => p.y >= me.y + me.h - 1.0 && p.x < me.x + me.w && p.x + p.w > me.x, .Middle => false }
+        if !there { continue }
+        let far = std.f32.abs(p.x + p.w / 2.0 - me.x - me.w / 2.0) + std.f32.abs(p.y + p.h / 2.0 - me.y - me.h / 2.0)
+        if best is .Some(b) && b.0 <= far { continue }
+        best = .Some((far, p.pane))
+    }
+    if best is .Some(b) { s.focus = b.1; s.to_field = true }
+}
+
+/// Moves a line to where the pointer is.
+pub fn State.move_line(mut s: State, n: u64, to: f32, w: f32, h: f32) {
+    let lay = s.layout(w, h)
+    if n >= lay.lines.len() { return }
+    let line = lay.lines[n]
+    s.keep_board()
+    let i = s.board_at(s.board) ?? return
+    let t = s.boards[i].at
+    match line.row {
+        .None => s.boards[i].tabs[t].widen(line.column, to - SIDE_W, lay.wide, PANE_MIN)
+        .Some(r) => s.boards[i].tabs[t].heighten(line.column, r, to - lay.top, lay.high, PANE_LOW)
+    }
+}
+
+/// A line is taken or let go. Twice in a row makes both sides equal.
+pub fn State.hold_line(mut s: State, n: u64, held: bool) {
+    s.split_n += 1
+    s.split_held = held
+    if !held { return }
+    let again = s.split_last is .Some(x) && x.0 == n && s.now_ms < x.1 + 400
+    s.split_last = .Some((n, s.now_ms))
+    if !again { return }
+    s.split_last = .None
+    let lay = s.layout(if s.win_w < 1.0 { 1440.0 } else { s.win_w })
+    let i = s.board_at(s.board) ?? return
+    let t = s.boards[i].at
+    if n < lay.lines.len() { s.boards[i].tabs[t].even(if lay.lines[n].row is .Some(_) { .Some(lay.lines[n].column) } else { .None }) }
+}
+
+/// All chats on screen, and the new thread beside them. `shown` is how much of the right side is out by now.
+pub fn chats(s: State, mut v: ui.View<Msg>, w: f32, h: f32, shown: f32) {
+    let lay = s.layout(w, h)
+    let room = w - SIDE_W - shown
+    let clip = v.style(arrives(ui.Style { clip_children: true }))
+    let l = s.look
+    let new = s.page == .New
+    v.stack("panes", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: h }, style: clip }) { mut v =>
+        for p in lay.places {
+            let key = "${if p.pane == NEW_ONE { "new" } else { "${s.panes[p.pane]}" }}-${s.split_n}"
+            // As parts of the room, so they only glide when they're put elsewhere, and not while the window changes.
+            let fx = v.spring("x-$key", (p.x - SIDE_W) / std.num.max(1.0, lay.wide), MOVE)
+            let fw = v.spring("w-$key", p.w / std.num.max(1.0, lay.wide), MOVE)
+            let fy = v.spring("y-$key", (p.y - lay.top) / std.num.max(1.0, lay.high), MOVE)
+            let fh = v.spring("h-$key", p.h / std.num.max(1.0, lay.high), MOVE)
+            let at = Area { pane: p.pane, x: std.f32.round(fx * room), y: std.f32.round(lay.top + fy * lay.high), w: std.f32.round((fx + fw) * room) - std.f32.round(fx * room), h: std.f32.round(fh * lay.high) }
+            // At the top right it leaves room for the window's own buttons.
+            let corner = if at.y < 1.0 && p.x + p.w > SIDE_W + lay.wide - 1.0 { std.num.max(0.0, caption_w() + TOGGLE_W - shown) } else { 0.0 }
+            if p.pane == NEW_ONE { new_beside(s, mut v, at, corner) } else { pane(s, mut v, p.pane, at, corner) }
+            let line = v.style(ui.Style { bg: .Some(l.line), overlay: true, blocks_input: false })
+            if at.x > 0.5 { v.row("left-$key", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: at.h }, style: line }) } }
+            if at.y > lay.top + 0.5 { v.row("over-$key", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: 1.0 }, style: line }) } }
+            // While a new thread is written, the others stand back. A click goes to one of them.
+            if new && p.pane != NEW_ONE {
+                v.row("cover-$key", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.row("c", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: v.style(arrives(ui.Style { bg: .Some(l.sheet.with_alpha(0.5)) })) }) { mut v => v.on_click(.Focus(p.pane)); v.describe_label("Back to ${s.threads[s.panes[p.pane]].title}") }
+                }
+            }
+        }
+    }
+}
+
+priv fn new_beside(s: State, mut v: ui.View<Msg>, at: Area, corner: f32) {
+    let l = s.look
+    v.row("new-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: v.style(arrives(ui.Style { bg: .Some(l.sheet), clip_children: true })) }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, pad: ui.Insets { left: 22.0, top: 0.0, right: 10.0 + corner, bottom: 0.0 } }) { mut v =>
+                v.text_box("t", "New thread", .Hug, .Hug, v.style(ink(14.0, TEXT_BOLD, l.ink)))
+                v.space()
+                tool(s, mut v, "x", "x", "Close this side", false, l.sheet, .Focus(s.focus))
+            }
+            fresh(s, mut v, at.w, at.h - TOP_H)
+        }
+    }
+}
+
+/// The places to take hold of the lines.
+pub fn grips(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    if s.page != .Threads { return }
+    let lay = s.layout(w, h)
+    let hot = v.style(ui.Style { hover_bg: .Some(s.look.tint(s.look.sheet, 0.14)), animate: true })
+    for i in 0..lay.lines.len() {
+        let n = lay.lines[i]
+        let up = n.row is .None
+        // It keeps off the names and buttons at the top.
+        let from: f32 = if up { TOP_H } else { 0.0 }
+        v.row("split$i", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: if up { n.x - 3.0 } else { n.x }, top: if up { n.y + from } else { n.y - 3.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("edge", ui.Box { w: .Fixed { pt: if up { 6.0 } else { n.long } }, h: .Fixed { pt: if up { n.long - from } else { 6.0 } }, style: hot }) { mut v =>
+                v.describe_label("Drag to resize. Twice makes both sides equal")
+                v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                    match ev.kind { .Start => .Some(.HoldLine { n: i, held: true }), .Move => .Some(.MoveLine { n: i, to: if up { ev.x } else { ev.y } }), _ => .Some(.HoldLine { n: i, held: false }) }
+                })
+            }
+        }
+    }
+}
+
+pub fn split_id(i: u64) -> ui.Id { ui.Id.root().child("window").child("split$i").child("edge") }
+
+/// Which side of a chat the pointer is at, or its middle.
+fn edge_at(p: Area, x: f32, y: f32) -> gush.core.Edge {
+    let fx = (x - p.x) / std.num.max(1.0, p.w)
+    let fy = (y - p.y) / std.num.max(1.0, p.h)
+    let near = std.num.min(std.num.min(fx, 1.0 - fx), std.num.min(fy, 1.0 - fy))
+    if near > 0.28 { return .Middle }
+    if near == fx { .Left } else if near == 1.0 - fx { .Right } else if near == fy { .Above } else { .Below }
+}
+
+fn State.lands_at(s: State, thread: u64, x: f32, y: f32) -> Option<(u64, gush.core.Edge)> {
+    if s.page != .Threads { return .None }
+    for p in s.layout(if s.win_w < 1.0 { 1440.0 } else { s.win_w }).places {
+        if x < p.x || x >= p.x + p.w || y < p.y || y >= p.y + p.h { continue }
+        let side = edge_at(p, x, y)
+        if s.can_split(p.pane, side, thread) { return .Some((p.pane, side)) }
+        return if s.can_split(p.pane, .Middle, thread) { .Some((p.pane, .Middle)) } else { .None }
+    }
+    .None
+}
+
+/// The thread in the list under a place in the window.
+fn thread_under(w: ui.Scene<Msg>, s: State, x: f32, y: f32) -> Option<u64> {
+    let .Some(view) = w.rect_of(list_id()) else { return .None }
+    if x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h { return .None }
+    for i in 0..s.threads.len() {
+        if w.rect_of(list_id().child("p${s.threads[i].project}").child("rows").child("all").child("t$i")) is .Some(r) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return .Some(i) }
+    }
+    .None
+}
+
+/// Follows a thread that's dragged out of the list, or a chat by its name. The lines between chats have their edges to themselves. True when something changed.
+pub fn follow_carry(w: ui.Scene<Msg>, mut s: State, pressed: Option<(f32, f32)>, let_go: bool) -> bool {
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let .Some(c) = s.carry else {
+        let .Some(from) = pressed else { return false }
+        if let_go || s.over != .None || !(s.moving is .None) || !(s.tab_held is .None) || s.split_held || s.page != .Threads || std.f32.abs(x - from.0) + std.f32.abs(y - from.1) < 8.0 { return false }
+        let thread = thread_under(w, s, from.0, from.1)
+        if thread is .None && s.panes.len() > 1 && s.naming_thread is .None {
+            for p in s.layout(s.win_w).places { if p.pane < s.panes.len() && from.0 >= p.x + 5.0 && from.0 < p.x + p.w - 100.0 && from.1 >= p.y + 5.0 && from.1 < p.y + TOP_H { thread = .Some(s.panes[p.pane]) } }
+        }
+        let .Some(t) = thread else { return false }
+        s.carry = .Some(Carry { thread: t, x, y, onto: s.lands_at(t, x, y) })
+        return true
+    }
+    if let_go || w.eph.press.is_none() {
+        s.carry = .None
+        s.changed = true
+        if let_go && c.onto is .Some((at, side)) { let _ = s.land_on(c.thread, at, side) }
+        return true
+    }
+    if x == c.x && y == c.y { return false }
+    s.carry = .Some(Carry { thread: c.thread, x, y, onto: s.lands_at(c.thread, x, y) })
+    true
+}
+
+/// The thread in the air, and a soft patch where it would land.
+pub fn carried(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let .Some(c) = s.carry else { return }
+    let l = s.look
+    let float = ui.Style { overlay: true, blocks_input: false }
+    if c.onto is .Some((at, side)) && s.layout(w, h).of(at) is .Some(p) {
+        let (x, y, wide, high) = match side {
+            .Left => (p.x, p.y, p.w / 2.0, p.h), .Right => (p.x + p.w / 2.0, p.y, p.w / 2.0, p.h)
+            .Above => (p.x, p.y, p.w, p.h / 2.0), .Below => (p.x, p.y + p.h / 2.0, p.w, p.h / 2.0), .Middle => (p.x, p.y, p.w, p.h)
+        }
+        let gx = v.spring("land-x", x, TOUCH)
+        let gy = v.spring("land-y", y, TOUCH)
+        let gw = v.spring("land-w", wide, TOUCH)
+        let gh = v.spring("land-h", high, TOUCH)
+        v.row("lands", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets { left: gx + 6.0, top: gy + 6.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { ..float }) }) { mut v =>
+            v.rect("r", ui.Box { w: .Fixed { pt: std.num.max(8.0, gw - 12.0) }, h: .Fixed { pt: std.num.max(8.0, gh - 12.0) }, style: v.style(ui.Style { bg: .Some(l.working.with_alpha(0.07)), border: .Some(l.working.with_alpha(0.4)), border_w: 1.5, radius: 12.0, ..float }) })
+        }
+    }
+    let t = s.threads[c.thread]
+    let font = ui.Font.sized(13.0, TEXT_MEDIUM)
+    let card = v.style(ui.Style { bg: .Some(l.raised), radius: 9.0, border_w: 1.0, border: .Some(l.line), shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 }, ..float })
+    v.row("carried", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad: ui.Insets { left: std.f32.clamp(c.x + 12.0, 4.0, std.num.max(4.0, w - 260.0)), top: std.f32.clamp(c.y + 10.0, 4.0, std.num.max(4.0, h - 40.0)), right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { ..float }) }) { mut v =>
+        v.row("card", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0), style: card }) { mut v =>
+            icon(s, mut v, "a", agent_icon(t.agent), .Ink)
+            v.text_box("t", fit(mut v, t.title, font, 200.0), .Hug, .Hug, v.style(ui.Style { font, color: .Some(l.ink), ..float }))
+        }
+    }
+}
+
+// Menus.
+
+/// What a right-click on a thread offers.
+fn State.thread_lines(s: State, at: u64) -> Vec<MenuLine> {
+    let out: Vec<MenuLine> = []
+    if s.page == .Threads && !s.panes.contains(at) {
+        if s.can_split(s.focus, .Right, at) { out.push(MenuLine { does: .LandOn { thread: at, side: .Right }, icon: "columns-2", says: "Open beside" }) }
+        if s.can_split(s.focus, .Below, at) { out.push(MenuLine { does: .LandOn { thread: at, side: .Below }, icon: "rows-2", says: "Open below" }) }
+    }
+    out.push(MenuLine { does: .OpenInTab(at), icon: "plus", says: "Open in a new tab" })
+    let t = s.threads[at]
+    if t.status != .Working && t.status != .NeedsYou { out.push(MenuLine { does: .CloseThread(at), icon: "x", says: "Close the thread" }) }
+    out
+}
+
+/// And on a tab.
+fn State.tab_lines(s: State, at: u64) -> Vec<MenuLine> {
+    let out: Vec<MenuLine> = []
+    let .Some(i) = s.board_at(s.board) else { return out }
+    if at >= s.boards[i].tabs.len() { return out }
+    if at == s.boards[i].at {
+        if s.can_split(s.focus, .Right, NEW_ONE) { out.push(MenuLine { does: .Split(.Right), icon: "columns-2", says: "New thread beside" }) }
+        if s.can_split(s.focus, .Below, NEW_ONE) { out.push(MenuLine { does: .Split(.Below), icon: "rows-2", says: "New thread below" }) }
+    } else if s.boards[i].tabs[at].threads().len() == 1 && s.boards[i].tabs[at].front() is .Some(t) {
+        if s.can_split(s.focus, .Right, t) { out.push(MenuLine { does: .LandOn { thread: t, side: .Right }, icon: "columns-2", says: "Put beside this one" }) }
+        if s.can_split(s.focus, .Below, t) { out.push(MenuLine { does: .LandOn { thread: t, side: .Below }, icon: "rows-2", says: "Put below this one" }) }
+    }
+    out.push(MenuLine { does: .CloseTab(.Some(at)), icon: "x", says: "Close the tab" })
+    if s.boards[i].tabs.len() > 1 { out.push(MenuLine { does: .CloseOthers(at), icon: "minus", says: "Close the other tabs" }) }
+    out
+}

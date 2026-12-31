@@ -69,7 +69,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         for i in 0..32 { let k = events.get(i).kind; if k != 0 && k != ui.engine.EV_TICK { used_at = std.sys.Clock.now(); break } }
         let let_go = false
         for i in 0..32 { if events.get(i).kind == BUTTON_UP { let_go = true } }
-        if follow_tab(w, mut s, pressed, let_go) { w.invalidate() }
+        if follow_tab(w, mut s, pressed, let_go) || follow_carry(w, mut s, pressed, let_go) { w.invalidate() }
         for i in 0..32 { let e = events.get(i); if e.kind == ui.engine.EV_DOWN && (e.mods >> ui.engine.BUTTON_SHIFT) & 3 == 2 { ui.dispatch_with(mut w, mut s, middle_press(w, s), draw, on) } }
         if follow_move(mut w, mut s, mut pressed, let_go) { w.invalidate() }
         if s.live && told_thread(s) is .Some(at) { ui.dispatch_with(mut w, mut s, .Open(at), draw, on) }
@@ -94,6 +94,8 @@ priv fn cursor_for(w: ui.Scene<Msg>, s: State) -> ui.PointerCursor {
     // What's behind an open menu can't be typed in.
     if s.over != .None { return if is_over(w, s.field_id(), x, y, 3.0) { .Text } else { .Default } }
     if is_over(w, grip_id(), x, y, 0.0) { return .ResizeEW }
+    let lines = if s.page == .Threads { s.layout(s.win_w).lines } else { [] }
+    for i in 0..lines.len() { if is_over(w, split_id(i), x, y, 0.0) { return if lines[i].row is .None { .ResizeEW } else { .ResizeNS } } }
     for f in w.slab.v.fields { if is_over(w, f.id, x, y, 3.0) { return .Text } }
     for id in s.write_ids() { if is_over(w, id, x, y, 8.0) { return .Text } }
     if s.over_text(w, x, y) { return .Text }
@@ -123,7 +125,7 @@ fn keep_in_view(mut w: ui.Scene<Msg>, mut s: State, mut talks: Vec<Talk>) {
         s.swap.settings_down = w.eph.scroll_of(id)
     }
     if s.show_join { s.show_join = false; if s.page == .Computers && w.scroll_range_of(board_id()) is .Some(range) { glide(mut w, board_id(), range.most, range.most, false) } }
-    if s.page == .Threads {
+    if s.shows_chats() {
         let seen: Vec<Talk> = []
         let up: Vec<(str, f32)> = []
         for i in 0..s.panes.len() {

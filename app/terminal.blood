@@ -75,19 +75,21 @@ pub fn State.fit_terminals(mut s: State) {
     if s.shell_shown() {
         let t = s.shown()
         if s.term_at(t, .Shell) is .None { s.terms.push(OpenTerm { thread: t, kind: .Shell }) }
-        s.fit_one(t, .Shell, s.panel_w(s.win_w) - 1.0)
+        s.fit_one(t, .Shell, s.panel_w(s.win_w) - 1.0, s.win_h - TOP_H)
     }
-    for i in 0..lay.count {
-        let t = s.panes[lay.first + i]
-        if s.in_terminal(t) { s.fit_one(t, .Agent, lay.each) }
+    // Dragging a line would ask for a new size at every step, so that waits until it's let go.
+    if s.split_held { return }
+    for p in lay.places {
+        let t = s.panes[p.pane]
+        if s.in_terminal(t) { s.fit_one(t, .Agent, p.w, p.h - (if s.has_head() { TOP_H } else { 0.0 })) }
     }
 }
 
-priv fn State.fit_one(mut s: State, thread: u64, kind: gush.core.TermKind, width: f32) {
+priv fn State.fit_one(mut s: State, thread: u64, kind: gush.core.TermKind, width: f32, high: f32) {
     let i = s.term_at(thread, kind) ?? return
     if s.terms[i].over is .Some(_) { return }
     let cols = std.num.max(20, ((width - TERM_LEFT * 2.0) / s.cell_w).to_u64())
-    let rows = std.num.max(4, ((s.win_h - (if kind == .Agent { s.heads_h(s.panes.len() > 1) } else { TOP_H }) - TERM_TOP - 10.0) / TERM_ROW).to_u64())
+    let rows = std.num.max(4, ((high - TERM_TOP - 10.0) / TERM_ROW).to_u64())
     if rows == s.terms[i].rows && cols == s.terms[i].cols { return }
     let new = s.terms[i].rows == 0
     s.terms[i].rows = rows
@@ -237,7 +239,7 @@ pub fn terminal(s: State, mut v: ui.View<Msg>, thread: u64, kind: gush.core.Term
         if t.over is .Some(why) {
             let y = TERM_TOP + (t.view.lines.len().to_f32() + 0.5) * TERM_ROW
             let _ = v.paint_text(if why.is_empty() { "It ended. Press Enter to start it again." } else { "$why Press Enter to try again." }, ui.PaintText {
-                at: ui.Rect.new(TERM_LEFT, std.num.min(y, s.win_h - (if kind == .Agent { s.heads_h(s.panes.len() > 1) } else { TOP_H }) - 34.0), 900.0, 20.0), color: l.quiet, font: ui.Font.sized(13.0, TEXT)
+                at: ui.Rect.new(TERM_LEFT, std.num.min(y, std.num.max(TERM_TOP + 4.0, t.rows.to_f32() * TERM_ROW - 24.0)), 900.0, 20.0), color: l.quiet, font: ui.Font.sized(13.0, TEXT)
             })
         } else if t.view.rows == 0 {
             let _ = v.paint_text("Starting…", ui.PaintText { at: ui.Rect.new(TERM_LEFT, TERM_TOP + 4.0, 300.0, 20.0), color: l.faint, font: ui.Font.sized(13.0, TEXT) })

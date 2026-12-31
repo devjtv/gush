@@ -207,7 +207,7 @@ pub fn first_line(w: Writing, lines: u64, caret: u64, most: u64) -> u64 {
 }
 
 /// Which message box belongs to `side`.
-pub fn State.owner_of(s: State, side: u64) -> u64 { if s.page == .New || side >= s.panes.len() { NEW_ONE } else { s.panes[side] } }
+pub fn State.owner_of(s: State, side: u64) -> u64 { if s.page == .New && !s.shows_chats() || side >= s.panes.len() { NEW_ONE } else { s.panes[side] } }
 
 priv fn State.draft_of(s: State, owner: u64) -> str { if owner == NEW_ONE { s.fresh.draft.clone() } else { s.threads[owner].draft.clone() } }
 

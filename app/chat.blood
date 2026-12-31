@@ -1,29 +1,18 @@
 /// A conversation: what you said in bubbles, what the agent said across the full width, and what was done in between.
 namespace gush
 
-/// Where a thread sits in the row of threads.
-@derive(Copy)
-/// `room` is what the last one keeps free at its right for the window's buttons and the right side's own.
-pub struct Spot { pub first: bool, pub corner: bool, pub room: f32 }
-
-pub fn pane(s: State, mut v: ui.View<Msg>, at: u64, width: f32, spot: Spot) {
+/// One chat, at its place in the room for all of them. `corner` is what it keeps free at its right for the window's buttons.
+pub fn pane(s: State, mut v: ui.View<Msg>, at: u64, place: Area, corner: f32) {
     let l = s.look
     let id = s.panes[at]
     let t = s.threads[id]
-    let edge = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
+    let width = place.w
+    let edge = v.style(arrives(ui.Style { bg: .Some(l.sheet), clip_children: true }))
     let talk = v.style(arrives(ui.Style {}))
-    let gap = v.style(ui.Style { bg: .Some(l.line) })
-    v.row("pane$at", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: edge }) { mut v =>
-        if !spot.first { v.col("beside", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill }) { mut v =>
-            if s.strip_on() { v.spacer("tabs", .Fill, .Fixed { pt: TOP_H }) }
-            v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: gap })
-        } }
-        v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.row("pane$at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: place.x, top: place.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("body", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: place.h }, style: edge }) { mut v =>
             // With tabs, a chat by itself has its name and its buttons up there.
-            if s.strip_on() {
-                v.spacer("tabs", .Fill, .Fixed { pt: TOP_H })
-                if !(spot.first && spot.corner) || s.panes.len() > 1 { header(s, mut v, at, t, width, 0.0) }
-            } else { header(s, mut v, at, t, width, if spot.corner { spot.room } else { 0.0 }) }
+            if s.has_head() { header(s, mut v, at, t, width, corner) }
             let read = read_w(width)
             if s.in_terminal(id) { leaving(s, mut v, id); terminal(s, mut v, id, .Agent); return }
             find_box(s, mut v, t, at)
@@ -76,7 +65,7 @@ priv fn to_end(s: State, mut v: ui.View<Msg>, pane: u64, t: gush.core.Thread) {
 
 priv fn header(s: State, mut v: ui.View<Msg>, at: u64, t: gush.core.Thread, width: f32, caption: f32) {
     let l = s.look
-    let split = s.panes.len() > 1
+    let split = s.panes.len() > 1 || s.page == .New
     let front = !split || s.focus == at
     let font = ui.Font.sized(14.0, TEXT_BOLD)
     let title = v.style(ui.Style { font, color: .Some(if front { l.ink } else { l.quiet }) })
@@ -114,10 +103,15 @@ priv fn header(s: State, mut v: ui.View<Msg>, at: u64, t: gush.core.Thread, widt
         v.row("tools", ui.Box { w: .Hug, align: .Center, gap: TOOL_GAP }) { mut v =>
             if !split && !s.strip_on() { tool(s, mut v, "tab", "plus", "New tab${s.keys_for(.NewTab)}", false, l.sheet, .NewTab) }
             chat_tools(s, mut v, at)
+            // Only one of them fits, so this goes to the next.
+            if s.panes.len() > 1 && s.page == .Threads && s.layout(s.win_w).places.len() == 1 { tool(s, mut v, "next", "columns-2", "Show the next of ${s.panes.len()}", false, l.sheet, .Focus((at + 1) % s.panes.len())) }
             if split { tool(s, mut v, "close", "x", "Close this side", false, l.sheet, .ClosePane(at)) }
         }
     }
 }
+
+/// A chat has its own name at the top, unless it's by itself in a tab.
+pub fn State.has_head(s: State) -> bool { !s.strip_on() || s.panes.len() > 1 || s.page == .New }
 
 /// What belongs to a chat at the top: its changes, and its terminal.
 pub fn chat_tools(s: State, mut v: ui.View<Msg>, at: u64) {
@@ -139,6 +133,7 @@ pub fn chat_tools(s: State, mut v: ui.View<Msg>, at: u64) {
             if removed > 0 { v.text_box("r", "−$removed", .Hug, .Hug, less) }
         }
     }
+    if s.panes.len() == 1 && s.can_split(at, .Right, NEW_ONE) { tool(s, mut v, "split", "columns-2", "New thread beside this one${s.keys_for(.SplitRight)}", false, l.sheet, .Split(.Right)) }
     term_button(s, mut v, s.panes[at])
 }
 

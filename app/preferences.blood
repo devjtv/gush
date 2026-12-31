@@ -306,7 +306,7 @@ priv fn alerts(s: State, mut v: ui.View<Msg>, room: f32) {
 
 priv fn shortcuts(s: State, mut v: ui.View<Msg>, room: f32) {
     let l = s.look
-    title(l, mut v, "Shortcuts", "Click one to change it.")
+    title(l, mut v, "Shortcuts", "Click one to change it. ${gush.core.Keys { key: "1", cmd: true }.said()} to 9 goes to a tab, ${gush.core.Keys { cmd: true, alt: true, key: "arrows" }.said().replace("ARROWS", "arrows")} to the chat beside.")
     let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
     let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
     let key = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.07)), radius: 6.0 })

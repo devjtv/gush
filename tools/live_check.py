@@ -10,6 +10,8 @@
         --chat --folders                                                    project folders, closing threads, and the system's folder window
         --chat --list                                                       dragging projects to another place, and sorting them
         --chat --tabs                                                       tabs: opening, going to, dragging, naming and closing them, and still there next time
+        --chat --splits                                                     chats beside and below each other: dragging them there, and the lines between them
+        --chat --four                                                       what it costs when one chat writes, and when four beside each other do
         --chat --menu                                                       a project's own menu: name, picture and letters
         --chat --models                                                     choosing from 450 models, by hand and by typing
         --chat --writing                                                    a message of many lines, and messages that wait
@@ -179,6 +181,8 @@ def work():
             elif "--looks" in sys.argv: looks(hwnd, shot, click, text, key)
             elif "--find" in sys.argv: finding(hwnd, shot, click, text, key)
             elif "--empty" in sys.argv: shot("e%d-no-projects" % len(chats)); chats.append(1)
+            elif "--four" in sys.argv: four(hwnd, shot, click, text, key)
+            elif "--splits" in sys.argv: splits(hwnd, shot, click, drag, text, key)
             elif "--tabs" in sys.argv: tabs(hwnd, shot, click, drag, text, key)
             elif "--list" in sys.argv: the_list(hwnd, shot, click, drag, key)
             elif "--projects" in sys.argv:
@@ -270,6 +274,50 @@ def tabs(hwnd, shot, click, drag, text, key):
     got = now()[0]; len(got) == 2 or fails.append("the middle button on a thread opened nothing: %r" % got)
     if got[-1] == ["two"]: held(hwnd, 0x57); middle(150, 146 if y != 146 else 179)
     got = now()[0]; got == [["Low tide"], ["one"]] or fails.append("then: %r" % got); click(380, 22, 0.6)
+
+def splits(hwnd, shot, click, drag, text, key):
+    """Chats beside and below each other. The list is 290 points wide, and the threads in it are 33 apart from 114."""
+    at = os.path.join(os.environ["GUSH_DATA"], "desk.json")
+    def now():
+        time.sleep(0.8); d = json.load(open(at, encoding="utf-8")); name = {t["id"]: t["title"] for t in d["threads"]}
+        b = (d.get("boards") or [{"tabs": [], "at": 0}])[0]
+        return [[[name[p["thread"]] for p in col["parts"]] for col in t["columns"]] for t in b["tabs"]], b
+    def expects(what, want): got = now()[0]; got == want or fails.append("%s: %r, not %r" % (what, got, want))
+    def widths(): return [c["share"] for c in now()[1]["tabs"][0]["columns"]]
+    p = lambda x, y: (int(y * SC[0]) << 16) | int(x * SC[0])
+    def carry(x, y, x2, y2, name=None):
+        u.PostMessageW(hwnd, 0x200, 0, p(x, y)); time.sleep(0.12); u.PostMessageW(hwnd, 0x201, 1, p(x, y)); time.sleep(0.08)
+        for i in range(1, 13): u.PostMessageW(hwnd, 0x200, 1, p(x + (x2 - x) * i / 12, y + (y2 - y) * i / 12)); time.sleep(0.03)
+        time.sleep(0.35); name and shot(name); u.PostMessageW(hwnd, 0x202, 0, p(x2, y2)); time.sleep(0.6)
+    if chats: shot("p9-next-time"); expects("next time", [[["one", "four"], ["two"]]]); return
+    chats.append(1)
+    for i, t in enumerate(("one", "two", "three")): i and (held(hwnd, 0x4E), time.sleep(0.4)); text(t); key(0x0D, 1.5)
+    row = {"one": 114, "two": 147, "three": 180}; click(150, row["one"], 0.6)
+    carry(150, row["two"], 1380, 450, "p1-in-the-air"); a = shot("p2-beside"); expects("dragged beside", [[["one"], ["two"]]])
+    carry(150, row["three"], 1150, 860); shot("p3-below"); expects("dragged below", [[["one"], ["two", "three"]]])
+    w0 = widths(); drag(866, 250, 720, 250); b = shot("p4-narrower"); w1 = widths(); w1[0] < w1[1] or fails.append("the line didn't move: %r to %r" % (w0, w1))
+    drag(1100, 450, 1100, 600); shot("p5-higher"); h = [x["share"] for x in now()[1]["tabs"][0]["columns"][1]["parts"]]; h[0] > h[1] or fails.append("the line across didn't move: %r" % h)
+    click(400, 864, 0.3); text("to one"); key(0x0D, 1.5); click(1000, 864, 0.4); text("to three"); key(0x0D, 1.6); shot("p6-both-said")
+    said = lambda t: any(t in open(os.path.join(r, "history.jsonl"), encoding="utf-8").read() for r, _, n in os.walk(os.path.join(os.environ["GUSH_DATA"], "threads")) if "history.jsonl" in n)
+    said("to one") and said("to three") or fails.append("a message box in a split didn't send")
+    held(hwnd, 0x57); expects("Ctrl+W takes one away", [[["one"], ["two"]]])
+    click(400, 864, 0.3); u.PostMessageW(hwnd, 0x200, 0, p(400, 700)); held_shift(hwnd, 0xBD); time.sleep(0.7); shot("p7-new-below"); text("four"); key(0x0D, 1.8); shot("p8-four"); expects("a new one below", [[["one", "four"], ["two"]]])
+
+def four(hwnd, shot, click, text, key):
+    if chats: return
+    chats.append(1); text("count 900 25"); key(0x0D, 3.0); costs("one chat writes", 5)
+    for vk in (0xDC, 0xBD): held_shift(hwnd, vk); time.sleep(0.7); text("count 1500 25"); key(0x0D, 1.0)
+    click(500, 300, 0.4); click(500, 864, 0.4); held_shift(hwnd, 0xBD); time.sleep(0.7); text("count 1500 25"); key(0x0D, 2.0)
+    shot("r1-four"); costs("four chats write", 5); shot("r2-later")
+
+def held_shift(hwnd, vk):
+    """Ctrl and Shift with a key, for this window only."""
+    mine, theirs = k.GetCurrentThreadId(), u.GetWindowThreadProcessId(c.c_void_p(hwnd), None); u.AttachThreadInput(mine, theirs, True); keys = (c.c_ubyte * 256)()
+    u.GetKeyboardState(keys)
+    for x in (0x10, 0xA0, 0x11, 0xA2): keys[x] = 0x80
+    u.SetKeyboardState(keys); u.PostMessageW(hwnd, 0x100, vk, 1); time.sleep(0.15); u.PostMessageW(hwnd, 0x101, vk, 0xC0000001 - (1 << 32)); time.sleep(0.05)
+    for x in (0x10, 0xA0, 0x11, 0xA2): keys[x] = 0
+    u.SetKeyboardState(keys); u.AttachThreadInput(mine, theirs, False)
 
 def the_list(hwnd, shot, click, drag, key):
     """Drags projects to other places, and sorts them. Each folded project is 55 points high, the first one's middle is at 74."""

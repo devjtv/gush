@@ -69,10 +69,9 @@ test "threads side by side only as far as they stay readable" {
     let s = sample(Look.graphite())
     s.panes = [0, 1, 4]
     s.focus = 2
-    assert s.layout(1440.0).count == 3
+    assert s.layout(1440.0).places.len() == 3
     let small = s.layout(860.0)
-    assert small.count == 1
-    assert small.first == 2
+    assert [p.pane for p in small.places] == [2]
 }
 
 test "in a small window the right side takes the conversation's place" {
@@ -80,7 +79,7 @@ test "in a small window the right side takes the conversation's place" {
     s.side_open = true
     assert s.layout(1440.0).panel == PANEL_W
     let small = s.layout(860.0)
-    assert small.count == 0
+    assert small.places.is_empty()
     assert small.panel == 860.0 - SIDE_W
 }
 
@@ -229,7 +228,7 @@ test "the right side can be dragged wider, but never squeezes the conversation o
     update(mut s, .Widen { to: 600.0, window: 1440.0 })
     assert s.layout(1440.0).panel == 600.0
     update(mut s, .Widen { to: 5000.0, window: 1440.0 })
-    assert s.layout(1440.0).each >= PANE_MIN
+    assert s.layout(1440.0).places[0].w >= PANE_MIN
     update(mut s, .Widen { to: 10.0, window: 1440.0 })
     assert s.layout(1440.0).panel == PANEL_MIN
 }

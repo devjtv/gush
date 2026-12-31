@@ -571,7 +571,7 @@ pub fn exact_width(host: u64, text: str, font: ui.Font) -> f32 needs { ui.Window
 
 /// Learns the words of the chats on screen that are new since the last time.
 pub fn State.learn_widths(mut s: State, host: u64) needs { ui.WindowHost } {
-    if s.page != .Threads { return }
+    if !s.shows_chats() { return }
     if s.widths.count > MOST_WIDTHS { s.widths = Widths {} }
     for pane in s.panes {
         // The window's bar has to know where the name is.

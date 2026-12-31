@@ -103,10 +103,12 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
     let models = s.picking == .Model
     // A list of its own, right under the button with the computer's name.
     let where_ = s.picking == .Computer
-    let lay = s.layout(w)
-    let pane_w = if new { w - SIDE_W } else { lay.each }
-    let read = read_w(pane_w)
-    let left = SIDE_W + (if new { 0.0 } else { (s.focus - lay.first).to_f32() * lay.each }) + (pane_w - read) / 2.0
+    let place = s.box_place(w, h, s.focus)
+    let read = read_w(place.w)
+    let left = place.x + (place.w - read) / 2.0
+    // The top and the lower edge of what its message box is in.
+    let box_top = place.y + fresh_top(place.h)
+    let low_end = place.y + place.h
     let all = if models { [] } else { s.options() }
     let find = !models && s.menu_has_search()
     // A long list scrolls. Half a row at the edge shows that there's more.
@@ -114,16 +116,16 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
     let tall = rows + 11.0 + (if find { 42.0 } else { 0.0 })
     let wide: f32 = 280.0
     let x = left + 17.0
-    let y = fresh_top(h) - 14.0
+    let y = box_top - 14.0
     let up = false
     // With one agent there's nothing to choose between.
     let beside = new && s.agents().len() > 1
     if models {
-        let line = line_h(s, mut v, t, if new { 0 } else { s.focus }, read)
+        let line = line_h(s, mut v, t, if new { s.fresh_box() } else { s.focus }, read)
         wide = std.num.min(MODELS_W + 10.0 + (if beside { AGENTS_W } else { 0.0 }), w - SIDE_W - 24.0)
-        let low = if new { fresh_top(h) + line + 6.0 } else { h - WRITE_LOW - line - 6.0 }
+        let low = if new { box_top + line + 6.0 } else { low_end - WRITE_LOW - line - 6.0 }
         let below = h - 14.0 - low - 6.0
-        let above = (if new { fresh_top(h) - 6.0 } else { low }) - 12.0 - 6.0
+        let above = (if new { box_top - 6.0 } else { low }) - 12.0 - 6.0
         up = !new
         rows = s.models_h(if new { below } else { above })
         // Too low a window for a useful list under the button, so it opens above it.
@@ -131,13 +133,13 @@ pub fn picker(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
         // The list is never lower than the agents beside it.
         rows = std.num.max(rows, if beside { std.num.max(100.0, s.agents().len().to_f32() * 33.0 - 42.0) } else { 100.0 })
         tall = models_top_h(rows) + LINE_FOOT + 10.0
-        y = if up { (if new { fresh_top(h) - 6.0 } else { low }) - tall } else { low }
+        y = if up { (if new { box_top - 6.0 } else { low }) - tall } else { low }
         // Its right edge is the message box's own, under the button that opened it.
         x = std.num.max(SIDE_W + 12.0, left + read - wide)
     } else if where_ {
         for o in all { wide = std.num.max(wide, std.num.max(v.measure_text(o.0, ui.Font.sized(13.0, TEXT_MEDIUM)), v.measure_text(o.1, ui.Font.sized(12.5, TEXT))) + 82.0) }
         wide = std.num.min(wide, w - x - 12.0)
-        y = fresh_top(h) + line_h(s, mut v, t, 0, read) + 10.0 + 28.0 + 5.0
+        y = box_top + line_h(s, mut v, t, s.fresh_box(), read) + 10.0 + 28.0 + 5.0
     } else {
         x += v.measure_text(FRESH_ASK, ui.Font.sized(24.0, TEXT_BOLD))
         // In a low window it gets shorter instead of covering what it belongs to.

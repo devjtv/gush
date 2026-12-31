@@ -3,6 +3,9 @@ namespace gush
 
 pub struct ProjectMenu {
     pub project: u64 = 0
+    /// Or it's the menu of a thread, or of a tab.
+    pub thread: Option<u64> = .None
+    pub tab: Option<u64> = .None
     /// Where the pointer was, once the window has looked.
     pub x: f32 = 0.0
     pub y: f32 = 0.0
@@ -68,7 +71,7 @@ fn project_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
     if at >= s.projects.len() || !s.menu.placed { return }
     let l = s.look
     let live = s.over == .Project
-    let lines = s.project_lines(at)
+    let lines = if s.menu.thread is .Some(t) { s.thread_lines(t) } else if s.menu.tab is .Some(t) { s.tab_lines(t) } else { s.project_lines(at) }
     let note_h: f32 = if s.menu.note.is_empty() { 0.0 } else { 62.0 }
     let tall = lines.len().to_f32() * (MENU_ROW + 1.0) + 10.0 + note_h
     let x = std.f32.clamp(s.menu.x, 8.0, std.num.max(8.0, w - MENU_W - 8.0))

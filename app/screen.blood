@@ -11,30 +11,25 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             sidebar(s, mut v)
             let room = w - SIDE_W
             match s.page {
-                .New => fresh(s, mut v, room)
                 .Computers => computers(s, mut v, room)
                 .SiteSettings => site_settings(s, mut v, room)
                 .AddProject => add_project(s, mut v, room)
                 .Settings => preferences(s, mut v, room)
                 .Welcome => welcome(s, mut v, room, h)
-                .Threads => {
-                    let lay = s.layout(w)
+                .New | .Threads => if s.page == .New && !s.shows_chats() { fresh(s, mut v, room, h) } else {
+                    let lay = s.layout(w, h)
                     let full = s.panel_w(w)
                     let out = v.spring("side-out", if lay.panel > 0.0 { 1.0 } else { 0.0 }, MOVE)
                     // In a small window it takes over at once: there's nothing beside it to slide along.
                     shown = if full == room { lay.panel } else { full * std.f32.clamp(out, 0.0, 1.0) }
-                    // Another thread beside this one slides in from the right as the others make room.
-                    let share = v.spring("share", std.num.max(1, lay.count).to_f32(), MOVE)
-                    let each = (room - shown) / std.num.max(1.0, share)
-                    let clip = v.style(arrives(ui.Style { clip_children: true }))
-                    v.row("panes", ui.Box { w: .Fixed { pt: room - shown }, h: .Fill, style: clip }) { mut v =>
-                    for i in 0..lay.count { pane(s, mut v, lay.first + i, each, Spot { first: i == 0, corner: i + 1 == lay.count, room: std.num.max(0.0, caption_w() + TOGGLE_W - shown) }) }
-                    }
+                    chats(s, mut v, w, h, shown)
                     if shown > 0.5 { panel(s, mut v, shown, full) }
                 }
             }
         }
         strip(s, mut v, w, shown)
+        grips(s, mut v, w, h)
+        carried(s, mut v, w, h)
         if s.page == .Threads && !s.panes.is_empty() {
             if shown > 0.5 && shown < w - SIDE_W { panel_grip(s, mut v, w, h, shown) }
             panel_toggle(s, mut v, w)
@@ -62,6 +57,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             for a in gush.core.ACTIONS {
                 let k = s.settings.keys(a)
                 if key_of(k.key) is .Some(key) { let ctrl = key == .Tab && gush.core.on_mac(); v.key(key, ui.Mods { cmd: k.cmd && !ctrl, ctrl, shift: k.shift, opt: k.alt }, .Do(a)) }
+                // With Shift, these keys have another sign on many keyboards.
+                if k == gush.core.usual_keys(a) {
+                    if a == .SplitRight { v.key(.Char { ch: '|' }, ui.Mods { cmd: true, shift: true }, .Do(a)) }
+                    if a == .SplitBelow { v.key(.Char { ch: '_' }, ui.Mods { cmd: true, shift: true }, .Do(a)) }
+                }
                 // Plus takes Shift on many keyboards and none on a number pad.
                 if a == .Bigger && k == gush.core.usual_keys(a) { for shift in [true, false] { v.key(.Char { ch: '+' }, ui.Mods { cmd: true, shift }, .Do(a)) }; v.key(.Char { ch: '=' }, ui.Mods { cmd: true, shift: true }, .Do(a)) }
             }
@@ -72,6 +72,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 let k = gush.core.Keys { key: "$n", cmd: true }
                 if !gush.core.ACTIONS.any({ a => s.settings.keys(a) == k }) && key_of(k.key) is .Some(key) { v.key(key, ui.Mods { cmd: true }, .GoTab(n - 1)) }
             }
+        }
+        if s.over == .None && s.panes.len() > 1 {
+            let ways: [(ui.KeyIn, gush.core.Edge); 4] = [(.Left, .Left), (.Right, .Right), (.Up, .Above), (.Down, .Below)]
+            for (key, side) in ways { v.key(key, ui.Mods { cmd: true, opt: true }, .GoPart(side)) }
         }
         v.key(.Escape, ui.Mods {}, .CloseOver)
     }

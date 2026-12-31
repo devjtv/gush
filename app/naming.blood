@@ -242,15 +242,15 @@ pub fn name_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     if !(s.page == .New || s.page == .Threads) || (s.page == .Threads && o.side >= s.panes.len()) { return }
     let l = s.look
     let new = s.page == .New
-    let lay = s.layout(w)
-    let pane_w = if new { w - SIDE_W } else { lay.each }
-    let read = read_w(pane_w)
-    let left = SIDE_W + (if new { 0.0 } else { (std.num.max(o.side, lay.first) - lay.first).to_f32() * lay.each }) + (pane_w - read) / 2.0
+    let place = s.box_place(w, h, o.side)
+    let read = read_w(place.w)
+    let left = place.x + (place.w - read) / 2.0
+    let box_top = place.y + fresh_top(place.h)
     let wide = std.num.min(read, NAMES_W)
     let line = line_h(s, mut v, if new { s.fresh.clone() } else { s.threads[s.panes[o.side]].clone() }, o.side, read)
     let tall = v.spring("names-tall", o.rows.len().to_f32() * (NAME_ROW + 1.0) + 9.0, TOUCH)
-    let y = if new { fresh_top(h) + line + 6.0 } else { h - WRITE_LOW - line - 6.0 - tall }
-    if new && y + tall > h - 8.0 { y = fresh_top(h) - 6.0 - tall }
+    let y = if new { box_top + line + 6.0 } else { place.y + place.h - WRITE_LOW - line - 6.0 - tall }
+    if new && y + tall > h - 8.0 { y = box_top - 6.0 - tall }
     let st = v.style(ui.Style {
         scale: 0.97 + 0.03 * seen, anchor_x: 0.1, anchor_y: if new { 0.0 } else { 1.0 }, bg: .Some(l.raised), radius: 12.0, border_w: 1.0, border: .Some(l.line), overlay: true
         shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 }, clip_children: true, blocks_input: false

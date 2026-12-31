@@ -17,6 +17,8 @@ const MOST_CHATS: u64 = 50
 /// How much of the start and the end of a file is read to list it.
 const HEAD: u64 = 393_216
 const TAIL: u64 = 65_536
+/// How far from its end a file is searched for its last message.
+priv const MOST_BACK: u64 = 8_388_608
 /// How much of its end is read to show it, and how many turns of that.
 const WORDS_BYTES: u64 = 8_388_608
 const MOST_WORDS: u64 = 120
@@ -124,11 +126,24 @@ priv fn chats_in_files(agent: gush.core.Agent, j: PastJob) -> Vec<gush.core.Past
     files.sort_by_key({ f => 0 - f.at_ms.to_i64() })
     let out: Vec<gush.core.PastChat> = []
     for f in files {
-        if out.len() >= MOST_CHATS { break }
+        // A chat is never newer than its file, so from here on none can belong among the newest.
+        let newer: u64 = 0
+        for c in out { if c.at_ms >= f.at_ms { newer += 1 } }
+        if newer >= MOST_CHATS || out.len() >= MOST_CHATS * 4 { break }
         let head = part_of(f.path, 0, HEAD)
         let tail = if f.len > HEAD { part_of(f.path, f.len - std.num.min(f.len, TAIL), TAIL) } else { head.clone() }
-        if gush.harness.read_past(agent, f.name, head, tail) is .Some(c) { c.at_ms = f.at_ms; out.push(c) }
+        // A chat that's still open somewhere can have a lot of notes after its last message, so that's looked for further back.
+        let at = gush.harness.last_said(tail)
+        let back = TAIL
+        while at == 0 && back < f.len && back < MOST_BACK {
+            back = std.num.min(back * 4, std.num.min(f.len, MOST_BACK))
+            tail = part_of(f.path, f.len - back, back)
+            at = gush.harness.last_said(tail)
+        }
+        if gush.harness.read_past(agent, f.name, head, tail) is .Some(c) { c.at_ms = if at == 0 { f.at_ms } else { std.num.min(at, f.at_ms) }; out.push(c) }
     }
+    out.sort_by_key({ c => 0 - c.at_ms.to_i64() })
+    out.truncate(MOST_CHATS)
     out
 }
 

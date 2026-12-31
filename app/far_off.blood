@@ -65,7 +65,7 @@ pub fn State.far_off(s: State, pane: u64, block: u64, wide: f32) -> Option<f32> 
 
 /// Remembers how tall everything turned out. True when it has moved so far that another part has to be drawn first.
 pub fn see_blocks(w: ui.Scene<Msg>, mut s: State) -> bool {
-    if s.page != .Threads { return false }
+    if !s.shows_chats() { return false }
     let far = false
     let all: Vec<Sight> = []
     for pane in 0..s.panes.len() {

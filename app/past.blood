@@ -83,8 +83,7 @@ pub fn State.bring_back(mut s: State, row: PastRow) {
     t.closed = false
     s.threads.push(move t)
     let at = s.threads.len() - 1
-    let own = s.fresh_tab
-    s.show_thread(at, own)
+    s.show_new(at)
     s.projects[s.threads[at].project].awake = true
     if s.live { s.orders.push(.BringBack(s.setup_of(at))) }
 }

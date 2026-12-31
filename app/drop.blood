@@ -50,8 +50,9 @@ fn State.drop_files(mut s: State, side: u64, paths: str) {
 /// The chat at a place in the window.
 priv fn State.pane_at(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> Option<u64> {
     if s.over != .None { return .None }
+    if s.page == .New && s.shows_chats() { let p = s.box_place(s.win_w, s.win_h, 0); return if x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h { .Some(s.fresh_box()) } else { .None } }
     if s.page == .New { return if x > SIDE_W { .Some(0) } else { .None } }
     if s.page != .Threads { return .None }
-    for i in 0..s.panes.len() { if is_over(w, ui.Id.root().child("window").child("parts").child("panes").child("pane$i"), x, y, 0.0) { return .Some(i) } }
+    for i in 0..s.panes.len() { if is_over(w, ui.Id.root().child("window").child("parts").child("panes").child("pane$i").child("body"), x, y, 0.0) { return .Some(i) } }
     .None
 }

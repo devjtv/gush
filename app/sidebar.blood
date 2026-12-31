@@ -236,12 +236,14 @@ priv fn thread_row(s: State, mut v: ui.View<Msg>, key: str, at: u64, inward: f32
     // comes, so they're never on top of each other.
     let turned = std.f32.clamp(v.spring("$key-turned", if over { 1.0 } else { 0.0 }, TOUCH), 0.0, 1.0)
     let (when_seen, put_seen) = swap(turned)
-    let aside_w = std.num.max(22.0, v.measure_text(t.when, ui.Font.sized(12.0, TEXT)) + 1.0 + EDGE_W - END_W)
+    // Every time gets as much room as the widest usual one, so the computers' icons before it stand in one column.
+    let time = ui.Font.sized(12.0, TEXT)
+    let aside_w = std.num.max(22.0, std.f32.ceil(std.num.max(v.measure_text(t.when, time), std.num.max(v.measure_text("44m", time), v.measure_text("now", time)))) + 1.0 + EDGE_W - END_W)
     let room = ROW_W - EDGE_W - END_W - lead(s) - AFTER_LEAD - 16.0 - 8.0 - aside_w - 10.0 - inward - (if far { 24.0 } else { 0.0 })
     let said = fit(mut v, t.title, font, room)
     v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: EDGE_W + inward, top: 0.0, right: END_W, bottom: 0.0 }, style: row }) { mut v =>
         v.on_click(.Open(at))
-        v.on_right_click(.OpenBeside(at))
+        v.on_right_click(.ShowThread(at))
         v.row("lead", ui.Box { w: .Fixed { pt: lead(s) + AFTER_LEAD - 8.0 }, align: .Center, pad: ui.Insets { left: lead(s) / 2.0 - MARK_W / 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => mark(s, mut v, "m", t.status, 16.0) }
         icon(s, mut v, "a", agent_icon(t.agent), if loud { .Ink } else { .Quiet })
         v.text_box("t", said, .Fill, .Hug, title)
@@ -367,7 +369,7 @@ priv fn waiting_row(s: State, mut v: ui.View<Msg>, at: u64) {
     let place = fit(mut v, (if s.known_computers().len() > 1 { "${s.projects[t.project].name} on ${s.computers[t.computer].name}" } else { s.projects[t.project].name.clone() }), ui.Font.sized(12.0, TEXT), ROW_W - EDGE_W * 2.0 - lead(s) - AFTER_LEAD - 26.0)
     v.row("w$at", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(EDGE_W, 0.0), style: row }) { mut v =>
         v.on_click(.Open(at))
-        v.on_right_click(.OpenBeside(at))
+        v.on_right_click(.ShowThread(at))
         v.row("lead", ui.Box { w: .Fixed { pt: lead(s) + AFTER_LEAD - 8.0 }, align: .Center, pad: ui.Insets { left: lead(s) / 2.0 - MARK_W / 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => mark(s, mut v, "m", t.status, 30.0) }
         icon(s, mut v, "a", agent_icon(t.agent), .Ink)
         v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>

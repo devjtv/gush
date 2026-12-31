@@ -1,0 +1,119 @@
+namespace gush
+
+priv fn said_in(lines: Vec<MenuLine>) -> str { let out = ""; for l in lines { if !out.is_empty() { out.push(", ") }; out.push(l.says) }; out }
+
+/// Threads 0 to 3 in the first project with the first one open, in a window of 1440 by 900.
+priv fn wide_window() -> State { let s = two_projects(); s.win_w = 1440.0; s.win_h = 900.0; s }
+priv fn places(s: State) -> Vec<(u64, f32, f32)> { [(p.pane, p.x, p.y) for p in s.layout(1440.0, 900.0).places] }
+
+test "chats go beside and below each other, and fill the room exactly" {
+    let s = wide_window()
+    update(mut s, .LandOn { thread: 1, side: .Right })
+    update(mut s, .LandOn { thread: 2, side: .Below })
+    assert s.panes == [0, 1, 2] && s.focus == 2
+    let lay = s.layout(1440.0, 900.0)
+    assert lay.places.len() == 3 && lay.lines.len() == 2
+    let area: f32 = 0.0
+    for p in lay.places { area += p.w * p.h; assert p.w >= PANE_MIN && p.h >= PANE_LOW }
+    assert std.f32.abs(area - (1440.0 - SIDE_W) * 900.0) < 10.0
+    // A third column would be too narrow with the right side open.
+    update(mut s, .ToggleSide)
+    assert s.layout(1440.0, 900.0).places.len() == 3 && !s.can_split(0, .Right, 3)
+}
+
+test "a line follows the pointer, and twice makes both sides equal" {
+    let s = wide_window()
+    update(mut s, .LandOn { thread: 1, side: .Right })
+    let even = places(s)
+    update(mut s, .HoldLine { n: 0, held: true })
+    update(mut s, .MoveLine { n: 0, to: 800.0 })
+    update(mut s, .HoldLine { n: 0, held: false })
+    assert std.f32.abs(places(s)[1].1 - 800.0) < 1.0
+    update(mut s, .MoveLine { n: 0, to: 5000.0 })
+    assert s.layout(1440.0, 900.0).places[1].w >= PANE_MIN - 1.0
+    s.now_ms += 5000
+    update(mut s, .HoldLine { n: 0, held: true })
+    update(mut s, .HoldLine { n: 0, held: false })
+    s.now_ms += 200
+    update(mut s, .HoldLine { n: 0, held: true })
+    assert places(s) == even
+}
+
+test "sizes are kept with the tab" {
+    let s = wide_window()
+    update(mut s, .LandOn { thread: 1, side: .Right })
+    update(mut s, .MoveLine { n: 0, to: 800.0 })
+    let was = places(s)
+    update(mut s, .OpenInTab(2))
+    update(mut s, .GoTab(0))
+    // The row of tabs is there now, so they begin lower.
+    assert [p.1 for p in places(s)] == [p.1 for p in was] && places(s)[0].2 == TOP_H
+    let t = wide_window()
+    t.carry_on(s.on_screen())
+    assert places(t) == places(s)
+}
+
+test "a new thread is written beside the others and stays there" {
+    let s = wide_window()
+    update(mut s, .Split(.Below))
+    assert s.page == .New && s.shows_chats() && [p.pane for p in s.layout(1440.0, 900.0).places] == [0, NEW_ONE]
+    let box = s.box_place(1440.0, 900.0, 0)
+    assert box.y > 400.0 && box.y + box.h <= 901.0
+    // A click on the other one goes back.
+    update(mut s, .Focus(0))
+    assert s.page == .Threads && s.fresh_side is .None
+    update(mut s, .Split(.Right))
+    update(mut s, .Draft { side: 0, text: "Paint the hull" })
+    update(mut s, .Send(0))
+    assert s.panes == [0, 6] && s.focus == 1 && s.page == .Threads && !s.strip_on()
+}
+
+test "a new thread that turns out to be somewhere else doesn't leave a side open" {
+    let s = wide_window()
+    update(mut s, .Split(.Right))
+    update(mut s, .Open(2))
+    assert s.panes == [2] && s.fresh_side is .None
+    update(mut s, .Split(.Right))
+    update(mut s, .NewIn(1))
+    assert !s.shows_chats() && s.page == .New
+}
+
+test "the arrows go to the chat on that side" {
+    let s = wide_window()
+    update(mut s, .LandOn { thread: 1, side: .Right })
+    update(mut s, .LandOn { thread: 2, side: .Below })
+    update(mut s, .GoPart(.Above))
+    assert s.focus == 1
+    update(mut s, .GoPart(.Left))
+    assert s.focus == 0
+    update(mut s, .GoPart(.Left))
+    assert s.focus == 0
+    // Too small for all of them: round one after the other.
+    s.win_w = 800.0
+    assert s.layout(800.0, 900.0).places.len() == 1
+    update(mut s, .GoPart(.Right))
+    assert s.focus == 1
+}
+
+test "what's dragged lands where the pointer is" {
+    let s = wide_window()
+    let p = s.layout(1440.0, 900.0).places[0]
+    assert s.lands_at(1, p.x + 10.0, p.y + p.h / 2.0) == .Some((0, .Left))
+    assert s.lands_at(1, p.x + p.w / 2.0, p.y + p.h - 10.0) == .Some((0, .Below))
+    assert s.lands_at(1, p.x + p.w / 2.0, p.y + p.h / 2.0) == .Some((0, .Middle))
+    // On itself there's nothing to do, and the list isn't a place for it.
+    assert s.lands_at(0, p.x + 10.0, p.y + 300.0) is .None && s.lands_at(1, 20.0, 300.0) is .None
+}
+
+test "menus offer only what there's room for" {
+    let s = wide_window()
+    assert said_in(s.thread_lines(1)) == "Open beside, Open below, Open in a new tab, Close the thread"
+    s.win_w = 900.0
+    s.win_h = 500.0
+    assert said_in(s.thread_lines(1)) == "Open in a new tab, Close the thread"
+    s.win_w = 1440.0
+    update(mut s, .OpenInTab(1))
+    assert said_in(s.tab_lines(0)) == "Put beside this one, Close the tab, Close the other tabs"
+    update(mut s, .CloseOthers(0))
+    assert s.panes == [0] && !s.strip_on() && !s.threads[1].closed
+}

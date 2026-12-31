@@ -79,9 +79,9 @@ pub fn Source.set(mut x: Source, name: str, on: bool) {
 
 /// Something with a keyboard shortcut.
 @derive(Copy, Eq, std.Show, std.Json)
-pub enum Action { Search, NewThread, CloseThread, RightSide, Changes, Terminal, Files, Site, Computers, Settings, Bigger, Smaller, NormalSize, Find, NewTab, NextTab, PreviousTab }
+pub enum Action { Search, NewThread, CloseThread, RightSide, Changes, Terminal, Files, Site, Computers, Settings, Bigger, Smaller, NormalSize, Find, NewTab, NextTab, PreviousTab, SplitRight, SplitBelow }
 
-pub const ACTIONS: [Action; 17] = [.Search, .Find, .NewThread, .NewTab, .NextTab, .PreviousTab, .CloseThread, .RightSide, .Changes, .Files, .Site, .Terminal, .Computers, .Settings, .Bigger, .Smaller, .NormalSize]
+pub const ACTIONS: [Action; 19] = [.Search, .Find, .NewThread, .NewTab, .NextTab, .PreviousTab, .SplitRight, .SplitBelow, .CloseThread, .RightSide, .Changes, .Files, .Site, .Terminal, .Computers, .Settings, .Bigger, .Smaller, .NormalSize]
 
 pub fn Action.title(a: Action) -> str {
     match a {
@@ -91,6 +91,8 @@ pub fn Action.title(a: Action) -> str {
         .NewTab => "New tab"
         .NextTab => "Next tab"
         .PreviousTab => "Tab before it"
+        .SplitRight => "New thread beside this one"
+        .SplitBelow => "New thread below this one"
         .RightSide => "Show or hide the right side"
         .Changes => "Changes"
         .Terminal => "Terminal"
@@ -278,6 +280,8 @@ pub fn usual_keys(a: Action) -> Keys {
         .NewTab => Keys { key: "t", cmd: true }
         .NextTab => Keys { key: "Tab", cmd: true }
         .PreviousTab => Keys { key: "Tab", cmd: true, shift: true }
+        .SplitRight => Keys { key: "\\", cmd: true, shift: true }
+        .SplitBelow => Keys { key: "-", cmd: true, shift: true }
         .RightSide => Keys { key: "\\", cmd: true }
         .Changes => Keys { key: "d", cmd: true }
         .Terminal => Keys { key: "`", cmd: true }
@@ -319,7 +323,7 @@ pub fn Keys.said(k: Keys) -> str {
     if k.alt { out.push(if on_mac() { "Option+" } else { "Alt+" }) }
     if k.shift { out.push("Shift+") }
     // The plus is on the key with the equals sign.
-    if k.key == "=" { out.push("Plus") } else if k.key == "-" { out.push("Minus") } else { out.push(std.text.ascii_upper_str(k.key)) }
+    if k.key == "=" { out.push("Plus") } else if k.key == "-" { out.push("Minus") } else if k.key == "Tab" { out.push("Tab") } else { out.push(std.text.ascii_upper_str(k.key)) }
     out
 }
 

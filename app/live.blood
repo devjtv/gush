@@ -114,8 +114,7 @@ fn State.send_live(mut s: State, text: str) {
         s.fresh.files = []
         s.threads.push(move t)
         at = s.threads.len() - 1
-        let own = s.fresh_tab
-        s.show_thread(at, own)
+        s.show_new(at)
     }
     let id = s.threads[at].id.clone()
     // It waits until the agent is free. An older engine takes it at once, and keeps it to itself.

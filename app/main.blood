@@ -57,13 +57,18 @@ priv fn pose(mut s: State, screen: str) {
         "files" => { s.side_open = true; s.tab = .Files; s.open_folders = ["src", "src/booking", "db"] }
         "reading" => { s.side_open = true; s.tab = .Files; s.reading = "src/booking/seats.ts" }
         "no-site" => { s.side_open = true; s.tab = .Site; s.panes = [4] }
-        "tabs" | "tabs-many" | "tabs-new" | "tabs-split" => {
+        "tabs" | "tabs-many" | "tabs-new" | "tabs-split" | "splits" | "split-new" | "split-below" | "split-drag" | "thread-menu" | "tab-menu" => {
             let open: Vec<u64> = if screen == "tabs-many" { [0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4] } else { [0, 1, 4] }
             s.boards = [gush.core.Board { project: s.projects[s.threads[0].project].key(), tabs: [gush.core.tab_of([t], 0) for t in open] }]
             s.panes = [0]
             s.focus = 0
             if screen == "tabs-new" { s.new_tab() }
-            if screen == "tabs-split" { s.show_beside(5) }
+            if screen != "tabs" && screen != "tabs-new" && screen != "tabs-many" { s.win_w = 1440.0; s.win_h = 900.0; s.show_beside(5) }
+            if screen == "splits" || screen == "split-below" { let _ = s.land_on(3, 1, .Below); let _ = s.land_on(1, 0, .Below); s.focus = 0 }
+            if screen == "split-new" { s.focus = 1; s.split(.Below) }
+            if screen == "split-drag" { s.carry = .Some(Carry { thread: 3, x: 1300.0, y: 700.0, onto: .Some((1, .Below)) }) }
+            if screen == "thread-menu" { update(mut s, .ShowThread(3)); s.menu.x = 150.0; s.menu.y = 330.0; s.menu.placed = true }
+            if screen == "tab-menu" { update(mut s, .ShowTabMenu(1)); s.menu.x = 520.0; s.menu.y = 34.0; s.menu.placed = true }
         }
         "split" => { s.panes = [0, 1]; s.focus = 1; s.write_in = .Some(1) }
         "new" => s.page = .New

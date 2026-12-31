@@ -75,6 +75,13 @@ pub struct State {
     /// The thread that hasn't begun gets a tab of its own, and doesn't take the place of what's open.
     pub fresh_tab: bool = false
     pub tab_held: Option<TabHeld> = .None
+    /// Or it's written beside the chat in front, and stays there.
+    pub fresh_side: Option<gush.core.Edge> = .None
+    pub carry: Option<Carry> = .None
+    /// A line between chats is being dragged, how often that began or ended, and which one was taken last and when.
+    pub split_held: bool = false
+    pub split_n: u64 = 0
+    pub split_last: Option<(u64, u64)> = .None
     /// How far above its end each chat was when it left the screen.
     pub downs: Vec<(str, f32)> = []
     /// The right side: whether it's open, which tab, and how wide someone made it.
@@ -301,6 +308,16 @@ pub enum Msg {
     Open(u64)
     OpenBeside(u64)
     OpenInTab(u64)
+    /// A new thread at that side of the one in front.
+    Split(gush.core.Edge)
+    LandOn { thread: u64, side: gush.core.Edge }
+    GoPart(gush.core.Edge)
+    HoldLine { n: u64, held: bool }
+    MoveLine { n: u64, to: f32 }
+    CloseOthers(u64)
+    /// The menus of a thread in the list, and of a tab.
+    ShowThread(u64)
+    ShowTabMenu(u64)
     NewTab
     GoTab(u64)
     /// None is the thread that hasn't begun.
@@ -539,6 +556,12 @@ pub enum Msg {
 /// The marked row of the page itself, whatever is open over it.
 pub fn State.page_at(s: State) -> u64 { if s.over == .None { s.at } else { s.under_at } }
 
+/// What the page for a new thread is in: the window, or its place beside other chats.
+pub fn State.fresh_root(s: State) -> ui.Id {
+    let parts = ui.Id.root().child("window").child("parts")
+    if s.shows_chats() { parts.child("panes").child("new-at").child("box") } else { parts }
+}
+
 pub fn State.shown(s: State) -> u64 { if s.focus < s.panes.len() { s.panes[s.focus] } else { 0 } }
 
 pub fn update(mut s: State, move msg: Msg) {
@@ -546,10 +569,11 @@ pub fn update(mut s: State, move msg: Msg) {
     // Files and the site aren't there yet for real projects.
     if s.live && (msg is .ShowTab(t) && !s.tabs().contains(t) || msg is .OpenTab(o) && !s.tabs().contains(o)) { return }
     if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .Send(_) | .Answer { .. } | .Choose { s.to_end = true }
-    if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Send(_) | .Answer { .. } | .Choose | .ShowPage(_) | .NewIn(_) | .ToggleSearch | .CloseOver | .AskKeys(_) | .Do(_) | .Pick(_) | .PickIn { .. } | .Picked(_) | .Focus(_) | .ChooseModel | .PickModel(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .MakeDefault(_) | .BringBack(_) | .OpenHow(_) | .UseAccount { .. } | .ShowAccounts | .FoldUsage | .NameAccount | .GoOnWith { .. } | .WaitForLimit(_) | .StopWaiting { .. } | .TryAgain(_) { s.to_field = true }
-    if msg is .Draft { .. } | .Write { .. } | .Send(_) | .Open(_) | .OpenInTab(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Focus(_) { s.typing = .None; s.shell_waits = false }
+    if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .Split(_) | .LandOn { .. } | .GoPart(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Send(_) | .Answer { .. } | .Choose | .ShowPage(_) | .NewIn(_) | .ToggleSearch | .CloseOver | .AskKeys(_) | .Do(_) | .Pick(_) | .PickIn { .. } | .Picked(_) | .Focus(_) | .ChooseModel | .PickModel(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .MakeDefault(_) | .BringBack(_) | .OpenHow(_) | .UseAccount { .. } | .ShowAccounts | .FoldUsage | .NameAccount | .GoOnWith { .. } | .WaitForLimit(_) | .StopWaiting { .. } | .TryAgain(_) { s.to_field = true }
+    if msg is .Draft { .. } | .Write { .. } | .Send(_) | .Open(_) | .OpenInTab(_) | .Split(_) | .LandOn { .. } | .GoPart(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Focus(_) { s.typing = .None; s.shell_waits = false }
     let project = s.site_project()
     let first = s.page == .Welcome
+    let msg_ends = msg is .CloseOver
     let (was_over, was_page, was_at) = (s.over, s.page, s.at)
     let fresh_in = s.fresh.project
     let typed: Option<u64> = if msg is .Write { side, ask, .. } && !(ask is .Scroll(_) | .LetGo | .Copy) { .Some(side) } else { .None }
@@ -566,13 +590,21 @@ pub fn update(mut s: State, move msg: Msg) {
             s.show_beside(id)
         }
         .OpenInTab(id) => { s.threads[id].closed = false; s.over = .None; s.show_thread(id, true) }
+        .Split(side) => s.split(side)
+        .LandOn { thread, side } => { let _ = s.land_on(thread, s.focus, side) }
+        .GoPart(side) => s.go_part(side)
+        .HoldLine { n, held } => s.hold_line(n, held)
+        .MoveLine { n, to } => s.move_line(n, to, s.win_w, s.win_h)
+        .CloseOthers(at) => s.close_others(at)
+        .ShowThread(at) => { s.menu = ProjectMenu { project: s.threads[at].project, thread: .Some(at) }; s.over = .Project }
+        .ShowTabMenu(at) => { s.menu = ProjectMenu { tab: .Some(at) }; s.over = .Project }
         .NewTab => s.new_tab()
         .GoTab(at) => s.go_tab(at)
         .CloseTab(at) => s.close_tab(at)
         .GoProject(at) => if s.moving is .None { if s.show_project(at) { s.projects[at].folded = false } else { s.projects[at].folded = !s.projects[at].folded } }
         .ClosePane(at) => s.close_pane(at)
-        .Focus(at) => s.focus = at
-        .CloseThread(at) => s.close_thread(at)
+        .Focus(at) => { s.focus = at; if s.page == .New { s.page = .Threads; s.to_field = true } }
+        .CloseThread(at) => { if s.over == .Project { s.over = .None }; s.close_thread(at) }
         .FlipTerminal { thread, sure } => { s.flip_terminal(thread, sure); s.typing = if s.in_terminal(thread) { .Some(.Agent) } else { .None }; s.to_field = true }
         .TermAsk { thread, kind, ask } => s.term_ask(thread, kind, ask)
         .TermPoint { thread, kind, row, col, press } => s.term_point(thread, kind, row, col, press)
@@ -625,7 +657,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .JoinHere => { s.show_join = true; s.joining.placing = ""; s.to_field = true }
         // Everything of that computer, in the list.
         .OnlyOn(name) => s.settings.list.filter = gush.core.ListFilter { computers: [move name] }
-        .ShowPage(p) => { s.fresh_tab = false; if p == .Computers { if s.joining.step == .Closed { s.joining.step = .Typing }; s.machines_ms = 0 }; s.page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = false }
+        .ShowPage(p) => { s.fresh_tab = false; s.fresh_side = .None; if p == .Computers { if s.joining.step == .Closed { s.joining.step = .Typing }; s.machines_ms = 0 }; s.page = p; s.over = .None; s.adding = ""; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = false }
         .ToggleSide => { s.side_open = !s.side_open; s.type_in_shell() }
         .ShowTab(t) => { s.tab = t; s.asking = .None; s.type_in_shell() }
         .OpenTab(t) => { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
@@ -664,7 +696,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Adding(text) => { s.adding = move text; s.add_said = ""; s.holds = .None; s.at = 0; s.marked = !s.adding.trim().is_empty(); s.to_row = true }
         .ChooseFolder { source } => if !s.choosing { s.as_source = source; s.ask_folder = true }
         .AddFound(at) => s.choose_candidate(at)
-        .NewIn(at) => { s.fresh_tab = false; s.projects[at].awake = true; s.fresh.project = at; s.page = .New; s.over = .None }
+        .NewIn(at) => { s.fresh_tab = false; s.fresh_side = .None; s.projects[at].awake = true; s.fresh.project = at; s.page = .New; s.over = .None }
         .Join(step) => match step {
             .Closed | .Typing => { s.joining = Joining { step: if step == .Typing || s.page == .Computers { .Typing } else { .Closed }, offers: s.joining.offers.clone(), read: s.joining.read, kind: s.joining.kind }; s.to_field = true }
             .Looking => s.join_computer(false)
@@ -858,6 +890,8 @@ pub fn update(mut s: State, move msg: Msg) {
             .Search => update(mut s, .ToggleSearch)
             .NewThread => update(mut s, .ShowPage(.New))
             .NewTab => s.new_tab()
+            .SplitRight => s.split(.Right)
+            .SplitBelow => s.split(.Below)
             .NextTab => s.step_tab(true)
             .PreviousTab => s.step_tab(false)
             .CloseThread => if s.closes_tab() { s.close_front() } else if s.page == .Threads && !s.panes.is_empty() { let at = s.shown(); s.close_thread(at) }
@@ -880,6 +914,8 @@ pub fn update(mut s: State, move msg: Msg) {
     if first && s.page != .Welcome { s.settings.welcomed = true }
     s.obey()
     if s.page == .Threads { s.keep_board() }
+    if s.page != .New { s.fresh_side = .None }
+    if msg_ends { s.carry = .None }
     s.offer_names(typed)
     if s.page == .New { s.fit_agent() }
     if s.over != .None { s.last_over = s.over }
@@ -916,8 +952,7 @@ priv fn State.send(mut s: State) {
         s.fresh.files = []
         s.threads.push(move t)
         at = s.threads.len() - 1
-        let new = s.fresh_tab
-        s.show_thread(at, new)
+        s.show_new(at)
     }
     s.threads[at].draft = ""
     s.threads[at].files = []
@@ -1095,7 +1130,7 @@ pub fn State.field_id(s: State) -> ui.Id {
     let parts = window.child("parts")
     if s.page == .Settings && s.choosing_model() { return s.settings_models_id().child("ask").child("q") }
     match s.page {
-        .New => if s.past_find is .Some(_) { parts.child("fresh").child("past").child("head").child("q") } else { box_id(parts.child("fresh")) }
+        .New => if s.past_find is .Some(_) { s.fresh_root().child("fresh").child("past").child("head").child("q") } else { box_id(s.fresh_root().child("fresh")) }
         .Threads => if s.typing == .Some(.Shell) && s.shell_shown() { parts.child("panel").child("full").child("body").child("${s.tab.title()}${s.shown()}").child("term") }
         else if !s.panes.is_empty() && s.in_terminal(s.shown()) { parts.child("panes").child("pane${s.focus}").child("body").child("term") }
         else if s.find is .Some(_) { s.find_id() }
@@ -1128,7 +1163,7 @@ pub fn State.models_id(s: State) -> ui.Id {
 /// Every message box there can be on this page.
 pub fn State.write_ids(s: State) -> Vec<ui.Id> {
     let parts = ui.Id.root().child("window").child("parts")
-    if s.page == .New { return [box_id(parts.child("fresh"))] }
+    if s.page == .New { return [box_id(s.fresh_root().child("fresh"))] }
     [box_id(parts.child("panes").child("pane$i").child("body").child("write")) for i in 0..s.panes.len()]
 }
 

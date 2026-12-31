@@ -302,7 +302,7 @@ priv fn answer(l: Look, mut v: ui.View<Msg>, key: str, label: str, says: str, st
 }
 
 /// A new thread: the message box, with the project it's for.
-pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32) {
+pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32, high: f32) {
     let l = s.look
     let bg = v.style(arrives(ui.Style { bg: .Some(l.sheet) }))
     let ask = v.style(ink(24.0, TEXT_BOLD, l.ink))
@@ -310,7 +310,7 @@ pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32) {
     let read = read_w(width)
     let pick = v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.06)), bg: if s.over == .Pick && s.picking == .Project { .Some(l.tint(l.sheet, 0.08)) } else { .None } })
     v.col("fresh", ui.Box { w: .Fixed { pt: width }, h: .Fill, align: .Center, style: bg }) { mut v =>
-        v.spacer("above", .Fill, .Fixed { pt: fresh_top(v.height()) - 52.0 })
+        v.spacer("above", .Fill, .Fixed { pt: fresh_top(high) - 52.0 })
         v.row("ask", ui.Box { w: .Fixed { pt: read }, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
             v.text_box("q", FRESH_ASK, .Hug, .Hug, ask)
             v.row("project", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(7.0, 0.0), style: pick }) { mut v =>
@@ -321,7 +321,7 @@ pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32) {
             }
         }
         v.spacer("s1", .Fill, .Fixed { pt: 18.0 })
-        composer(s, mut v, s.fresh, 0, read)
+        composer(s, mut v, s.fresh, s.fresh_box(), read)
         v.spacer("s2", .Fill, .Fixed { pt: 10.0 })
         if s.placing is .Some(p) { ask_place(s, mut v, p, read) }
         else { v.row("under", ui.Box { w: .Fixed { pt: read }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(17.0, 0.0) }) { mut v =>
@@ -344,8 +344,8 @@ pub fn fresh(s: State, mut v: ui.View<Msg>, width: f32) {
             v.space()
         } }
         v.spacer("s3", .Fill, .Fixed { pt: 20.0 })
-        let line = line_h(s, mut v, s.fresh, 0, read)
-        let h = v.height()
+        let line = line_h(s, mut v, s.fresh, s.fresh_box(), read)
+        let h = high
         past_list(s, mut v, read, h - fresh_top(h) - line - (if s.placing is .Some(_) { 92.0 } else { 58.0 }) - 14.0)
     }
 }

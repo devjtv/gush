@@ -84,3 +84,60 @@ test "a board is the same after it was kept, without threads that are gone" {
     assert in_tabs(only) == [[1], [1]] && only.at == 1
     assert KeptBoard { project: "x", at: 99, tabs: [KeptTab { at: 7, columns: [KeptColumn { share: 0, parts: [KeptPart { thread: "a", share: 999_999 }] }] }] }.board({ _ => .Some(0) }).tabs[0].at == 0
 }
+
+priv fn columns(t: BoardTab) -> Vec<Vec<u64>> { [[p.thread for p in c.parts] for c in t.columns] }
+
+test "a thread lands at the side it's let go on" {
+    let t = tab_of([1], 0)
+    assert t.place(2, 0, .Right) && columns(t) == [[1], [2]] && t.at == 1
+    assert t.place(3, 1, .Below) && columns(t) == [[1], [2, 3]] && t.at == 2
+    assert t.place(4, 0, .Above) && columns(t) == [[4, 1], [2, 3]] && t.at == 0
+    assert !t.place(5, 0, .Left) && t.threads().len() == 4
+    // In the middle there's always room, since it takes a place.
+    assert t.place(5, 0, .Middle) && columns(t) == [[5, 1], [2, 3]]
+}
+
+test "moving within a tab leaves nothing behind" {
+    let t = tab_of([1, 2, 3], 0)
+    assert t.place(1, 2, .Below) && columns(t) == [[2], [3, 1]] && t.at == 2
+    assert t.place(3, 0, .Left) && columns(t) == [[3], [2], [1]] && t.at == 0
+    assert t.place(3, 2, .Middle) && columns(t) == [[1], [2], [3]] && t.at == 2
+    assert !t.place(3, 2, .Below) && !t.place(3, 9, .Left)
+    assert t.place(1, 1, .Right) && columns(t) == [[2], [1], [3]]
+}
+
+test "a line moves only what's on both sides of it, and nothing gets too small" {
+    let t = tab_of([1, 2, 3], 0)
+    assert sizes([c.share for c in t.columns], 1200.0, 300.0) == [400.0, 400.0, 400.0]
+    t.widen(0, 500.0, 1200.0, 300.0)
+    let now = sizes([c.share for c in t.columns], 1200.0, 300.0)
+    assert std.f32.abs(now[0] - 500.0) < 1.0 && std.f32.abs(now[1] - 300.0) < 1.0 && std.f32.abs(now[2] - 400.0) < 1.0
+    t.widen(1, 5000.0, 1200.0, 300.0)
+    let far = sizes([c.share for c in t.columns], 1200.0, 300.0)
+    assert std.f32.abs(far[1] - 400.0) < 1.0 && std.f32.abs(far[2] - 300.0) < 1.0
+    // Too little room to move anything, and a line that isn't there.
+    let before = t.clone()
+    t.widen(0, 10.0, 600.0, 300.0)
+    t.widen(2, 10.0, 1200.0, 300.0)
+    assert t == before
+    t.even(.None)
+    assert sizes([c.share for c in t.columns], 1200.0, 300.0) == [400.0, 400.0, 400.0]
+    assert sizes([0, 0], 1000.0, 300.0) == [500.0, 500.0] && sizes([100], 90.0, 300.0) == [90.0]
+}
+
+test "heights in a column move on their own" {
+    let t = tab_of([1, 2], 0)
+    assert t.place(3, 0, .Below)
+    t.heighten(0, 0, 500.0, 800.0, 200.0)
+    let now = sizes([p.share for p in t.columns[0].parts], 800.0, 200.0)
+    assert std.f32.abs(now[0] - 500.0) < 1.0 && std.f32.abs(now[1] - 300.0) < 1.0 && t.columns[1].parts[0].share == 100
+    t.even(.Some(0))
+    assert sizes([p.share for p in t.columns[0].parts], 800.0, 200.0) == [400.0, 400.0]
+}
+
+test "a tab that's let go on the one in front is part of it from then on" {
+    let b = three()
+    assert b.land(1, 0, .Below)
+    assert in_tabs(b) == [[2], [3, 1]] && b.at == 1 && b.tabs[1].at == 1
+    assert !b.land(1, 1, .Left)
+}
