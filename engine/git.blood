@@ -336,7 +336,8 @@ priv fn mark_for(of: gush.core.GitOf, path: str, text: [u8]) -> str {
 }
 
 priv fn GitPlace.commit_diff(g: GitPlace, id: str, paths: Vec<str>) -> GitRaw needs { std.sys.Process, std.sys.Fs } {
-    let args: Vec<str> = ["log", "-1", "--no-walk", "--format=", "-p", "--diff-merges=first-parent"]
+    // Git 2.34 shows nothing of a merge without the last one, when only some files are asked for.
+    let args: Vec<str> = ["log", "-1", "--no-walk", "--format=", "-p", "--diff-merges=first-parent", "--first-parent"]
     for d in DIFF[1..] { args.push(d.clone()) }
     args.push("--end-of-options")
     args.push("$id^{commit}")
