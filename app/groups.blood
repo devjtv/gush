@@ -1,0 +1,251 @@
+/// The groups in the settings: all of them, and then one of them with its fields, its scripts, and where it's used.
+namespace gush
+
+fn groups_page(s: State, mut v: ui.View<Msg>, room: f32) {
+    if s.group_called(s.groups_seen.group) is .Some(g) { one_group(s, mut v, g, room); return }
+    let l = s.look
+    title(l, mut v, "Workflows", "Things you do often, with the fields they need. Made once, used in any project.")
+    for g in s.groups { group_card(s, mut v, g, room) }
+    add_row(s, mut v, "new", "New workflow", room, .NewGroup)
+}
+
+priv fn add_row(s: State, mut v: ui.View<Msg>, key: str, says: str, room: f32, move msg: Msg) {
+    let l = s.look
+    v.row(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 40.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: v.style(ui.Style { radius: 10.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+        v.on_click(msg)
+        v.describe_label(says)
+        icon(s, mut v, "i", "plus", .Quiet)
+        v.text_box("t", says, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
+    }
+}
+
+/// How many projects use it, and whether new ones get it.
+fn State.used_said(s: State, g: gush.core.Group) -> str {
+    let n: u64 = 0
+    for u in s.group_uses { if u.group == g.id && !u.off { n += 1 } }
+    let usual = s.groups_usual.contains(g.id)
+    if n == 0 { if usual { "New projects get it" } else { "Not used yet" } } else { "${gush.core.counted(n, "project")}${if usual { ", and new ones" } else { "" }}" }
+}
+
+priv fn group_card(s: State, mut v: ui.View<Msg>, g: gush.core.Group, room: f32) {
+    let l = s.look
+    let says = s.used_said(g)
+    let small = ui.Font.sized(12.5, TEXT)
+    let side = v.measure_text(says, small)
+    v.row("g-${g.id}", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 58.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: v.style(ui.Style { radius: 10.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+        v.on_click(.ShowGroup(g.id.clone()))
+        v.describe_label(g.name)
+        icon(s, mut v, "i", if g.icon.is_empty() { "terminal" } else { g.icon.clone() }, .Quiet)
+        v.col("w", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            one_line(mut v, "n", g.name, ui.Font.sized(13.5, TEXT_MEDIUM), room - side - 110.0, l.ink)
+            one_line(mut v, "a", if g.about.is_empty() { parts_said(g) } else { g.about.clone() }, small, room - side - 110.0, l.faint)
+        }
+        v.text_box("u", says, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+        icon(s, mut v, "o", "chevron-right", .Faint)
+    }
+}
+
+priv fn parts_said(g: gush.core.Group) -> str { "${gush.core.counted(g.fields.len(), "field")}, ${gush.core.counted(g.scripts.len(), "action")}" }
+
+priv fn one_group(s: State, mut v: ui.View<Msg>, g: gush.core.Group, room: f32) {
+    let l = s.look
+    let part = s.groups_seen.part
+    v.row("back", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: ROW_PAD - 6.0, top: 0.0, right: ROW_PAD, bottom: 0.0 } }) { mut v =>
+        tool(s, mut v, "b", "arrow-left", "All workflows", false, l.sheet, .ShowGroup(""))
+        icon(s, mut v, "i", if g.icon.is_empty() { "terminal" } else { g.icon.clone() }, .Quiet)
+        one_line(mut v, "n", g.name, ui.Font.sized(15.0, TEXT_BOLD), room - 120.0, l.ink)
+    }
+    if !g.about.is_empty() { v.col("about", ui.Box { pad: ui.Insets { left: ROW_PAD, top: 0.0, right: ROW_PAD, bottom: 4.0 } }) { mut v => paragraph(l, mut v, "t", g.about, room - 2.0 * ROW_PAD, 13.0, 20.0, TEXT, l.quiet) } }
+    v.row("parts", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 50.0 }, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        let names: Vec<str> = ["Fields", "Actions", "Projects"]
+        choices(l, mut v, "which", names.view_of(), part, |i: u64| -> Msg { .GroupPart(i) })
+    }
+    if part == 0 {
+        // Side by side with what they belong to, so nobody has to open each one to see it.
+        for (of, says, more) in [(gush.core.FieldFor.Environment, "For each environment", "Such as staging and production"), (.Project, "For each project", ""), (.Group, "For the whole workflow", "The same everywhere")] {
+            let fields = [f.clone() for f in g.fields if f.of == of]
+            if fields.is_empty() { continue }
+            part_line(l, mut v, says, more, room)
+            for f in fields { field_row(s, mut v, g, f, room) }
+            v.spacer("sp-$says", .Fill, .Fixed { pt: 10.0 })
+        }
+        add_row(s, mut v, "add", "Add a field", room, .NewField(g.id.clone()))
+    } else if part == 1 {
+        for x in g.scripts { script_card(s, mut v, x, room) }
+        add_row(s, mut v, "add", "Add an action", room, .NewScript(g.id.clone()))
+    } else {
+        flip_row(s, mut v, "usual", "Use it for new projects", "You can still take it off a project.", s.groups_usual.contains(g.id), room, .UsualGroup(g.id.clone()))
+        v.spacer("sp", .Fill, .Fixed { pt: 6.0 })
+        for p in s.projects {
+            let on = s.group_uses.any({ u => u.group == g.id && u.folder == p.folder && !u.off })
+            flip_row(s, mut v, "p-${p.name}", p.name, "", on, room, .UseGroup { group: g.id.clone(), folder: p.folder.clone() })
+        }
+    }
+}
+
+priv fn part_line(l: Look, mut v: ui.View<Msg>, says: str, more: str, room: f32) {
+    v.row("h-$says", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        v.text_box("n", says, .Hug, .Hug, v.style(ink(13.0, TEXT_BOLD, l.ink)))
+        v.text_box("m", more, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+    }
+}
+
+fn kind_icon(k: gush.core.FieldKind) -> str {
+    match k {
+        .Text | .LongText | .Number => "type", .YesNo => "check", .Choice | .Choices | .Lines => "list-filter", .WebAddress => "globe", .Server | .Port => "server", .Branch => "git-branch"
+        .Command => "terminal", .HerePath | .ServerFolder => "folder", .KeyFile => "file-text", .Computer => "monitor", .Password => "shield"
+    }
+}
+
+priv fn field_row(s: State, mut v: ui.View<Msg>, g: gush.core.Group, f: gush.core.Field, room: f32) {
+    let l = s.look
+    let open = s.groups_seen.row == f.id
+    let under = if open { l.tint(l.sheet, 0.045) } else { l.sheet }
+    v.col("f-${f.id}", ui.Box { w: .Fixed { pt: room }, style: v.style(ui.Style { bg: .Some(under), radius: 10.0 }) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: v.style(ui.Style { radius: 10.0, hover_bg: if open { .None } else { .Some(l.tint(l.sheet, 0.05)) } }) }) { mut v =>
+            v.on_click(.OpenPart(if open { "" } else { f.id.clone() }))
+            v.describe_label(f.name)
+            icon(s, mut v, "i", kind_icon(f.kind), .Faint)
+            one_line(mut v, "n", f.name, ui.Font.sized(13.0, TEXT_MEDIUM), room * 0.45, l.ink)
+            v.space()
+            v.text_box("k", if f.needed { "${f.kind.title()}, needed" } else { f.kind.title() }, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+            arrow(s, mut v, "o", open)
+        }
+        if open {
+            v.col("more", ui.Box { gap: 2.0, pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 12.0 }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+                let inner = room - 28.0
+                let id = f.id.clone()
+                form_row(s, mut v, "name", ("Name", ""), f.name, under, inner, .Name)
+                pick_row(s, mut v, "kind", "Type", f.kind.title(), under, inner)
+                if f.kind is .Choice | .Choices { form_row(s, mut v, "options", ("Choices", "One after the other, with commas"), std.text.join(f.options, ", "), under, inner, .Options) }
+                form_row(s, mut v, "usual", ("Usual value", "Empty until someone fills it in"), f.usual, under, inner, .Usual)
+                form_row(s, mut v, "hint", ("Hint", "What to fill in, in a few words"), f.hint, under, inner, .Hint)
+                if f.only_when is .Some(w) {
+                    let other = if g.field(w.field) is .Some(o) { o.name.clone() } else { w.field.clone() }
+                    pick_row(s, mut v, "when", "Only shows", if w.is.is_empty() { "When $other has a value" } else { "When $other is ${w.is}" }, under, inner)
+                }
+                v.row("needed", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+                    v.on_click(.ChangeField { field: id.clone(), part: .Needed, text: "" })
+                    v.describe_label("Must be filled in")
+                    v.text_box("t", "Must be filled in", .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+                    v.space()
+                    switch(l, mut v, "needed-${f.id}", f.needed)
+                }
+                v.row("foot", ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+                    v.text_box("v", "Scripts find it as ", .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+                    v.text_box("c", f.variable(), .Hug, .Hug, v.style(ink(12.0, CODE, l.quiet)))
+                    v.space()
+                    quiet_button(l, mut v, "gone", "Take it out", .ChangeField { field: id, part: .Gone, text: "" })
+                }
+            }
+        }
+    }
+}
+
+/// What of a field someone changes.
+@derive(Copy, Eq)
+pub enum FieldPart { Name, Usual, Hint, Options, Needed, Gone }
+
+const FORM_NAME: f32 = 110.0
+
+priv fn form_row(s: State, mut v: ui.View<Msg>, key: str, words: (str, str), value: str, under: ui.Color, room: f32, part: FieldPart) {
+    let l = s.look
+    let (says, hint) = words
+    let back = l.tint(under, 0.06)
+    let id = s.groups_seen.row.clone()
+    v.row(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        v.text_box("l", says, .Fixed { pt: FORM_NAME }, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+        v.row("b", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: v.style(ui.Style { bg: .Some(back), radius: 8.0 }) }) { mut v =>
+            v.field("f", hint, value, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if value.is_empty() { l.faint } else { l.ink }), bg: .Some(back), pad: ui.Insets.xy(1.0, 0.0) }) }) { move typed => .ChangeField { field: id.clone(), part, text: move typed } }
+        }
+    }
+}
+
+priv fn pick_row(s: State, mut v: ui.View<Msg>, key: str, says: str, now: str, under: ui.Color, room: f32) {
+    let l = s.look
+    v.row(key, ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 42.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        v.text_box("l", says, .Fixed { pt: FORM_NAME }, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+        v.row("b", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(l.tint(under, 0.06)), radius: 8.0, hover_bg: .Some(l.tint(under, 0.10)) }) }) { mut v =>
+            v.on_click(.Nothing)
+            v.describe_label("$says: $now")
+            one_line(mut v, "t", now, ui.Font.sized(13.0, TEXT), room - FORM_NAME - 90.0, l.ink)
+            v.space()
+            icon(s, mut v, "o", "chevrons-up-down", .Faint)
+        }
+    }
+}
+
+priv fn script_card(s: State, mut v: ui.View<Msg>, x: gush.core.Script, room: f32) {
+    let l = s.look
+    let open = s.groups_seen.row == x.id
+    let under = if open { l.tint(l.sheet, 0.045) } else { l.sheet }
+    v.col("s-${x.id}", ui.Box { w: .Fixed { pt: room }, style: v.style(ui.Style { bg: .Some(under), radius: 10.0 }) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: v.style(ui.Style { radius: 10.0, hover_bg: if open { .None } else { .Some(l.tint(l.sheet, 0.05)) } }) }) { mut v =>
+            v.on_click(.OpenPart(if open { "" } else { x.id.clone() }))
+            v.describe_label(x.name)
+            icon(s, mut v, "i", if x.icon.is_empty() { "terminal" } else { x.icon.clone() }, .Quiet)
+            v.col("w", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                one_line(mut v, "n", x.name, ui.Font.sized(13.0, TEXT_MEDIUM), room - 180.0, l.ink)
+                if !x.about.is_empty() { one_line(mut v, "a", x.about, ui.Font.sized(12.5, TEXT), room - 180.0, l.faint) }
+            }
+            v.text_box("c", gush.core.counted(x.steps.len(), "step"), .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+            arrow(s, mut v, "o", open)
+        }
+        if open {
+            v.col("more", ui.Box { gap: 14.0, pad: ui.Insets { left: 38.0, top: 0.0, right: ROW_PAD, bottom: 14.0 }, style: v.style(arrives(ui.Style {})) }) { mut v => for i in 0..x.steps.len() { step_card(s, mut v, i, x.steps[i], under, room - 38.0 - ROW_PAD) } }
+        }
+    }
+}
+
+priv fn step_card(s: State, mut v: ui.View<Msg>, i: u64, x: gush.core.ScriptStep, under: ui.Color, room: f32) {
+    let l = s.look
+    v.col("step$i", ui.Box { w: .Fixed { pt: room }, gap: 7.0 }) { mut v =>
+        v.row("h", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center, gap: 9.0 }) { mut v =>
+            v.text_box("i", "${i + 1}", .Fixed { pt: 10.0 }, .Hug, v.style(ink(13.0, TEXT, l.faint)))
+            one_line(mut v, "n", x.name, ui.Font.sized(13.0, TEXT_MEDIUM), room - 200.0, l.ink)
+            v.space()
+            v.text_box("w", "${x.runner()}, ${if x.at is .Server { "on the server" } else { "on this computer" }}", .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+        }
+        let text = if x.text.is_empty() { x.file.clone() } else { x.text.clone() }
+        let rows = code_of(text, match x.runner() { "node" => "js", "python" => "py", _ => "shell" })
+        v.stack("code", ui.Box { h: .Fixed { pt: rows.len().to_f32() * 20.0 + 16.0 }, style: v.style(ui.Style { bg: .Some(l.tint(under, 0.05)), radius: 8.0, clip_children: true }) }) { mut v =>
+            let cell = code_cell(mut v)
+            for n in 0..rows.len() { line_row(l, mut v, rows[n], 0, 400, 12.0, 8.0 + n.to_f32() * 20.0, cell, .None) }
+            v.describe_label("The script of ${x.name}")
+        }
+    }
+}
+
+// What people change
+
+/// Turning it off in a project keeps its values, for when it's wanted again.
+fn State.use_group(mut s: State, group: str, folder: str) {
+    for u in mut s.group_uses { if u.group == group && u.folder == folder { u.off = !u.off; return } }
+    s.group_uses.push(gush.core.GroupUse { group: group.clone(), folder: folder.clone() })
+}
+
+fn State.set_value(mut s: State, key: str, field: str, text: str) {
+    let Some(i) = s.group_uses.find_index({ u => use_key(u) == key }) else { return }
+    let Some(g) = s.group_called(s.group_uses[i].group) else { return }
+    let Some(f) = g.field(field) else { return }
+    match f.of {
+        .Project => gush.core.put_value(mut s.group_uses[i].values, field, text)
+        .Environment => { let at = s.place_of(s.group_uses[i]); if at < s.group_uses[i].places.len() { gush.core.put_value(mut s.group_uses[i].places[at].values, field, text) } }
+        .Group => {
+            for x in mut s.group_shared { if x.0 == g.id { gush.core.put_value(mut x.1, field, text); return } }
+            s.group_shared.push((g.id.clone(), [gush.core.FieldValue { field: field.clone(), text: text.clone() }]))
+        }
+    }
+}
+
+fn State.change_field(mut s: State, field: str, part: FieldPart, text: str) {
+    let Some(i) = s.groups.find_index({ g => g.id == s.groups_seen.group }) else { return }
+    if part == .Gone { s.groups[i].fields.retain({ f => f.id != field }); s.groups_seen.row = ""; return }
+    for f in mut s.groups[i].fields {
+        if f.id != field { continue }
+        match part {
+            .Name => f.name = text.clone(), .Usual => f.usual = text.clone(), .Hint => f.hint = text.clone(), .Needed => f.needed = !f.needed, .Gone => {}
+            .Options => f.options = [o.trim().clone() for o in text.split(",") if !o.trim().is_empty()]
+        }
+    }
+}

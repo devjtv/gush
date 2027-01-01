@@ -40,7 +40,9 @@ fn Hub.ask_list(mut h: Hub, conn: u64, ask: gush.core.ListAsk, change: u64) need
     h.lists.watching = [if w.0 == conn { (w.0, change) } else { (w.0, w.1) } for w in h.lists.watching]
     let fresh = ask is .Thread { thread } && h.lists.list.thread_at(thread.id) is .None
     let had = if ask is .Project { project } && h.lists.list.project_at(project.folder) is .Some(at) { h.lists.list.projects[at].picture.clone() } else { "" }
+    let before = h.lists.list.projects.len()
     if !h.lists.list.change(ask) { return }
+    if h.lists.list.projects.len() > before { let folder = h.lists.list.projects[before].folder.clone(); h.project_came(folder) }
     if ask is .Project { project } && project.picture != had { h.picture_changed(project.folder) }
     // A window brings threads from before the engine kept a list.
     if fresh && ask is .Thread { thread } && h.lists.list.thread_at(thread.id) is .Some(at) {
@@ -58,7 +60,7 @@ fn Hub.list_changed(mut h: Hub, what: str) needs { std.sys.Clock } {
 fn Hub.list_opened(mut h: Hub, setup: gush.core.Setup) needs { std.sys.Clock } {
     let projects = h.lists.list.projects.len()
     h.lists.list.opened(setup, wall_ms())
-    if h.lists.list.projects.len() > projects { h.list_changed(setup.folder) }
+    if h.lists.list.projects.len() > projects { h.list_changed(setup.folder); h.project_came(setup.folder) }
     h.list_changed(setup.thread)
 }
 

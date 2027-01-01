@@ -103,7 +103,7 @@ priv fn source(s: State, mut v: ui.View<Msg>, at: u64, wide: f32) {
 }
 
 /// One row of a line, with its part of what's selected.
-priv fn line_row(l: Look, mut v: ui.View<Msg>, c: CodeLine, row: u64, cols: u64, x: f32, y: f32, cell: f32, marked: Option<(u64, u64)>) {
+fn line_row(l: Look, mut v: ui.View<Msg>, c: CodeLine, row: u64, cols: u64, x: f32, y: f32, cell: f32, marked: Option<(u64, u64)>) {
     let font = code_font()
     let (from, upto) = c.part(row, cols)
     if upto <= from { return }

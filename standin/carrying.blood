@@ -1,0 +1,78 @@
+/// The check for groups on two computers: two engines, and a window that carries what's newer from one to the other.
+namespace gush.standin
+
+/// Does what a window does. Where both changed a group, `choose` says whose stays.
+priv fn carry(mut a: GroupWindow, mut b: GroupWindow, choose: gush.core.Newest) -> u64 needs { Everything } fails { Wrong } {
+    a.look(SECOND / 10)
+    b.look(SECOND / 10)
+    let all = gush.core.to_carry(a.seen.pasts(), b.seen.pasts())
+    let asked: u64 = 0
+    for c in all {
+        let newest = c.newest
+        if newest is .Ask { asked += 1; newest = choose }
+        if newest is .First { give(mut a, mut b, c.id, c.second)? } else { give(mut b, mut a, c.id, c.first)? }
+    }
+    make_sure(gush.core.to_carry(a.seen.pasts(), b.seen.pasts()).is_empty(), "they still aren't the same: ${a.seen.pasts()} ${b.seen.pasts()}")?
+    asked
+}
+
+priv fn give(mut from: GroupWindow, mut to: GroupWindow, id: str, over: str) needs { Everything } fails { Wrong } {
+    if from.seen.gone.find_index({ p => p.id == id }) is .Some(at) { to.does(.Bring { pack: gush.core.GroupPack { past: from.seen.gone[at].clone() }, over: over.clone() })?; return }
+    from.packs = []
+    from.w.client.ask(.Groups { ask: .Read { id: id.clone() } })
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while from.packs.is_empty() { if std.sys.Clock.now() > until { fail Wrong { what: "no pack of $id; ${from.refused}" } }; from.look(SECOND / 50) }
+    to.does(.Bring { pack: from.packs[0].clone(), over: over.clone() })?
+}
+
+priv fn named_now(g: GroupWindow) -> str { if g.seen.group("ferry-1") is .Some(x) { x.group.name.clone() } else { "none" } }
+
+priv fn renames(mut g: GroupWindow, name: str, script: str) needs { Everything } fails { Wrong } {
+    let now = g.seen.group("ferry-1") ?? fail Wrong { what: "there's no group to change" }
+    now.group.name = name.clone()
+    g.does(.Save { group: now.group.clone(), files: [gush.core.GroupFile { name: "hello.sh", text: script.clone() }], had: now.past.mark.clone() })?
+}
+
+fn two_computers(p: Place) -> str needs { Everything } fails { Wrong } {
+    let far = Place { own: p.own.clone(), data: gush.link.join(p.work, "studio-server/data"), work: p.work.clone() }
+    let _ = gush.engine.start_engine(far.own, far.data) catch { gush.engine.Trouble { why } => fail Wrong { what: why.clone() } }
+    let result = try carried(p, far)
+    end_engine(far)
+    match result { .Ok(note) => note.clone(), .Err(e) => fail e }
+}
+
+priv fn carried(p: Place, far: Place) -> str needs { Everything } fails { Wrong } {
+    let a = group_window(p, "")?
+    defer a.close()
+    let b = group_window(far, "")?
+    defer b.close()
+    a.does(.Save { group: ferry_group(), files: [gush.core.GroupFile { name: "hello.sh", text: "echo hello\n" }, gush.core.GroupFile { name: "logo.bin", text: "AP8=", packed: true }] })?
+    // What only a newer Gush knows goes along as well.
+    let (here, there) = (gush.link.join(p.data, "groups/ferry-1"), gush.link.join(far.data, "groups/ferry-1"))
+    put_file(gush.link.join(here, "group.json"), read_file(gush.link.join(here, "group.json")).replace("\"name\": \"Ferry\"", "\"name\": \"Ferry\", \"tide\": 7"))?
+    a.until("the change by hand", { s => s.group("ferry-1") is .Some(g) && g.past.been.len() == 1 })?
+    make_sure(carry(mut a, mut b, .First)? == 0 && read_file(gush.link.join(there, "group.json")).contains("\"tide\": 7") && read_file(gush.link.join(there, "scripts/hello.sh")) == "echo hello\n", "it didn't arrive")?
+    make_sure((std.sys.Fs.read(gush.link.join(there, "scripts/logo.bin")) ?? []) == [0u8, 255], "a file that isn't text changed on the way")?
+    // Changed there, then here, and each time the newest wins without a question.
+    renames(mut b, "Night ferry", "echo there\n")?
+    make_sure(carry(mut a, mut b, .First)? == 0 && named_now(a) == "Night ferry" && read_file(gush.link.join(here, "scripts/hello.sh")) == "echo there\n", "the far one didn't win")?
+    renames(mut a, "Early ferry", "echo here\n")?
+    // Someone changes it again between the look and the gift: nothing is written over.
+    let old = b.seen.group("ferry-1") ?? fail Wrong { what: "no group there" }
+    a.packs = []
+    a.w.client.ask(.Groups { ask: .Read { id: "ferry-1" } })
+    while a.packs.is_empty() { a.look(SECOND / 50) }
+    renames(mut b, "Late ferry", "echo late\n")?
+    make_sure(b.cant(.Bring { pack: a.packs[0].clone(), over: old.past.mark })?.contains("meanwhile"), "it wrote over a change")?
+    let broken = a.packs[0].clone()
+    broken.files[0].text = "echo something else\n"
+    make_sure(b.cant(.Bring { pack: broken, over: (b.seen.group("ferry-1") ?? fail Wrong { what: "no group there" }).past.mark })?.contains("damaged"), "a damaged one was taken")?
+    // Both changed it, so someone chooses, and after that it's quiet.
+    make_sure(carry(mut a, mut b, .Second)? == 1 && named_now(a) == "Late ferry" && named_now(b) == "Late ferry" && carry(mut a, mut b, .First)? == 0, "the choice didn't count: ${named_now(a)} ${named_now(b)}")?
+    // Taken away here, so it goes there too, and comes back the same way.
+    a.does(.Remove { id: "ferry-1" })?
+    make_sure(carry(mut a, mut b, .First)? == 0 && named_now(b) == "none" && read_file(gush.link.join(there, "group.json")).is_empty(), "it's still there")?
+    b.does(.Save { group: ferry_group(), files: [gush.core.GroupFile { name: "hello.sh", text: "echo hello\n" }] })?
+    make_sure(carry(mut a, mut b, .First)? == 0 && named_now(a) == "Ferry", "it didn't come back")?
+    ""
+}

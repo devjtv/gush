@@ -50,11 +50,15 @@ linear struct Hub {
     /// Folders whose files someone asked for, and by which connection.
     finds: Vec<FilesJob>
     finding: u64
+    /// The same for the Git screen.
+    gits: GitWork
     /// The newest first.
     skills: Vec<gush.core.SkillList>
     accounts: Accounts
     computer: gush.core.ComputerLook
     lists: Lists
+    groups: Groups
+    scripts: Runs
     helpers: Helpers
     /// Gush's own program, for the tools agents get.
     program: str
@@ -120,13 +124,23 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
     let dug = std.sync.Channel.new<PastDone>(0)
     let finds = std.sync.Channel.new<FilesJob>(0)
     let found = std.sync.Channel.new<FilesDone>(0)
+    let gits = std.sync.Channel.new<GitJob>(0)
+    let gitted = std.sync.Channel.new<GitDone>(0)
+    let groups = std.sync.Channel.new<GroupJob>(0)
+    let grouped = std.sync.Channel.new<GroupDone>(0)
+    let typing = std.sync.Channel.new<SuggestJob>(0)
+    let suggested = std.sync.Channel.new<SuggestDone>(0)
+    let asked = std.sync.Channel.new<ReadyJob>(0)
+    let readied = std.sync.Channel.new<ReadyDone>(0)
+    let begins = std.sync.Channel.new<RunStart>(0)
+    let ran = std.sync.Channel.new<FromRun>(RUN_NEWS)
     let counts = std.sync.Channel.new<CountJob>(0)
     let counted = std.sync.Channel.new<CountDone>(0)
     let sign_ins = std.sync.Channel.new<SignInStart>(0)
     let signed = std.sync.Channel.new<FromSignIn>(0)
     let h = Hub {
         data: data.clone(), env: agent_env(), contact: contact.clone(), poller, conns: Vec.new_linear<Conn>(),
-        threads: Vec.new_linear<Thread>(), places: Map.new<str, u64>(), starting: Vec.new_linear<Start>(), runs: 0, jobs: [], busy: [], job_count: 0, accounts: read_accounts(data), computer: read_computer(data), lists: read_list(data), known: read_lists(data), terms: Vec.new_linear<Term>(), wanted: [], projects: Projects {}, digs: [], digging: 0, finds: [], finding: 0, skills: read_kept_skills(data), helpers: no_helpers(), program: std.sys.Process.self_path() ?? "", stopping: false,
+        threads: Vec.new_linear<Thread>(), places: Map.new<str, u64>(), starting: Vec.new_linear<Start>(), runs: 0, jobs: [], busy: [], job_count: 0, accounts: read_accounts(data), computer: read_computer(data), lists: read_list(data), groups: read_groups(data), scripts: no_runs(), known: read_lists(data), terms: Vec.new_linear<Term>(), wanted: [], projects: Projects {}, digs: [], digging: 0, finds: [], finding: 0, gits: GitWork {}, skills: read_kept_skills(data), helpers: no_helpers(), program: std.sys.Process.self_path() ?? "", stopping: false,
     }
     // From here on threads are looked up, and these are still in the middle of something.
     if notes is .Some(n) { h.going = n.going() }
@@ -168,6 +182,24 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
             while !h.is_handing() && h.next_find() is .Some(job) {
                 if finds.send(job).is_ok() { tasks.push_linear(fork { files_task(finds, found, waker) }) }
             }
+            while !h.is_handing() && h.next_git() is .Some(job) {
+                if gits.send(job).is_ok() { tasks.push_linear(fork { git_task(gits, gitted, waker) }) }
+            }
+            while !h.is_handing() && h.next_groups_look(now) is .Some(job) {
+                if groups.send(job).is_ok() { tasks.push_linear(fork { groups_task(groups, grouped, waker) }) }
+            }
+            while !h.is_handing() && h.next_suggest() is .Some(job) {
+                if typing.send(job).is_ok() { tasks.push_linear(fork { suggest_task(typing, suggested, waker) }) }
+            }
+            while !h.is_handing() && h.next_ready() is .Some(job) {
+                if asked.send(job).is_ok() { tasks.push_linear(fork { ready_task(asked, readied, waker) }) }
+            }
+            while !h.has_told() && (try h.scripts.starting.pop_linear()) is .Ok(start) {
+                match begins.send(move start) {
+                    .Ok(_) => tasks.push_linear(fork { run_task(begins, ran, waker) }),
+                    .Err(.Full { item }) | .Err(.Closed { item }) => drop_run_start(move item),
+                }
+            }
             while !h.is_handing() && h.next_count<T>(now) is .Some(job) {
                 if counts.send(job).is_ok() { tasks.push_linear(fork { count_task(counts, counted, waker) }) }
             }
@@ -181,12 +213,12 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
                 if visits.send(job).is_ok() { tasks.push_linear(fork { project_task(visits, visited, waker) }) }
             }
             if h.is_handing() {
-                let long = h.agents() + h.terms.len_linear()
+                let long = h.agents() + h.terms.len_linear() + h.begun_runs()
                 if h.hand_over_step<T>(if tasks.len_linear() > long { tasks.len_linear() - long } else { 0 }, now) { handed = true; break }
             }
             if h.stopping {
                 if stop_at == 0 { stop_at = now + STOP_NS }
-                if (h.agents() == 0 && h.terms.len_linear() == 0) || now > stop_at { break }
+                if (h.agents() == 0 && h.terms.len_linear() == 0 && h.scripts.going.len_linear() == 0) || now > stop_at { break }
             }
             match try std.sys.Poll.wait(mut h.poller, mut events, .Some(h.nap(now))) {
                 .Ok(_) => {},
@@ -206,6 +238,14 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
             while visited.try_recv() is .Ok(d) { h.visit_done(d, std.sys.Clock.now()) }
             while dug.try_recv() is .Ok(d) { h.past_done(d) }
             while found.try_recv() is .Ok(d) { h.find_done(move d) }
+            while gitted.try_recv() is .Ok(d) { h.git_done(d) }
+            while suggested.try_recv() is .Ok(d) { h.suggested(d) }
+            while readied.try_recv() is .Ok(d) { h.ready_done(d) }
+            for _ in 0..RUN_NEWS {
+                let .Ok(r) = ran.try_recv() else { break }
+                h.take_run(r)
+            }
+            while grouped.try_recv() is .Ok(d) { h.groups_looked(d) }
             while counted.try_recv() is .Ok(d) { h.count_done(d, std.sys.Clock.now()) }
             while signed.try_recv() is .Ok(r) { h.sign_in_said(r) }
             for _ in 0..2 * PICTURES {
@@ -218,13 +258,16 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
             h.tell_done<T>()
             if !h.stopping { h.go_on_paused() }
             h.tell_list(false)
+            h.tell_groups(false)
             h.send_news()
         }
         // Ends what's left. A task that's still handing something over is let go by the closed channel.
         h.let_go()
         h.tell_list(true)
+        h.tell_groups(true)
         std.sync.Channel.close(up)
         std.sync.Channel.close(pictures)
+        std.sync.Channel.close(ran)
         for t in move tasks { std.tasks.Task.join_ok<()>(move t) }
     }
     h.close()
@@ -239,6 +282,16 @@ priv fn run_hub<T: Speaks + std.Storable>(data: str, listener: std.os.Fd, contac
     std.sync.Channel.release(move dug)
     std.sync.Channel.release(move finds)
     std.sync.Channel.release(move found)
+    std.sync.Channel.release(move gits)
+    std.sync.Channel.release(move gitted)
+    std.sync.Channel.release(move typing)
+    std.sync.Channel.release(move suggested)
+    std.sync.Channel.release(move asked)
+    std.sync.Channel.release(move readied)
+    std.sync.Channel.release(move ran)
+    std.sync.Channel.close_drain(move begins, { move left => drop_run_start(move left) })
+    std.sync.Channel.release(move groups)
+    std.sync.Channel.release(move grouped)
     std.sync.Channel.release(move counts)
     std.sync.Channel.release(move counted)
     std.sync.Channel.release(move signed)
@@ -285,6 +338,7 @@ priv fn Hub.nap(h: Hub, now: u64) -> u64 needs { std.sys.Clock } {
     for i in 0..h.conns.len_linear() { if h.conns[i].deadline() is .Some(at) { until = std.num.min(until, at) } }
     if h.tools_due() is .Some(at) { until = std.num.min(until, at) }
     if h.list_due() is .Some(at) { until = std.num.min(until, at) }
+    if h.groups_due() is .Some(at) { until = std.num.min(until, at) }
     if !h.stopping && h.look_due() is .Some(at) { until = std.num.min(until, at) }
     if !h.stopping && h.count_due() is .Some(at) { until = std.num.min(until, at) }
     if !h.stopping && h.visit_due(now) is .Some(at) { until = std.num.min(until, at) }
@@ -296,6 +350,7 @@ priv fn Hub.let_go(mut h: Hub) {
         h.drop_agent(i)
     }
     while (try h.terms.pop_linear()) is .Ok(t) { drop_term(move t) }
+    h.drop_runs()
     while (try h.accounts.signing.pop_linear()) is .Ok(s) { drop_signing(move s) }
 }
 
@@ -311,8 +366,9 @@ priv fn drop_orders(move orders: std.sync.Sink<ToAgent>) {
 }
 
 priv fn Hub.close(move h: Hub) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
-    let Hub { poller, conns, threads, starting, terms, accounts, .. } = move h
+    let Hub { poller, conns, threads, starting, terms, accounts, scripts, .. } = move h
     drop_accounts(move accounts)
+    close_runs(move scripts)
     for t in move terms { drop_term(move t) }
     for c in move conns { c.close() }
     for t in move threads {
@@ -463,10 +519,21 @@ fn Hub.start_with(mut h: Hub, at: u64, left: Option<AgentLeft>) {
 
 // What windows ask
 
+const AGENT_CANT: str = "You're an agent running inside Gush. Only a person can do that."
+
 fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) needs { std.sys.Fs, std.sys.Clock } {
     let asker = h.conns[conn].asker.clone()
-    if !asker.is_empty() && message is .Shutdown | .HandOver { .. } | .ReadFile { .. } | .Account { ask: .SignIn { .. } | .Cancel { .. } | .Remove { .. } } {
-        h.say(conn, .Problem { thread: "", text: "You're an agent running inside Gush. Only a person can do that." })
+    if !asker.is_empty() && message is .Groups { ask, .. } && !ask.only_looks() {
+        h.say(conn, .Groups { says: .Refused { change: 0, why: AGENT_CANT } })
+        return
+    }
+    if !asker.is_empty() && message is .Runs { ask } && !ask.only_looks() {
+        let (id, what) = match ask { .Start { id, what, .. } => (id.clone(), what.clone()), .Stop { folder, id } => (id.clone(), gush.core.RunWhat { folder: folder.clone(), group: "", script: "" }), _ => ("", gush.core.RunWhat { folder: "", group: "", script: "" }) }
+        h.say(conn, .Runs { says: .Refused { id, what, troubles: [gush.core.RunTrouble { text: AGENT_CANT }] } })
+        return
+    }
+    if !asker.is_empty() && message is .Shutdown | .HandOver { .. } | .ReadFile { .. } | .Git { .. } | .Account { ask: .SignIn { .. } | .Cancel { .. } | .Remove { .. } } {
+        h.say(conn, .Problem { thread: "", text: AGENT_CANT })
         return
     }
     match message {
@@ -480,10 +547,13 @@ fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) nee
         .Past { folder } => h.want_past<T>(folder),
         .Files { folder, had } => h.want_files(conn, folder, had),
         .ReadFile { thread, path, had } => h.want_file(conn, thread, path, had),
+        .Git { thread, ask } => h.want_git(conn, thread, ask),
         .Find { name, address } => h.want_project(conn, .Find { name: name.clone(), address: address.clone(), near: h.near_projects() }),
         .Fetch { name, address, folder } => h.want_project(conn, .Fetch { name: name.clone(), address: address.clone(), folder: folder.clone() }),
         .Skills { agent, folder } => h.want_skills<T>(conn, agent, folder),
         .List { ask, change } => h.ask_list(conn, ask, change),
+        .Runs { ask } => h.ask_runs(conn, ask),
+        .Groups { ask, change } => h.ask_groups(conn, ask, change),
         .Picture { thread, name } => {
             // Only threads the engine knows, so an id can't lead to another folder.
             let data = if h.find(thread) is .Some(_) { picture_for(h.data, thread, name) } else { "" }
@@ -498,6 +568,7 @@ fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) nee
             h.stopping = true
             for i in 0..h.threads.len_linear() { h.close_agent(i) }
             for i in 0..h.terms.len_linear() { let _ = h.terms[i].orders.try_send(.Ask { ask: .Close }) }
+            h.tell_all_runs(false)
         },
     }
 }

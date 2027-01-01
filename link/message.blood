@@ -14,8 +14,8 @@ pub const VERSION: u64 = 1
 /// picture, 14 the pictures agents look at, and 16 a project's files
 /// and what an agent's messages can start with, 17 what its computer looks like, 18 one engine taking over from another,
 /// 19 finding a project another computer has, 20 what its computer is made of, 22 a project's picture that comes from another computer, 23 a computer's own name,
-/// and 24 reading a project's files.
-pub const LEVEL: u64 = 24
+/// 24 reading a project's files, 25 the Git screen, and 26 groups with fields and scripts.
+pub const LEVEL: u64 = 26
 
 /// The longest line either side accepts. The engine keeps every entry well under it.
 pub const MAX_LINE: u64 = 8_388_608
@@ -43,6 +43,8 @@ pub enum ToEngine {
     Files { folder: str, had: str = "" }
     /// Asks what's in a file of a thread's folder. `had` is the mark of what's here already.
     ReadFile { thread: str, path: str, had: str = "" }
+    /// For the Git screen: looks at the folder of a thread, or does something in it. Only for people: agents have git themselves.
+    Git { thread: str, ask: gush.core.GitAsk }
     /// Asks for the commands and skills an agent has in a folder. Agents that only say so themselves may not have yet.
     Skills { agent: gush.core.Agent, folder: str }
     Account { ask: gush.core.AccountAsk }
@@ -50,6 +52,10 @@ pub enum ToEngine {
     Computer { ask: gush.core.ComputerAsk }
     /// `change` goes up by one with everything this window changes.
     List { ask: gush.core.ListAsk, change: u64 = 0 }
+    /// The same for groups of fields and scripts.
+    Groups { ask: gush.core.GroupAsk, change: u64 = 0 }
+    /// Running their scripts.
+    Runs { ask: gush.core.RunAsk }
     /// Someone at another computer chose this picture for the project in that folder: a small PNG, as text.
     ProjectPicture { folder: str, data: str }
     /// Asks for the copy of a picture an agent looked at.
@@ -88,6 +94,8 @@ pub enum FromEngine {
     Files { list: gush.core.FileList }
     /// The same.
     File { thread: str, path: str, file: gush.core.FileText }
+    /// The same.
+    Git { thread: str, says: gush.core.GitSays }
     /// Also comes by itself, when an agent says it has others.
     Skills { list: gush.core.SkillList }
     /// Goes to everyone when it changes.
@@ -98,6 +106,10 @@ pub enum FromEngine {
     AccountSays { agent: gush.core.Agent, account: str, says: gush.core.AccountSays }
     /// Goes to everyone who asked for `ListAsk.Watch`.
     List { news: gush.core.ListNews }
+    /// News goes to everyone who asked for `GroupAsk.Watch`, and the rest only to who asked for it.
+    Groups { says: gush.core.GroupSays }
+    /// What happens in a project goes to everyone who watches it, and answers only to who asked.
+    Runs { says: gush.core.RunSays }
     Term { thread: str, kind: gush.core.TermKind, says: gush.core.TermSays }
     /// The file itself in base64, or nothing when it's gone.
     Picture { thread: str, name: str, data: str }

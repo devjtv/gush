@@ -149,6 +149,8 @@ priv fn Hub.take_bytes<T: Speaks>(mut h: Hub, conn: u64, bytes: [u8]) -> bool ne
             // An earlier window may have had this place. This one knows nothing yet.
             h.projects.wants.retain({ w => w.conn != conn })
             h.lists.watching = [(w.0, w.1) for w in h.lists.watching if w.0 != conn]
+            h.scripts.watching = [(w.0, w.1.clone()) for w in h.scripts.watching if w.0 != conn]
+            h.groups.watching = [(w.0, w.1) for w in h.groups.watching if w.0 != conn]
             h.say(conn, .Welcome { gush: gush.link.VERSION, level: gush.link.LEVEL, version: gush.core.VERSION })
             continue
         }

@@ -1,0 +1,95 @@
+/// One step of a script: a small program between the holder and the script. It puts everything the script says in one stream, writes
+/// down how it ended, and asks it to stop when someone wants that, before it's ended for good.
+namespace gush.holder
+
+pub extern service StepSystem {
+    @target(os: "windows")
+    fn begin() -> u32 = "gush_step_begin"
+    @target(os: "windows")
+    fn ask(process: u32) -> u32 = "gush_step_ask"
+}
+
+/// The word that makes this program one.
+pub const STEP: str = "run-step"
+
+/// What `gush run-step FILE` reads. What the script needs to know is in this program's own environment.
+@derive(Eq, std.Json)
+pub struct StepPlan {
+    pub program: str
+    pub args: Vec<str> = []
+    pub raw: Option<str> = .None
+    pub folder: str
+    /// Where it writes how the script ended: its number, or what ended it.
+    pub ended: str
+    /// Once this file is there, the script has to stop.
+    pub stop: str
+    /// A program that can ask it better than the system does, which gets the script's number as its last word.
+    pub asks: Vec<str> = []
+}
+
+priv const LOOK_NS: u64 = 100_000_000
+/// How long what a script left running gets to end.
+priv const LEFT_NS: u64 = 500_000_000
+
+/// None when it was called for something else.
+pub fn as_step(args: Vec<str>) -> Option<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, StepSystem } {
+    if args.len() != 2 || args[0] != STEP { return .None }
+    let plan = gush.link.read_line<StepPlan>(std.sys.Fs.read_text(args[1]) ?? "") ?? return .Some(1)
+    let how = run_plan(plan)
+    std.sys.Fs.write_atomic(plan.ended, std.bytes.of_str(how)) ?? ()
+    .Some(0)
+}
+
+priv fn run_plan(p: StepPlan) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, StepSystem } {
+    if std.os.target() is .Windows { let _ = StepSystem.begin() }
+    let cmd = std.sys.command(p.program)
+    cmd.args = p.args.clone()
+    cmd.raw_win_args = p.raw.clone()
+    cmd.cwd = p.folder.clone()
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: false }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => return "didn't start" }
+    let asked = false
+    let how = ""
+    while how.is_empty() {
+        match try child.wait_within(LOOK_NS) {
+            .Ok(.Some(e)) => how = match e { .Code { code } => "$code", _ => "ended by the system" },
+            .Ok(.None) => {}
+            .Err(_) => how = "lost",
+        }
+        if !asked && how.is_empty() && (std.sys.Fs.exists(p.stop) ?? false) {
+            asked = true
+            if std.os.target() is .Windows { ask_first(p.asks, child.pid()); let _ = StepSystem.ask(child.pid()) } else { signal_others(std.os.SIGTERM) }
+        }
+    }
+    std.sys.IoChild.abort(move child)
+    // What it started in the background goes with it. Windows does that by itself.
+    if !(std.os.target() is .Windows) && signal_others(std.os.SIGTERM) > 0 {
+        std.sys.Clock.sleep(std.time.nanos(LEFT_NS))
+        signal_others(std.sys.SIGKILL)
+    }
+    how
+}
+
+priv fn ask_first(asks: Vec<str>, pid: u32) needs { std.sys.Process } {
+    if asks.is_empty() { return }
+    let cmd = std.sys.command(asks[0])
+    cmd.args = asks.view_of()[1..].to_vec()
+    cmd.args.push("$pid")
+    cmd.timeout_ns = 3_000_000_000
+    let _ = std.sys.Process.run_status(cmd) ?? return
+}
+
+/// Everything in the same group as this program, without itself. Returns how many that were.
+priv fn signal_others(sig: i32) -> u64 needs { std.sys.Process } {
+    let cmd = std.sys.command("ps")
+    cmd.args = ["-A", "-o", "pid=,pgid="]
+    cmd.timeout_ns = 5_000_000_000
+    let said = (std.sys.Process.run_status(cmd) ?? return 0).stdout
+    let rows = [[std.num.parse_u64(x) ?? 0 for x in l.trim().split(" ") if !x.is_empty()] for l in said.lines()]
+    let own = std.sys.Process.pid().to_u64()
+    let at = rows.find_index({ r => r.len() == 2 && r[0] == own }) ?? return 0
+    let n: u64 = 0
+    // `ps` was one of them, and is gone by now.
+    for r in rows { if r.len() == 2 && r[1] == rows[at][1] && r[0] != own && (try std.sys.Process.kill(r[0], sig)).is_ok() { n += 1 } }
+    n
+}

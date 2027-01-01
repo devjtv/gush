@@ -27,6 +27,9 @@ pub fn same_folder(a: str, b: str) -> bool {
     plain_path(a) == plain_path(b)
 }
 
+/// The same letters for every way to write one folder.
+pub fn folder_key(p: str) -> str { seal_of([("", if std.os.target() is .Linux { p.clone() } else { plain_path(p) })])[0..16].clone() }
+
 priv fn plain_path(p: str) -> str {
     let s = std.text.ascii_lower_str(p).clone()
     if std.os.target() is .Windows { s = s.replace("\\", "/") }

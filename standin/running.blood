@@ -1,0 +1,333 @@
+/// The checks for running a group's scripts. They're real ones, in sh and, where it's there, in other languages.
+namespace gush.standin
+
+/// A window that follows the runs of one project.
+struct RunWindow { g: GroupWindow, folder: str, runs: Vec<gush.core.ScriptRun> = [], said: str = "", at: u64 = 0, holes: u64 = 0, ready: Vec<gush.core.RunReady> = [], no: Vec<str> = [], count: u64 = 0, pieces: u64 = 0, whole: u64 = 0 }
+
+fn run_window(p: Place, key: str) -> RunWindow needs { Everything } fails { Wrong } {
+    let g = group_window(p, key)?
+    g.w.client.ask(.Runs { ask: .Watch { folder: p.work.clone() } })
+    RunWindow { g: move g, folder: p.work.clone() }
+}
+
+fn RunWindow.close(move r: RunWindow) needs { Everything } { let RunWindow { g, .. } = move r; g.close() }
+
+fn RunWindow.look(mut r: RunWindow, wait_ns: u64) needs { Everything } {
+    r.g.look(wait_ns)
+    for says in std.mem.take(mut r.g.runs) {
+        match says {
+            .Runs { runs, whole, .. } => { if whole { r.runs = []; r.whole += 1; for i in 0..runs.len() { r.runs.push(runs[i].clone()) } } else { gush.core.put_runs(mut r.runs, runs) } },
+            .Ready { ready } => r.ready.push(ready.clone()),
+            .Refused { troubles, .. } => r.no.push(std.text.join([t.text.clone() for t in troubles], " | ")),
+            .Wrote { from, text, .. } => { r.pieces += 1; if from == r.at { r.said.push(text); r.at += text.len() } else { r.holes += 1 } },
+            .Log { from, text, .. } => if from == r.at { r.said.push(text); r.at += text.len() },
+        }
+    }
+}
+
+fn RunWindow.what(r: RunWindow, script: str, place: str) -> gush.core.RunWhat { gush.core.RunWhat { folder: r.folder.clone(), group: "ferry-1", script: script.clone(), place: place.clone() } }
+
+/// What someone would see first.
+fn RunWindow.looks_at(mut r: RunWindow, what: gush.core.RunWhat) -> gush.core.RunReady needs { Everything } fails { Wrong } {
+    let had = r.ready.len()
+    r.g.w.client.ask(.Runs { ask: .Ready { what: what.clone() } })
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while r.ready.len() == had { if std.sys.Clock.now() > until { fail Wrong { what: "it never said whether ${what.script} can run" } }; r.look(SECOND / 50) }
+    r.ready[had].clone()
+}
+
+/// Starts a script and gives back its id.
+fn RunWindow.starts(mut r: RunWindow, what: gush.core.RunWhat, yes: str) -> str needs { Everything } {
+    r.count += 1
+    let id = gush.core.new_id("${what.script}-${r.count}", (std.sys.Clock.wall().ns / 1_000_000).to_u64())
+    r.said = ""
+    r.at = 0
+    r.g.w.client.ask(.Runs { ask: .Start { id: id.clone(), what: what.clone(), yes: yes.clone() } })
+    id
+}
+
+fn RunWindow.find(r: RunWindow, id: str) -> Option<gush.core.ScriptRun> { if r.runs.find_index({ x => x.id == id }) is .Some(at) { .Some(r.runs[at].clone()) } else { .None } }
+
+fn RunWindow.over(mut r: RunWindow, id: str, seconds: u64) -> gush.core.ScriptRun needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    let no = r.no.len()
+    loop {
+        if r.find(id) is .Some(x) && x.state.is_over() { return x.clone() }
+        if r.no.len() > no { fail Wrong { what: "$id was refused: ${r.no[no]}" } }
+        if std.sys.Clock.now() > until { fail Wrong { what: "$id wasn't over after $seconds s: ${r.find(id)}; it said ${r.said}" } }
+        r.look(SECOND / 20)
+    }
+}
+
+/// Runs a script from start to end.
+fn RunWindow.runs_it(mut r: RunWindow, script: str) -> gush.core.ScriptRun needs { Everything } fails { Wrong } {
+    let id = r.starts(r.what(script, ""), "")
+    let done = r.over(id, 40)?
+    r.reads_on(id)?
+    done
+}
+
+/// Asks for what was left out.
+fn RunWindow.reads_on(mut r: RunWindow, id: str) needs { Everything } fails { Wrong } {
+    let end = (r.find(id) ?? fail Wrong { what: "no run $id" }).log_end
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while r.at < end {
+        let had = r.at
+        r.g.w.client.ask(.Runs { ask: .Log { folder: r.folder.clone(), id: id.clone(), from: r.at } })
+        while r.at == had { if std.sys.Clock.now() > until { fail Wrong { what: "the log of $id stops at ${r.at} of $end" } }; r.look(SECOND / 50) }
+    }
+}
+
+fn RunWindow.refused(mut r: RunWindow, what: gush.core.RunWhat, yes: str) -> str needs { Everything } fails { Wrong } {
+    let had = r.no.len()
+    let id = r.starts(what, yes)
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while r.no.len() == had { if std.sys.Clock.now() > until { fail Wrong { what: "${what.script} wasn't refused: ${r.find(id)}" } }; r.look(SECOND / 50) }
+    make_sure(r.find(id) is .None, "$id was refused and still runs")?
+    r.no[had].clone()
+}
+
+fn RunWindow.hears(mut r: RunWindow, text: str, seconds: u64) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    while !r.said.contains(text) { if std.sys.Clock.now() > until { fail Wrong { what: "it never said $text, only ${r.said}; ${r.no}" } }; r.look(SECOND / 50) }
+}
+
+priv fn a_step(name: str, program: str, text: str) -> gush.core.ScriptStep { gush.core.ScriptStep { name: name.clone(), program: program.clone(), text: text.clone() } }
+priv fn a_script(id: str, steps: Vec<gush.core.ScriptStep>) -> gush.core.Script { gush.core.Script { id: id.clone(), name: id.clone(), steps: steps.clone() } }
+
+/// Starts something that goes on by itself, says its number, and waits much longer than anyone would.
+priv const WITH_CHILDREN: str = "'OWN' child deeper &\nsleep 0.5\n'OWN' child &\necho \"waiting\"\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do sleep 2; done\n"
+
+priv fn scripts_to_check(own: str) -> Vec<gush.core.Script> {
+    let counts = "i=1; while [ $$i -le 40 ]; do echo \"n$$i\"; i=$$((i+1)); sleep 0.1; done\n"
+    [
+        a_script("values", [a_step("Shell", "sh", "printf '%s|' \"$$FIELD_NOTE\" \"$$FIELD_TEAM\" \"$$GUSH_PROJECT_NAME\" \"$$GUSH_TRIAL\" \"$${GUSH_TRIAL+set}\"; echo\n. \"$$GUSH_SCRIPTS/hello.sh\"\nprintf '%s' \"$$FIELD_NOTE\" > note.txt\n")])
+        a_script("node", [a_step("Node", "node", "console.log(JSON.stringify([process.env.FIELD_NOTE, process.env.FIELD_TEAM]))\n")])
+        a_script("python", [a_step("Python", "python", "import os, json\nprint(json.dumps([os.environ['FIELD_NOTE'], os.environ['FIELD_TEAM']], ensure_ascii=False))\n")])
+        a_script("powershell", [a_step("PowerShell", "powershell", "Write-Output \"ü 船 $$env:FIELD_NOTE\"\nexit 4\n")])
+        a_script("steps", [a_step("First", "sh", "echo one\necho '::step Copy the database'\nsleep 0.3\necho two\necho '::step Change addresses'\necho three >&2\n"), gush.core.ScriptStep { name: "From a file", file: "hello.sh" }, a_step("Breaks", "bash", "echo last\nexit 3\n"), a_step("Never", "sh", "echo never\n")])
+        a_script("children", [a_step("Waits", "sh", WITH_CHILDREN.replace("OWN", own)), a_step("Never", "sh", "echo never\n")])
+        a_script("polite", [a_step("Waits", "sh", "trap 'echo cleaning up; exit 9' TERM INT\necho waiting\ni=0; while [ $$i -lt 300 ]; do sleep 0.2; i=$$((i+1)); done\n")])
+        gush.core.Script { limit_s: 2, ..a_script("slow", [a_step("Sleeps", "sh", "echo waiting\nsleep 60\n")]) }
+        a_script("counts", [a_step("Counts", "sh", counts), a_step("Counts again", "sh", "echo '::step Second half'\n${counts.replace("n$$i", "m$$i")}")])
+        a_script("floods", [a_step("Floods", "sh", "i=0; while [ $$i -lt 60 ]; do printf '%0100000d\\n' $$i | fold -w 100; i=$$((i+1)); done\necho the end\n")])
+        gush.core.Script { committed: true, can_try: true, ..a_script("careful", [a_step("Says", "sh", "echo \"trial=$$GUSH_TRIAL env=$$GUSH_ENVIRONMENT server=$$FIELD_SERVER\"\n")]) }
+        gush.core.Script { of: .Environment, can_try: true, ..a_script("deploy", [a_step("Says", "sh", "echo \"trial=$$GUSH_TRIAL env=$$GUSH_ENVIRONMENT server=$$FIELD_SERVER\"\n. \"$$GUSH_SCRIPTS/hello.sh\"\n")]) }
+        gush.core.Script { programs: ["no-such-program"], ..a_script("needs", [a_step("X", "sh", "echo x\n"), a_step("Y", "no-such-language", "x")]) }
+        a_script("remote", [gush.core.ScriptStep { at: .Server, ..a_step("There", "sh", "echo x\n") }])
+    ]
+}
+
+/// A project with a group that has all of these, and a window on it.
+fn run_place(p: Place) -> RunWindow needs { Everything } fails { Wrong } {
+    end_engine(p)
+    let _ = run_own(p, "start", ["FIELD_LEFT=over", "GIT_CEILING_DIRECTORIES=${gush.link.parent(p.work)}"])?
+    let r = run_window(p, "")?
+    errdefer r.close()
+    let g = ferry_group()
+    g.fields[0].needed = true
+    for s in scripts_to_check(p.own) { g.scripts.push(s.clone()) }
+    r.g.does(.Save { group: g, files: [gush.core.GroupFile { name: "hello.sh", text: "echo hello from a file\r\n" }] })?
+    r.g.does(.Use { folder: p.work.clone(), id: "ferry-1" })?
+    r
+}
+
+fn running(p: Place) -> str needs { Everything } fails { Wrong } {
+    let r = run_place(p)?
+    defer r.close()
+    // What's missing is said before anything starts.
+    let first = r.looks_at(r.what("needs", ""))?
+    let said = std.text.join([t.text.clone() for t in first.troubles], " | ")
+    make_sure(first.troubles.any({ t => t.field == "note" }) && said.contains("“no-such-program” isn't installed") && said.contains("no-such-language"), "it said $said")?
+    make_sure(r.refused(r.what("values", ""), "")?.contains("Note") && r.refused(r.what("remote", ""), "")?.contains("can't do that yet") && r.refused(r.what("gone", ""), "")?.contains("isn't there"), "something started that can't")?
+    r.g.does(.Fill { id: "ferry-1", folder: p.work.clone(), values: [gush.core.FieldValue { field: "note", text: ODD_VALUE.clone() }] })?
+    r.g.does(.Fill { id: "ferry-1", values: [gush.core.FieldValue { field: "team", text: "/var/www;/anna" }] })?
+
+    // Values arrive exactly, in every language that's here.
+    let v = r.runs_it("values")?
+    make_sure(v.state is .Done && r.said == "$ODD_VALUE|/var/www;/anna|${gush.core.folder_name(p.work)}||set|\nhello from a file\n" && read_file(gush.link.join(p.work, "note.txt")) == ODD_VALUE, "values: ${v.state} ${v.why} ${r.said}")?
+    let want: Vec<str> = [ODD_VALUE.clone(), "/var/www;/anna"]
+    let here: Vec<str> = []
+    for lang in ["node", "python"] {
+        if !r.looks_at(r.what(lang, ""))?.troubles.is_empty() { continue }
+        let x = r.runs_it(lang)?
+        let back: Option<Vec<str>> = (try std.json.decode<Vec<str>>(r.said.trim())).ok()
+        make_sure(x.state is .Done && back == .Some(want.clone()), "$lang: ${x.why} ${r.said}")?
+        here.push(lang.clone())
+    }
+    if r.looks_at(r.what("powershell", ""))?.troubles.is_empty() {
+        let x = r.runs_it("powershell")?
+        make_sure(x.state is .Failed && x.why == "“PowerShell” ended with code 4." && r.said == "ü 船 $ODD_VALUE\n", "powershell: ${x.why} ${r.said}")?
+        here.push("powershell")
+    }
+
+    // Steps in order, parts with a name, and nothing after one that broke.
+    let s = r.runs_it("steps")?
+    let shown = std.text.join(["${if x.part { "-" } else { "" }}${x.name}:${x.state}" for x in s.steps], " ")
+    make_sure(shown == "First:StepStatus.Done -Copy the database:StepStatus.Done -Change addresses:StepStatus.Done From a file:StepStatus.Done Breaks:StepStatus.Failed Never:StepStatus.Waiting" && s.why == "“Breaks” ended with code 3.", "the steps were $shown, ${s.why}, ${r.said}")?
+    make_sure(r.said == "one\ntwo\nthree\nhello from a file\nlast\n" && s.steps[2].log_at == 8 && s.steps[1].ended_ms - s.steps[1].began_ms >= 200, "it said ${r.said}, at ${s.steps[2].log_at}")?
+
+    // Only one at a time, and stopping ends everything it started.
+    let id = r.starts(r.what("children", ""), "")
+    r.hears("waiting", 20)?
+    let pids = [std.num.parse_u64(l.trim()) ?? 0 for l in r.said.lines() if (std.num.parse_u64(l.trim()) ?? 0) > 0]
+    make_sure(r.refused(r.what("steps", ""), "")?.contains("“children” is running"), "two ran at once")?
+    r.g.w.client.ask(.Runs { ask: .Stop { folder: p.work.clone(), id: id.clone() } })
+    let x = r.over(id, 20)?
+    make_sure(x.state is .Stopped && x.steps[1].state is .Waiting && pids.len() == 1, "stopped: ${x.state} ${x.why} $pids ${r.said}")?
+    wait_gone(pids, 5)?
+    let polite = r.starts(r.what("polite", ""), "")
+    r.hears("waiting", 20)?
+    r.g.w.client.ask(.Runs { ask: .Stop { folder: p.work.clone(), id: polite.clone() } })
+    let y = r.over(polite, 20)?
+    r.reads_on(polite)?
+    make_sure(y.state is .Stopped && r.said.contains("cleaning up"), "it got no time to clean up: ${r.said}")?
+    let slow = r.runs_it("slow")?
+    make_sure(slow.state is .TimeUp && slow.why.contains("2 seconds") && slow.ended_ms - slow.began_ms < 12_000, "the limit: ${slow.state} ${slow.why}")?
+
+    agent_runs_nothing(p)?
+    careful(p, mut r)?
+    floods(p, mut r)?
+    "also in ${std.text.join(here, ", ")}"
+}
+
+/// An agent may look at runs, and not start or stop one.
+priv fn agent_runs_nothing(p: Place) needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "hello")
+    w.ended(1, 10)?
+    let a = run_window(p, thread_key_of(p, "t1"))?
+    defer a.close()
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while a.runs.is_empty() { if std.sys.Clock.now() > until { fail Wrong { what: "an agent sees no runs" } }; a.look(SECOND / 50) }
+    make_sure(a.refused(a.what("values", ""), "")?.contains("Only a person"), "an agent started a script")?
+    let had = a.no.len()
+    a.g.w.client.ask(.Runs { ask: .Stop { folder: p.work.clone(), id: "x" } })
+    while a.no.len() == had { if std.sys.Clock.now() > until + 5 * SECOND { fail Wrong { what: "an agent could stop a run" } }; a.look(SECOND / 50) }
+}
+
+/// Uncommitted work, live environments, and something that changes after someone looked.
+priv fn careful(p: Place, mut r: RunWindow) needs { Everything } fails { Wrong } {
+    make_sure(r.refused(r.what("careful", ""), "")?.contains("isn't in git"), "it ran without git")?
+    git_for(p, ["init", "-q", "-b", "main"])?
+    git_for(p, ["config", "user.email", "check@example.com"])?
+    git_for(p, ["config", "user.name", "Check"])?
+    git_for(p, ["config", "core.autocrlf", "false"])?
+    make_sure(r.refused(r.what("careful", ""), "")?.contains("committed"), "it ran with uncommitted work")?
+    git_for(p, ["add", "-A"])?
+    git_for(p, ["commit", "-q", "-m", "The first boats"])?
+    let t = r.what("careful", "")
+    t.trial = true
+    let id = r.starts(t, "")
+    let x = r.over(id, 20)?
+    make_sure(x.state is .Done && r.said == "trial=1 env= server=\n" && !x.commit.is_empty(), "the trial: ${x.why} ${r.said}")?
+    t.script = "values"
+    make_sure(r.refused(t, "")?.contains("can't be tried"), "something without a trial was tried")?
+
+    // A live environment: the yes is for exactly what was shown.
+    make_sure(r.refused(r.what("deploy", ""), "")?.contains("environment"), "it ran without an environment")?
+    let folder = p.work.clone()
+    r.g.does(.Place { folder: folder.clone(), id: "ferry-1", place: "staging", name: "Staging" })?
+    r.g.does(.Fill { id: "ferry-1", folder: folder.clone(), place: "staging", values: [gush.core.FieldValue { field: "server", text: "staging.example" }] })?
+    let d = r.what("deploy", "staging")
+    let seen = r.looks_at(d)?
+    make_sure(seen.live && seen.troubles.is_empty() && seen.subject == "The first boats" && !seen.mark.is_empty(), "what it showed: $seen")?
+    make_sure(r.refused(d, "")?.contains("live") && r.refused(d, "0123")?.contains("changed"), "it went live without a yes")?
+    let own = gush.link.join(p.data, "groups/ferry-1/scripts/hello.sh")
+    for what in ["script", "value", "project"] {
+        if what == "script" { put_file(own, "echo something else\n")? }
+        if what == "value" { r.g.does(.Fill { id: "ferry-1", values: [gush.core.FieldValue { field: "team", text: "Ben" }] })? }
+        if what == "project" { make_sure(put(p, "new.txt", "x"), "couldn't write")? }
+        make_sure(r.refused(d, seen.mark)?.contains("changed since you looked"), "another $what went live with an old yes")?
+        seen = r.looks_at(d)?
+    }
+    let live = r.starts(d, seen.mark)
+    let z = r.over(live, 20)?
+    make_sure(z.state is .Done && z.live && z.place_name == "Staging" && r.said == "trial= env=Staging server=staging.example\nsomething else\n", "the live one: ${z.why} ${r.said}")?
+    let g = r.g.seen.group("ferry-1") ?? fail Wrong { what: "no group" }
+    let mark = (gush.core.Filled { group: g.group.clone(), shared: [], used: r.g.seen.uses[0].clone(), place: .Some(0) }).place_mark()
+    r.g.does(.NotLive { folder, id: "ferry-1", place: "staging", mark })?
+    let plain = r.starts(d, "")
+    let q = r.over(plain, 20)?
+    make_sure(q.state is .Done && !q.live, "not live: ${q.why}")?
+}
+
+/// A script that says a lot doesn't fill the disk or the line to a window, and the end of it is there.
+priv fn floods(p: Place, mut r: RunWindow) needs { Everything } fails { Wrong } {
+    let before = r.pieces
+    let id = r.starts(r.what("floods", ""), "")
+    let x = r.over(id, 60)?
+    let took = (x.ended_ms - x.began_ms) / 100 + 10
+    make_sure(x.state is .Done && x.log_end > 5_000_000 && r.pieces - before <= took, "${r.pieces - before} pieces in ${x.ended_ms - x.began_ms} ms, ${x.log_end} bytes")?
+    let folder = gush.link.join(gush.link.join(gush.link.join(p.data, "runs"), gush.core.folder_key(p.work)), id)
+    let size: u64 = 0
+    for e in std.sys.Fs.list(folder) ?? [] { size += (std.sys.Fs.stat(gush.link.join(folder, e.name)) ?? continue).len }
+    make_sure(size < 4_000_000, "it kept $size bytes")?
+    r.at = x.log_end - 8
+    r.said = ""
+    r.reads_on(id)?
+    make_sure(r.said == "the end\n", "the end is ${r.said}")?
+    let left = [e.name.clone() for e in std.sys.Fs.list(folder) ?? []]
+    make_sure(left.len() == 3 && left.contains("run.json") && left.contains("log.txt"), "it left $left")?
+}
+
+/// An engine that's replaced while a script runs, and one that breaks down.
+fn running_on(p: Place) -> str needs { Everything } fails { Wrong } {
+    let r = run_place(p)?
+    defer r.close()
+    r.g.does(.Fill { id: "ferry-1", folder: p.work.clone(), values: [gush.core.FieldValue { field: "note", text: "x" }] })?
+    let id = r.starts(r.what("counts", ""), "")
+    r.hears("n3\n", 20)?
+    for n in 0..6 {
+        gush.engine.replace_engine(p.own, p.data) catch { gush.engine.Trouble { why } => fail Wrong { what: "round $n: $why" } }
+        for _ in 0..12 { r.look(SECOND / 20) }
+        r.caught_up(id)?
+    }
+    let x = r.over(id, 40)?
+    r.reads_on(id)?
+    let want = ""
+    for i in 1..=40 { want.push("n$i\n") }
+    for i in 1..=40 { want.push("m$i\n") }
+    make_sure(x.state is .Done && r.said == want && [s.name.clone() for s in x.steps] == ["Counts", "Counts again", "Second half"], "after six engines: ${x.state} ${x.why} ${r.said}")?
+
+    // Now one that breaks down. The script goes, and nothing starts it again.
+    let lost = r.starts(r.what("children", ""), "")
+    r.hears("waiting", 20)?
+    let pids = [std.num.parse_u64(l.trim()) ?? 0 for l in r.said.lines() if (std.num.parse_u64(l.trim()) ?? 0) > 0]
+    let pid = engine_pid(p)?
+    kill_now(pid)
+    wait_gone([pid], 5)?
+    let _ = run_own(p, "start", [])?
+    let y = r.over(lost, 20)?
+    r.reads_on(lost)?
+    make_sure(pids.len() == 1, "no children: ${r.said}")?
+    make_sure(y.state is .Unsure && y.state.title() == "Not sure it finished" && y.steps[0].state is .Unsure && y.log_end == r.at, "after a crash: $y, at ${r.at}")?
+    wait_gone(pids, 15)?
+    std.sys.Clock.sleep(std.time.seconds(1))
+    for _ in 0..10 { r.look(SECOND / 20) }
+    make_sure(r.runs.all({ q => q.state.is_over() }) && r.runs.len() == 2, "something started by itself: ${r.runs}")?
+    // The program that holds it is gone: nobody can say how it ended.
+    let alone = r.starts(r.what("children", ""), "")
+    r.hears("waiting", 20)?
+    let holder = gush.holder.contact_of(p.data) ?? fail Wrong { what: "nothing holds it" }
+    kill_now(holder.process.to_u64())
+    let w = r.over(alone, 20)?
+    make_sure(w.state is .Unsure && w.why.contains("outside Gush"), "without its holder: ${w.state} ${w.why}")?
+    // And stopping Gush itself ends what runs.
+    let last = r.starts(r.what("children", ""), "")
+    r.hears("waiting", 20)?
+    end_engine(p)
+    let _ = run_own(p, "start", [])?
+    let z = r.over(last, 20)?
+    make_sure(z.state is .Stopped, "after Gush was stopped: ${z.state} ${z.why}")?
+    ""
+}
+
+/// Back after a lost connection, it asks for what it missed.
+priv fn RunWindow.caught_up(mut r: RunWindow, id: str) needs { Everything } fails { Wrong } {
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while !(r.g.w.client.reach() is .Ready) { if std.sys.Clock.now() > until { fail Wrong { what: "the window doesn't find the new engine" } }; r.look(SECOND / 50) }
+    r.g.w.client.ask(.Runs { ask: .Log { folder: r.folder.clone(), id: id.clone(), from: r.at } })
+    for _ in 0..4 { r.look(SECOND / 50) }
+}

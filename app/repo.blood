@@ -26,6 +26,7 @@ pub fn State.look_around(mut s: State) {
     if s.page != .Threads || s.old_on(s.now_on()) { return }
     let open = s.shows_changes()
     for at in s.threads_on() {
+        if s.knows_git(at) { continue }
         let r = s.threads[at].repo.clone()
         let since = s.now_ms - std.num.min(s.now_ms, r.asked_ms)
         if r.looking && since > LOST_MS { s.threads[at].repo.looking = false }
@@ -40,9 +41,11 @@ pub fn State.look_around(mut s: State) {
     }
 }
 
-/// The engine is there again. Whatever was asked before is lost.
-pub fn State.look_anew(mut s: State) {
+/// The engine on this computer is there again. Whatever was asked before is lost.
+pub fn State.look_anew(mut s: State, computer: u64) {
+    s.git_anew(computer)
     for t in mut s.threads {
+        if t.computer != computer { continue }
         t.repo.looking = false
         t.repo.stale = true
         t.repo.asked_ms = 0

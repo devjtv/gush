@@ -206,10 +206,15 @@ pub fn first_line(w: Writing, lines: u64, caret: u64, most: u64) -> u64 {
     if caret < first { caret } else if caret >= first + most { caret + 1 - most } else { first }
 }
 
-/// Which message box belongs to `side`.
-pub fn State.owner_of(s: State, side: u64) -> u64 { if s.page == .New && !s.shows_chats() || side >= s.panes.len() { NEW_ONE } else { s.thread_on(side) } }
+/// The box for a longer commit message of thread n is "at" this plus n. It's no chat: it has no files, names or earlier messages.
+pub const NOTE_FROM: u64 = 1_000_000_000
 
-priv fn State.draft_of(s: State, owner: u64) -> str { if owner == NEW_ONE { s.fresh.draft.clone() } else { s.threads[owner].draft.clone() } }
+fn is_note(side: u64) -> bool { side >= NOTE_FROM && side != NEW_ONE }
+
+/// Which message box belongs to `side`.
+pub fn State.owner_of(s: State, side: u64) -> u64 { if is_note(side) { side } else if s.page == .New && !s.shows_chats() || side >= s.panes.len() { NEW_ONE } else { s.thread_on(side) } }
+
+priv fn State.draft_of(s: State, owner: u64) -> str { if is_note(owner) { if s.git_of(owner - NOTE_FROM) is .Some(i) { s.gits[i].text.clone() } else { "" } } else if owner == NEW_ONE { s.fresh.draft.clone() } else { s.threads[owner].draft.clone() } }
 
 /// What's being written at `side`, with its cursor.
 pub fn State.writing(s: State, side: u64) -> Writing {
@@ -221,7 +226,7 @@ pub fn State.writing(s: State, side: u64) -> Writing {
 
 /// Something happened in the box at `side`. `first` is the line it showed at the top.
 pub fn State.write(mut s: State, side: u64, first: u64, ask: WriteAsk) {
-    if s.page != .New { s.focus = side }
+    if s.page != .New && !is_note(side) { s.focus = side }
     let w = s.writing(side)
     w.first = first
     let named = s.named_at(w.owner, w.text)
@@ -233,14 +238,14 @@ pub fn State.write(mut s: State, side: u64, first: u64, ask: WriteAsk) {
     if ask is .PasteText { s.paste_in = .Some((side, true)); return }
     w.obey(as_whole(named, w, ask))
     w.leave_whole(named, ask)
-    if ask is .Press { .. } | .Word(_) { s.to_field = true; s.pick = .None }
+    if ask is .Press { .. } | .Word(_) { if !is_note(side) { s.to_field = true }; s.pick = .None }
     if ask is .All { s.pick = .None }
     s.keep_writing(move w)
 }
 
 /// What you sent in a thread, the last one first. The same one twice counts once.
 priv fn State.sent_before(s: State, owner: u64) -> Vec<str> {
-    if owner == NEW_ONE { return [] }
+    if owner == NEW_ONE || is_note(owner) { return [] }
     let out: Vec<str> = []
     for it in s.threads[owner].items { if it is .You { text } {
         let said = gush.core.without_files(text).0
@@ -267,7 +272,7 @@ priv fn State.go_earlier(mut s: State, w: Writing, back: bool) {
 }
 
 fn State.keep_writing(mut s: State, move w: Writing) {
-    if w.owner == NEW_ONE { s.fresh.draft = w.text.clone() } else { s.threads[w.owner].draft = w.text.clone() }
+    if is_note(w.owner) { if s.git_of(w.owner - NOTE_FROM) is .Some(i) { s.gits[i].text = w.text.clone() } } else if w.owner == NEW_ONE { s.fresh.draft = w.text.clone() } else { s.threads[w.owner].draft = w.text.clone() }
     s.writings = [o.clone() for o in s.writings if o.owner != w.owner]
     s.writings.push(move w)
 }
@@ -437,6 +442,7 @@ pub fn write_box(s: State, mut v: ui.View<Msg>, side: u64, w: Writing, t: Writte
                     if key == .Down || key == .Up { return .Send(.Move { down: key == .Down }) }
                 }
                 if e.mods.cmd && e.mods.shift && key is .Char(c) && (c == 'v' || c == 'V') { return tell(side, first, .PasteText) }
+                if key == .Enter && is_note(side) { return if e.mods.cmd || e.mods.ctrl { .Send(.GitCommit(side - NOTE_FROM)) } else { tell(side, first, .Put("\n")) } }
                 if key == .Enter {
                     let sends = if s.settings.send == .CtrlEnter { e.mods.cmd } else { !e.mods.shift && !e.mods.opt }
                     return if sends { .Send(.Send(side)) } else { tell(side, first, .Put("\n")) }

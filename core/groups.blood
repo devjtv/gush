@@ -1,0 +1,341 @@
+/// The groups on one computer, which projects use them, and what was filled in. Its engine keeps all of it, so every window shows the same.
+namespace gush.core
+
+/// A group as the engine has it.
+@derive(Eq, std.Show, std.Json)
+pub struct KeptGroup {
+    pub group: Group
+    /// Where its files are. `opened` is when someone chose that folder, and then it may be a repository of theirs.
+    pub folder: str = ""
+    pub opened: bool = false
+    /// What's in its `scripts` folder. `GroupAsk.Read` gives the texts.
+    pub files: Vec<GroupFileName> = []
+    pub past: GroupPast
+    /// Why it can't be used right now, in plain words, or empty. Its name may be all that's known then.
+    pub trouble: str = ""
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct GroupFileName { pub name: str, pub bytes: u64 }
+
+/// Where a group is in its own history. Two computers compare this to know who has the newest: see `settle`.
+@derive(Eq, std.Show, std.Json)
+pub struct GroupPast {
+    pub id: str
+    /// What it is now, as `group_mark` says it. Empty when it was removed.
+    pub mark: str = ""
+    /// When that came about, on whichever computer it did.
+    pub changed_ms: u64 = 0
+    /// What it was before, here or on a computer that gave it to this one. `REMOVED` is for a time without it.
+    pub been: Vec<str> = []
+}
+
+/// A whole group, the way it goes from one computer to another.
+@derive(Eq, std.Show, std.Json)
+pub struct GroupPack {
+    pub past: GroupPast
+    /// `group.json` letter for letter, so nothing gets lost in a Gush that doesn't know all of it. Empty when it was removed.
+    pub text: str = ""
+    pub files: Vec<GroupFile> = []
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct SharedValues { pub group: str, pub values: Vec<FieldValue> = [] }
+
+@derive(Eq, std.Show, std.Json)
+pub struct OpenedGroup { pub id: str, pub folder: str }
+
+/// What's kept in `values.json`.
+@derive(Eq, std.Show, std.Json)
+pub struct GroupBook {
+    /// The group new projects get, or empty.
+    pub usual: str = ""
+    pub uses: Vec<GroupUse> = []
+    pub shared: Vec<SharedValues> = []
+    pub opened: Vec<OpenedGroup> = []
+    pub past: Vec<GroupPast> = []
+}
+
+@derive(Eq, std.Show, std.Json)
+pub enum GroupAsk {
+    /// Everything, and then whatever changes.
+    Watch
+    /// Asks for a group with the texts of its files.
+    Read { id: str }
+    /// Makes a group, or puts this in its place. `files` are written and `without` taken out, and other files stay. `had` is the mark of
+    /// what was changed here: when it's something else by now, nothing is saved. Empty means it's new.
+    Save { group: Group, files: Vec<GroupFile> = [], without: Vec<str> = [], had: str = "" }
+    /// Takes a group away on this computer. A folder someone opened stays as it is.
+    Remove { id: str }
+    /// Uses a folder with a `group.json` in it as a group.
+    Open { folder: str }
+    /// Puts a group's files in this folder, and uses them from there.
+    MoveTo { id: str, folder: str }
+    /// Which group new projects get, or empty for none.
+    Usual { id: str }
+    /// Whether the project in this folder uses a group.
+    Use { folder: str, id: str, on: bool = true }
+    /// Fills in fields, or empties them. Without a place it's for the project, and without a folder for every project.
+    Fill { id: str, values: Vec<FieldValue>, folder: str = "", place: str = "" }
+    /// Adds an environment to a project, or gives it another name. `new_id` makes the id.
+    Place { folder: str, id: str, place: str, name: str }
+    DropPlace { folder: str, id: str, place: str }
+    /// A person says this environment isn't live. `mark` is the `place_mark` of what they saw. Without one it's live again.
+    NotLive { folder: str, id: str, place: str, mark: str = "" }
+    /// From another computer. `over` is the mark of what it replaces here, or empty when there's nothing.
+    Bring { pack: GroupPack, over: str = "" }
+    /// Asks what could go in a field. The answer comes once, or not at all when something else was asked meanwhile.
+    Suggest { id: str, field: str, typed: str, folder: str = "", place: str = "" }
+}
+
+/// Whether it only looks. An agent may do that too.
+pub fn GroupAsk.only_looks(a: GroupAsk) -> bool { a is .Watch | .Read { .. } | .Suggest { .. } }
+
+@derive(Eq, std.Show, std.Json)
+pub struct Suggestion {
+    pub text: str
+    /// Where it comes from, in a word or two.
+    pub about: str = ""
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct GroupNews {
+    /// Forget what you had: this is the start of everything there is. More can follow right after it.
+    pub whole: bool = false
+    /// The last change that came from this window.
+    pub heard: u64 = 0
+    pub groups: Vec<KeptGroup> = []
+    /// Groups that were removed.
+    pub gone: Vec<GroupPast> = []
+    pub uses: Vec<GroupUse> = []
+    pub shared: Vec<SharedValues> = []
+    pub usual: str = ""
+}
+
+@derive(Eq, std.Show, std.Json)
+pub enum GroupSays {
+    News { news: GroupNews }
+    /// Something that was asked couldn't be done. `change` is the number it came with.
+    Refused { change: u64, why: str }
+    Pack { pack: GroupPack }
+    Suggested { id: str, field: str, typed: str, all: Vec<Suggestion> }
+}
+
+priv const MOST_BEEN: u64 = 60
+
+/// It's something else now, since `ms`.
+pub fn GroupPast.became(mut p: GroupPast, mark: str, ms: u64) {
+    if p.mark == mark { return }
+    let had = if p.is_new() { "" } else { p.stands_at() }
+    p.mark = mark.clone()
+    p.changed_ms = ms
+    p.remember([had])
+}
+
+priv const REMOVED: str = "removed"
+
+/// This computer never had it.
+priv fn GroupPast.is_new(p: GroupPast) -> bool { p.mark.is_empty() && p.been.is_empty() && p.changed_ms == 0 }
+
+priv fn GroupPast.stands_at(p: GroupPast) -> str { if p.mark.is_empty() { REMOVED.clone() } else { p.mark.clone() } }
+
+priv fn GroupPast.remember(mut p: GroupPast, more: Vec<str>) {
+    for m in more { if !m.is_empty() && !p.been.contains(m) { p.been.push(m.clone()) } }
+    if p.been.len() > MOST_BEEN { p.been = p.been.view_of()[p.been.len() - MOST_BEEN..].to_vec() }
+}
+
+pub fn GroupBook.past_of(b: GroupBook, id: str) -> GroupPast { if b.past.find_index({ p => p.id == id }) is .Some(at) { b.past[at].clone() } else { GroupPast { id: id.clone() } } }
+
+pub fn GroupBook.put_past(mut b: GroupBook, past: GroupPast) {
+    if b.past.find_index({ p => p.id == past.id }) is .Some(at) { b.past[at] = past.clone() } else { b.past.push(past.clone()) }
+}
+
+pub fn GroupBook.use_at(b: GroupBook, folder: str, group: str) -> Option<u64> { b.uses.find_index({ u => u.group == group && same_folder(u.folder, folder) }) }
+
+/// Its place in the list, which it gets when it has none.
+priv fn GroupBook.used(mut b: GroupBook, folder: str, group: str) -> u64 {
+    if b.use_at(folder, group) is .Some(at) { return at }
+    b.uses.push(GroupUse { group: group.clone(), folder: folder.clone() })
+    b.uses.len() - 1
+}
+
+pub fn GroupBook.shared_of(b: GroupBook, group: str) -> Vec<FieldValue> { if b.shared.find_index({ s => s.group == group }) is .Some(at) { b.shared[at].values.clone() } else { [] } }
+
+/// A new project gets the usual group, unless it had one before.
+pub fn GroupBook.project_came(mut b: GroupBook, folder: str) -> bool {
+    if b.usual.is_empty() || b.uses.any({ u => same_folder(u.folder, folder) }) { return false }
+    let _ = b.used(folder, b.usual)
+    true
+}
+
+/// All a run or a page needs, or nothing when the place isn't there.
+pub fn GroupBook.filled(b: GroupBook, g: Group, folder: str, place: str) -> Option<Filled> {
+    let used = if b.use_at(folder, g.id) is .Some(at) { b.uses[at].clone() } else { GroupUse { group: g.id.clone(), folder: folder.clone() } }
+    let at = used.places.find_index({ p => p.id == place })
+    if !place.is_empty() && at is .None { return .None }
+    .Some(Filled { group: g.clone(), shared: b.shared_of(g.id), used, place: at })
+}
+
+/// Makes a change that's only about values. Returns why not, or nothing.
+pub fn GroupBook.change(mut b: GroupBook, g: Group, ask: GroupAsk) -> str {
+    match ask {
+        .Usual { .. } => b.usual = g.id.clone(),
+        .Use { folder, on, .. } => {
+            if folder.is_empty() { return "Say which project." }
+            let at = b.used(folder, g.id)
+            b.uses[at].off = !on
+        }
+        .Fill { values, folder, place, .. } => return b.fill(g, values, folder, place),
+        .Place { folder, place, name, .. } => {
+            if folder.is_empty() || !is_group_id(place) { return "An environment's id can hold only small letters, digits and -." }
+            if name.trim().is_empty() || name.len() > 100 || name.contains("\n") { return "Give the environment a short name." }
+            let at = b.used(folder, g.id)
+            if b.uses[at].places.any({ p => p.id != place && p.name.lower() == name.trim().lower() }) { return "This project has an environment called “${name.trim()}” already." }
+            if b.uses[at].places.find_index({ p => p.id == place }) is .Some(i) { b.uses[at].places[i].name = name.trim().clone() } else { b.uses[at].places.push(GroupPlace { id: place.clone(), name: name.trim().clone() }) }
+        }
+        .DropPlace { folder, place, .. } => {
+            let at = b.use_at(folder, g.id) ?? return ""
+            b.uses[at].places.retain({ p => p.id != place })
+        }
+        .NotLive { folder, place, mark, .. } => {
+            let x = b.filled(g, folder, place) ?? return NO_PLACE
+            let (at, i) = (b.use_at(folder, g.id) ?? return NO_PLACE, x.place ?? return NO_PLACE)
+            // Someone else changed where it is while this person was reading.
+            if !mark.is_empty() && mark != x.place_mark() { return "“${x.used.places[i].name}” was changed meanwhile, so it stays live. Look at it again first." }
+            b.uses[at].places[i].not_live = mark.clone()
+        }
+        _ => {}
+    }
+    ""
+}
+
+priv const NO_PLACE: str = "That environment isn't there any more."
+
+priv fn GroupBook.fill(mut b: GroupBook, g: Group, values: Vec<FieldValue>, folder: str, place: str) -> str {
+    let wanted: FieldFor = if folder.is_empty() { .Group } else if place.is_empty() { .Project } else { .Environment }
+    // All of them or none.
+    for v in values {
+        let f = g.field(v.field) ?? return "The field “${v.field}” isn't there any more."
+        if f.kind is .Password { return "Passwords are kept apart from the rest." }
+        if f.of != wanted { return "“${f.name}” is filled in ${match f.of { .Group => "once for the whole group", .Project => "for the project", .Environment => "for each environment" }}." }
+        // Something that isn't right yet can be kept. It's said before a script runs.
+        if v.text.contains("\0") || v.text.len() > LONGEST_VALUE { return "“${f.name}” can't hold that." }
+    }
+    if wanted is .Group {
+        let at = b.shared.find_index({ s => s.group == g.id }) ?? { b.shared.push(SharedValues { group: g.id.clone() }); b.shared.len() - 1 }
+        for v in values { put_value(mut b.shared[at].values, v.field, v.text) }
+        return ""
+    }
+    if wanted is .Project {
+        let at = b.used(folder, g.id)
+        for v in values { put_value(mut b.uses[at].values, v.field, v.text) }
+        return ""
+    }
+    let at = b.use_at(folder, g.id) ?? return NO_PLACE
+    let i = b.uses[at].places.find_index({ p => p.id == place }) ?? return NO_PLACE
+    for v in values { put_value(mut b.uses[at].places[i].values, v.field, v.text) }
+    ""
+}
+
+priv const LONGEST_VALUE: u64 = 20_000
+
+/// Everything a window was told about groups, put together.
+@derive(Eq, std.Show)
+pub struct GroupsSeen {
+    pub groups: Vec<KeptGroup> = []
+    pub gone: Vec<GroupPast> = []
+    pub uses: Vec<GroupUse> = []
+    pub shared: Vec<SharedValues> = []
+    pub usual: str = ""
+    pub heard: u64 = 0
+}
+
+pub fn GroupsSeen.take(mut s: GroupsSeen, n: GroupNews) {
+    if n.whole { s = GroupsSeen {} }
+    for g in n.groups {
+        if s.groups.find_index({ x => x.group.id == g.group.id }) is .Some(at) { s.groups[at] = g.clone() } else { s.groups.push(g.clone()) }
+        s.gone.retain({ p => p.id != g.group.id })
+    }
+    for p in n.gone {
+        s.groups.retain({ x => x.group.id != p.id })
+        s.gone.retain({ x => x.id != p.id })
+        s.gone.push(p.clone())
+    }
+    for u in n.uses { if s.uses.find_index({ x => x.group == u.group && same_folder(x.folder, u.folder) }) is .Some(at) { s.uses[at] = u.clone() } else { s.uses.push(u.clone()) } }
+    s.shared = n.shared.clone()
+    s.usual = n.usual.clone()
+    s.heard = n.heard
+}
+
+pub fn GroupsSeen.group(s: GroupsSeen, id: str) -> Option<KeptGroup> { if s.groups.find_index({ x => x.group.id == id }) is .Some(at) { .Some(s.groups[at].clone()) } else { .None } }
+
+/// The groups a project uses, in the order it got them.
+pub fn GroupsSeen.used_in(s: GroupsSeen, folder: str) -> Vec<KeptGroup> {
+    let out: Vec<KeptGroup> = []
+    for u in s.uses { if !u.off && same_folder(u.folder, folder) && s.group(u.group) is .Some(g) { out.push(g.clone()) } }
+    out
+}
+
+// Between two computers
+
+/// Which of two computers has the newest of a group. Nobody has to agree on a clock for it: each knows what its own was before.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum Newest {
+    Same, First, Second
+    /// Both changed it since they were last the same, so a person has to choose.
+    Ask
+}
+
+pub fn settle(a: GroupPast, b: GroupPast) -> Newest {
+    if a.mark == b.mark { return .Same }
+    if a.is_new() { return .Second }
+    if b.is_new() { return .First }
+    match (a.been.contains(b.stands_at()), b.been.contains(a.stands_at())) {
+        (true, false) => .First
+        (false, true) => .Second
+        // It went back to what it was once. Then the last change counts.
+        (true, true) => if a.changed_ms > b.changed_ms || a.changed_ms == b.changed_ms && a.mark > b.mark { .First } else { .Second }
+        (false, false) => .Ask
+    }
+}
+
+/// What has to go from one computer to another, for both to have the same.
+@derive(Eq, std.Show)
+pub struct GroupCarry {
+    pub id: str
+    /// `First` is when the second computer gets what the first has.
+    pub newest: Newest
+    /// The mark each has now, for `GroupAsk.Bring`.
+    pub first: str
+    pub second: str
+}
+
+pub fn GroupsSeen.pasts(s: GroupsSeen) -> Vec<GroupPast> {
+    let out = [g.past.clone() for g in s.groups]
+    for p in s.gone { out.push(p.clone()) }
+    out
+}
+
+/// For each of these a window reads the group from the computer that has the newest (`GroupAsk.Read`, or for one that was removed a pack
+/// with only its past), and gives that to the other with `GroupAsk.Bring`. With `Ask` it lets a person choose, and does the same.
+pub fn to_carry(first: Vec<GroupPast>, second: Vec<GroupPast>) -> Vec<GroupCarry> {
+    let out: Vec<GroupCarry> = []
+    let ids = [p.id.clone() for p in first]
+    for p in second { if !ids.contains(p.id) { ids.push(p.id.clone()) } }
+    for id in ids {
+        let a = if first.find_index({ p => p.id == id }) is .Some(at) { first[at].clone() } else { GroupPast { id: id.clone() } }
+        let b = if second.find_index({ p => p.id == id }) is .Some(at) { second[at].clone() } else { GroupPast { id: id.clone() } }
+        let newest = settle(a, b)
+        if !(newest is .Same) { out.push(GroupCarry { id: id.clone(), newest, first: a.mark.clone(), second: b.mark.clone() }) }
+    }
+    out
+}
+
+/// This computer takes over what another one has, and remembers that what it had itself came before.
+pub fn GroupPast.takes(mut p: GroupPast, theirs: GroupPast) {
+    let own = if p.is_new() || p.mark == theirs.mark { "" } else { p.stands_at() }
+    p.remember(theirs.been)
+    p.remember([own])
+    p.mark = theirs.mark.clone()
+    p.changed_ms = theirs.changed_ms
+}

@@ -1,0 +1,227 @@
+/// The checks for groups: keeping them, filling them in, and noticing what changes in their files.
+namespace gush.standin
+
+/// A window that wants to know about groups.
+struct GroupWindow { w: Window, seen: gush.core.GroupsSeen = gush.core.GroupsSeen {}, packs: Vec<gush.core.GroupPack> = [], refused: Vec<str> = [], change: u64 = 0, news: u64 = 0, runs: Vec<gush.core.RunSays> = [], suggested: Vec<(str, Vec<gush.core.Suggestion>)> = [] }
+
+fn group_window(p: Place, key: str) -> GroupWindow needs { Everything } fails { Wrong } {
+    let c = gush.link.Client.new(p.data) catch { std.sys.IoError { .. } => fail Wrong { what: "no poller" } }
+    if !key.is_empty() { c.comes_from(key) }
+    c.ask(.Groups { ask: .Watch })
+    let g = GroupWindow { w: Window { client: c, entries: [], problems: [] } }
+    errdefer g.close()
+    // What's asked without a connection isn't kept.
+    g.connected()?
+    g
+}
+
+fn GroupWindow.connected(mut g: GroupWindow) needs { Everything } fails { Wrong } {
+    g.news = 0
+    let until = std.sys.Clock.now() + 15 * SECOND
+    while g.news == 0 { if std.sys.Clock.now() > until { fail Wrong { what: "no news about groups" } }; g.look(SECOND / 50) }
+}
+
+fn GroupWindow.close(move g: GroupWindow) needs { Everything } { let GroupWindow { w, .. } = move g; w.close() }
+
+fn GroupWindow.look(mut g: GroupWindow, wait_ns: u64) needs { Everything } {
+    g.w.look(wait_ns)
+    for m in std.mem.take(mut g.w.news) {
+        if m is .Runs { says } { g.runs.push(says.clone()) }
+        let .Groups { says } = m else { continue }
+        match says {
+            .News { news } => { g.seen.take(news); g.news += 1 },
+            .Refused { why, .. } => g.refused.push(why.clone()),
+            .Pack { pack } => g.packs.push(pack.clone()),
+            .Suggested { typed, all, .. } => g.suggested.push((typed.clone(), all.clone())),
+        }
+    }
+}
+
+/// Asks for a change and waits until it's there.
+fn GroupWindow.does(mut g: GroupWindow, ask: gush.core.GroupAsk) needs { Everything } fails { Wrong } {
+    let before = g.refused.len()
+    g.change += 1
+    g.w.client.ask(.Groups { ask: ask.clone(), change: g.change })
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while g.seen.heard < g.change {
+        g.look(SECOND / 50)
+        if g.refused.len() > before { fail Wrong { what: "it was refused: ${g.refused[before]}" } }
+        if std.sys.Clock.now() > until { fail Wrong { what: "no news after $ask" } }
+    }
+}
+
+/// Asks for something that mustn't work, and gives back why not.
+fn GroupWindow.cant(mut g: GroupWindow, ask: gush.core.GroupAsk) -> str needs { Everything } fails { Wrong } {
+    let before = g.refused.len()
+    g.change += 1
+    g.w.client.ask(.Groups { ask: ask.clone(), change: g.change })
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while g.refused.len() == before { if std.sys.Clock.now() > until { fail Wrong { what: "it wasn't refused: $ask" } }; g.look(SECOND / 50) }
+    g.refused[before].clone()
+}
+
+fn GroupWindow.until(mut g: GroupWindow, what: str, good: |gush.core.GroupsSeen| -> bool) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio } fails { Wrong } {
+    let until = std.sys.Clock.now() + 12 * SECOND
+    while !good(g.seen) { if std.sys.Clock.now() > until { fail Wrong { what: "the groups never showed $what; refused: ${g.refused}" } }; g.look(SECOND / 20) }
+}
+
+fn ferry_group() -> gush.core.Group {
+    gush.core.Group { id: "ferry-1", name: "Ferry", fields: [
+        gush.core.Field { id: "note", name: "Note", kind: .LongText }, gush.core.Field { id: "team", name: "Team", of: .Group }
+        gush.core.Field { id: "server", name: "Server", kind: .Server, of: .Environment }
+    ], scripts: [gush.core.Script { id: "hello", name: "Hello", steps: [gush.core.ScriptStep { name: "Say it", file: "hello.sh" }] }] }
+}
+
+fn put_file(path: str, text: str) needs { std.sys.Fs } fails { Wrong } { std.sys.write_text(path, text) catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write $path" } } }
+
+fn read_file(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+fn thread_key_of(p: Place, thread: str) -> str needs { std.sys.Fs } {
+    let .Some(c) = gush.link.read_contact(p.data) else { return "" }
+    "$thread.${std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(c.key), std.bytes.of_str(thread)))}"
+}
+
+const ODD_VALUE: str = "it's \"here\" $$HOME %PATH% `x` \\ & | ; * ü 船\n  second\tline\n$$(whoami)"
+
+fn groups(p: Place) -> str needs { Everything } fails { Wrong } {
+    let a = group_window(p, "")?
+    defer a.close()
+    let b = group_window(p, "")?
+    defer b.close()
+    let hello = gush.core.GroupFile { name: "hello.sh", text: "echo hello\n" }
+    a.does(.Save { group: ferry_group(), files: [hello] })?
+    b.until("the new group", { s => s.group("ferry-1") is .Some(g) && g.trouble.is_empty() && g.files.len() == 1 })?
+    let folder = (b.seen.group("ferry-1") ?? fail Wrong { what: "no group" }).folder
+    // A group that can't work isn't kept, and one that changed meanwhile isn't written over.
+    let bad = ferry_group()
+    bad.fields[0].name = ""
+    let mark = (a.seen.group("ferry-1") ?? fail Wrong { what: "no group" }).past.mark
+    make_sure(a.cant(.Save { group: bad, had: mark.clone() })?.contains("name") && a.cant(.Save { group: ferry_group(), had: "old" })?.contains("meanwhile") && a.cant(.Save { group: ferry_group() })?.contains("meanwhile"), "a wrong one was kept")?
+    // Values, and what one window fills in the other has.
+    a.does(.Use { folder: p.work.clone(), id: "ferry-1" })?
+    a.does(.Fill { id: "ferry-1", folder: p.work.clone(), values: [gush.core.FieldValue { field: "note", text: ODD_VALUE.clone() }] })?
+    a.does(.Place { folder: p.work.clone(), id: "ferry-1", place: "staging", name: "Staging" })?
+    a.does(.Fill { id: "ferry-1", folder: p.work.clone(), place: "staging", values: [gush.core.FieldValue { field: "server", text: "staging.example" }] })?
+    a.does(.Fill { id: "ferry-1", values: [gush.core.FieldValue { field: "team", text: "Anna" }] })?
+    a.does(.Usual { id: "ferry-1" })?
+    b.until("the values", { s => s.usual == "ferry-1" && s.uses.len() == 1 && s.uses[0].places.len() == 1 && s.uses[0].places[0].values.len() == 1 && gush.core.value_in(s.uses[0].values, "note") == ODD_VALUE && s.shared.len() == 1 })?
+    // A new project gets the usual group by itself.
+    let other = gush.link.join(p.work, "harbour-booking")
+    a.w.client.ask(.List { ask: .Project { project: gush.core.ListedProject { folder: other.clone(), name: "harbour-booking" } } })
+    a.look(SECOND / 20)
+    b.until("the group at a new project", { s => s.used_in(other).len() == 1 })?
+    agent_cant(p, mark)?
+    // Someone changes a file by hand, and a newer Gush puts in something this one doesn't know.
+    let path = gush.link.join(folder, "group.json")
+    put_file(path, read_file(path).replace("\"name\": \"Ferry\"", "\"name\": \"Night ferry\", \"tide\": 7"))?
+    b.until("a change in its file", { s => s.group("ferry-1") is .Some(g) && g.group.name == "Night ferry" })?
+    let now = b.seen.group("ferry-1") ?? fail Wrong { what: "no group" }
+    make_sure(now.past.been == [mark.clone()], "it forgot what it was: ${now.past}")?
+    now.group.about = "For the harbour"
+    b.does(.Save { group: now.group.clone(), had: now.past.mark.clone() })?
+    make_sure(read_file(path).contains("\"tide\": 7") && read_file(path).contains("harbour"), "what it didn't know is gone: ${read_file(path)}")?
+    comes_back(p, mut b, folder)?
+    opened_folder(p, mut b)?
+    ""
+}
+
+/// What could go in a field, with a made-up home folder.
+fn suggesting(p: Place) -> str needs { Everything } fails { Wrong } {
+    end_engine(p)
+    let home = gush.link.join(p.data, "home")
+    std.sys.Fs.make_dir_all(gush.link.join(home, ".ssh/conf.d")) ?? ()
+    put_file(gush.link.join(home, ".ssh/config"), "Include conf.d/*.conf\nHost studio-server *.example\n  HostName 192.0.2.7\n  User anna\n")?
+    put_file(gush.link.join(home, ".ssh/conf.d/more.conf"), "Host harbour-web\n  IdentityFile ~/.ssh/made-up\n")?
+    put_file(gush.link.join(home, ".ssh/conf.d/other.txt"), "Host not-this\n")?
+    let _ = run_own(p, "start", ["HOME=$home", "USERPROFILE=$home"])?
+    git_for(p, ["init", "-q", "-b", "main"])?
+    git_for(p, ["config", "user.email", "check@example.com"])?
+    git_for(p, ["config", "user.name", "Check"])?
+    put_file(gush.link.join(p.work, "package.json"), "{\"scripts\":{\"build\":\"vite build\",\"test\":\"vitest\"}}")?
+    put_file(gush.link.join(p.work, "yarn.lock"), "")?
+    git_for(p, ["add", "-A"])?
+    git_for(p, ["commit", "-q", "-m", "First"])?
+    git_for(p, ["branch", "night-boats"])?
+    let g = group_window(p, "")?
+    defer g.close()
+    let group = ferry_group()
+    group.scripts = []
+    group.fields.push(gush.core.Field { id: "branch", name: "Branch", kind: .Branch })
+    group.fields.push(gush.core.Field { id: "build", name: "Build", kind: .Command })
+    g.does(.Save { group })?
+    let other = gush.link.join(p.work, "other")
+    g.does(.Place { folder: other.clone(), id: "ferry-1", place: "live", name: "Live" })?
+    g.does(.Fill { id: "ferry-1", folder: other, place: "live", values: [gush.core.FieldValue { field: "server", text: "web.harbour.example" }] })?
+    for (field, typed, want) in [("server", "", "web.harbour.example studio-server harbour-web"), ("server", "HARB", "harbour-web web.harbour.example"), ("branch", "", "main night-boats"), ("branch", "nig", "night-boats"), ("build", "", "yarn run build yarn run test"), ("team", "", "")] {
+        let had = g.suggested.len()
+        g.w.client.ask(.Groups { ask: .Suggest { id: "ferry-1", field: field.clone(), typed: typed.clone(), folder: p.work.clone() } })
+        let until = std.sys.Clock.now() + 10 * SECOND
+        while g.suggested.len() == had { if std.sys.Clock.now() > until { fail Wrong { what: "nothing came for $field; ${g.refused}" } }; g.look(SECOND / 50) }
+        let got = std.text.join([s.text.clone() for s in g.suggested[had].1], " ")
+        make_sure(got == want, "for $field and “$typed” it said $got")?
+    }
+    ""
+}
+
+/// Everything's still there after a new start, and after its files were damaged.
+priv fn comes_back(p: Place, mut b: GroupWindow, folder: str) needs { Everything } fails { Wrong } {
+    let before = b.seen.clone()
+    end_engine(p)
+    let _ = run_own(p, "start", [])?
+    b.seen = gush.core.GroupsSeen {}
+    b.connected()?
+    b.until("everything again", { s => s.groups.len() == 1 && s.uses.len() == 2 })?
+    make_sure(b.seen.groups == before.groups && b.seen.uses == before.uses && b.seen.shared == before.shared && b.seen.usual == before.usual, "it came back different: ${b.seen}")?
+    b.change = 0
+    end_engine(p)
+    put_file(gush.link.join(p.data, "values.json"), "{\"uses\":[{\"gro")?
+    let path = gush.link.join(folder, "group.json")
+    let good = read_file(path)
+    put_file(path, good[0..good.len() / 2].clone())?
+    let _ = run_own(p, "start", [])?
+    b.seen = gush.core.GroupsSeen {}
+    b.until("that it's damaged", { s => s.groups.len() == 1 && s.groups[0].trouble.contains("damaged") && s.uses.is_empty() })?
+    make_sure(read_file(gush.link.join(p.data, "values.json.damaged")).starts_with("{\"uses") && read_file("$path.damaged") == good[0..good.len() / 2], "the damaged files weren't kept")?
+    put_file(path, "{\"id\":\"ferry-1\",\"name\":\"Ferry\",\"fields\":[{\"id\":\"a\",\"name\":\"A\",\"kind\":\"Tide\"}]}")?
+    b.until("that it's newer", { s => s.groups[0].trouble.contains("newer Gush") })?
+    make_sure(b.cant(.Save { group: ferry_group(), had: b.seen.groups[0].past.mark.clone() })?.contains("newer Gush"), "it wrote over a newer one")?
+    put_file(path, good)?
+    b.until("that it's fine again", { s => s.groups[0].trouble.is_empty() })?
+}
+
+/// A folder of someone's own is where the group is, and stays when the group is removed here.
+priv fn opened_folder(p: Place, mut b: GroupWindow) needs { Everything } fails { Wrong } {
+    let to = gush.link.join(p.work, "my groups/ferry ü")
+    b.does(.MoveTo { id: "ferry-1", folder: to.clone() })?
+    let now = b.seen.group("ferry-1") ?? fail Wrong { what: "it's gone" }
+    make_sure(now.opened && read_file(gush.link.join(to, "scripts/hello.sh")) == "echo hello\n" && !(std.sys.Fs.exists(gush.link.join(p.data, "groups/ferry-1")) ?? true), "it wasn't moved: $now")?
+    std.sys.Fs.make_dir_all(gush.link.join(to, "scripts/lib")) ?? ()
+    put_file(gush.link.join(to, "scripts/lib/more.sh"), "echo more\n")?
+    b.until("a new file", { s => s.groups[0].files.len() == 2 })?
+    b.w.client.ask(.Groups { ask: .Read { id: "ferry-1" } })
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while b.packs.is_empty() { if std.sys.Clock.now() > until { fail Wrong { what: "no pack came" } }; b.look(SECOND / 50) }
+    let pack = b.packs[0].clone()
+    make_sure(pack.text == read_file(gush.link.join(to, "group.json")) && [f.name.clone() for f in pack.files] == ["hello.sh", "lib/more.sh"] && pack.past.mark == gush.core.group_mark(pack.text, pack.files), "the pack is wrong: ${pack.past}")?
+    b.does(.Remove { id: "ferry-1" })?
+    make_sure(b.seen.groups.is_empty() && b.seen.gone.len() == 1 && !read_file(gush.link.join(to, "group.json")).is_empty(), "the folder went with it")?
+    b.does(.Open { folder: to.clone() })?
+    make_sure(b.seen.groups.len() == 1 && b.seen.gone.is_empty() && b.cant(.Open { folder: to })?.contains("already") && b.cant(.Open { folder: p.work.clone() })?.contains("group.json"), "opening went wrong")?
+}
+
+/// An agent may look, and nothing else.
+priv fn agent_cant(p: Place, mark: str) needs { Everything } fails { Wrong } {
+    let w = opened(p, "t1")?
+    defer w.close()
+    w.say("t1", "m1", "hello")
+    w.ended(1, 10)?
+    let agent = group_window(p, thread_key_of(p, "t1"))?
+    defer agent.close()
+    agent.until("anything to an agent", { s => s.groups.len() == 1 })?
+    let folder = p.work.clone()
+    for ask in [
+        gush.core.GroupAsk.Save { group: ferry_group(), had: mark.clone() }, .Remove { id: "ferry-1" }, .Usual { id: "" }, .Use { folder: folder.clone(), id: "ferry-1", on: false }, .Fill { id: "ferry-1", values: [], folder: folder.clone() }
+        .Place { folder: folder.clone(), id: "ferry-1", place: "x", name: "X" }, .DropPlace { folder: folder.clone(), id: "ferry-1", place: "staging" }, .NotLive { folder: folder.clone(), id: "ferry-1", place: "staging", mark: "staging\nserver=staging.example\n" }
+        .Open { folder: folder.clone() }, .MoveTo { id: "ferry-1", folder: folder.clone() }, .Bring { pack: gush.core.GroupPack { past: gush.core.GroupPast { id: "ferry-1" } } }
+    ] { make_sure(agent.cant(ask)?.contains("Only a person"), "an agent could do $ask")? }
+}

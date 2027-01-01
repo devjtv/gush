@@ -1,0 +1,454 @@
+/// Git for the Git screen: looking at a folder, its history and its lines. `engine/git_do.blood` has what changes something. Every request
+/// runs on a task of its own, beside the engine's loop. What git says is read in `core/git_read.blood`.
+namespace gush.engine
+
+/// `agents` are the folders in which one is working right now.
+@derive(Eq)
+struct GitJob { conn: u64, thread: str, folder: str, ask: gush.core.GitAsk, env: Vec<str>, data: str, number: u64, agents: Vec<str> = [] }
+
+struct GitDone { conn: u64, thread: str, folder: str, lane: GitLane, says: gush.core.GitSays }
+
+/// Looking never waits for anything. Of what changes files, and of what talks to a server, there's one at a time in a folder.
+@derive(Copy, Eq)
+enum GitLane { Look, Work, Server }
+
+struct GitWork { jobs: Vec<GitJob> = [], busy: Vec<(str, GitLane)> = [], count: u64 = 0 }
+
+/// How many of each kind go on at once.
+const LANE: u64 = 4
+
+/// What git said, byte for byte. `cut` is set when there was more than asked for.
+struct GitRaw { ok: bool, out: Vec<u8> = [], err: str = "", cut: bool = false }
+
+/// A repository, looked up for one job. `dir` is where git keeps what's about this folder, and `common` what all folders of it share.
+@derive(Eq)
+struct GitPlace { job: GitJob, root: str, dir: str = "", common: str = "", head: str = "" }
+
+/// A project can come from someone else, and looking at it must never start a program it names. Git's own words have to be the ones
+/// that are read here, whatever someone set for their terminal.
+const GIT_ALWAYS: [str; 30] = [
+    "-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-c", "log.showSignature=false",
+    "-c", "log.follow=false", "-c", "log.showRoot=true", "-c", "diff.suppressBlankEmpty=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+    "-c", "diff.relative=false", "-c", "apply.ignoreWhitespace=no", "-c", "core.askPass=", "-c", "core.pager=cat", "-c", "advice.detachedHead=false",
+]
+/// What no one can answer here, or what would lead git somewhere else.
+const GIT_NEVER: [str; 13] = ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR"]
+const DIFF: [str; 11] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--inter-hunk-context=0", "--submodule=short", "--full-index", "-M"]
+/// The most of one file's patch that's read.
+const PATCH_BYTES: u64 = 4_194_304
+
+fn git_env(env: Vec<str>) -> Vec<str> {
+    let out = env.filter { e => !GIT_NEVER.any({ n => sets(e, n) }) && !sets(e, "LANGUAGE") && !sets(e, "GCM_INTERACTIVE") }
+    // ":" is git's own word for no editor.
+    for e in ["GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never", "GIT_EDITOR=:", "GIT_SEQUENCE_EDITOR=:", "GIT_MERGE_AUTOEDIT=no", "LANGUAGE=en"] { out.push(e.clone()) }
+    out
+}
+
+/// Names of files are taken as they are, unless `loose`.
+fn run_git(folder: str, env: Vec<str>, args: Vec<str>, limit_ns: u64, most: u64, loose: bool) -> GitRaw needs { std.sys.Process, std.sys.Fs } {
+    let all: Vec<str> = [a.clone() for a in GIT_ALWAYS]
+    if !loose { all.push("--literal-pathspecs") }
+    for a in args { all.push(a.clone()) }
+    let .Ok(found) = (try find_program(gush.harness.Launch { program: "git", args: all }, env)) else { return GitRaw { ok: false, err: "Git isn't installed, or Gush can't find it." } }
+    let cmd = std.sys.command(found.program)
+    cmd.args = found.args.clone()
+    cmd.raw_win_args = found.raw.clone()
+    cmd.cwd = folder.clone()
+    cmd.timeout_ns = limit_ns
+    cmd.env = .Some(git_env(env))
+    match try std.sys.run_bytes(cmd, most) {
+        .Ok(o) => GitRaw { ok: o.truncated || (o.status is .Code { code } && code == 0), out: o.stdout.clone(), err: std.text.from_utf8_lossy(o.stderr.view_of()), cut: o.truncated },
+        .Err(e) => GitRaw { ok: false, err: if e.kind is .TimedOut { "Git took too long, so Gush stopped waiting." } else { "Git couldn't be started." } },
+    }
+}
+
+/// Only for looking. What changes something goes through `GitPlace.act`.
+fn GitPlace.ask(g: GitPlace, args: Vec<str>) -> GitSaid needs { std.sys.Process, std.sys.Fs } { in_words(run_git(g.root, g.job.env, args, LOOK_NS, MOST_BYTES, false)) }
+
+fn in_words(r: GitRaw) -> GitSaid { GitSaid { ok: r.ok, out: std.text.from_utf8_lossy(r.out.view_of()), err: r.err.clone() } }
+
+/// Finds the repository a folder is in. The error is empty when it's in none.
+fn open_git(j: GitJob) -> Result<GitPlace, str> needs { std.sys.Process, std.sys.Fs } {
+    let o = in_words(run_git(j.folder, j.env, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", "HEAD"], LOOK_NS, MOST_BYTES, false))
+    let l = o.out.lines()
+    // Without any commit there's no HEAD yet, and the rest is still said.
+    if !o.ok && !(l.len() == 4 && l[3] == "HEAD") {
+        if o.err.contains("not a git repository") { return .Err("") }
+        if o.err.contains("must be run in a work tree") { return .Err("This is a repository without any files, such as one on a server.") }
+        return .Err(gush.core.git_words(o.err, ""))
+    }
+    if l.len() < 4 { return .Err("This git is too old for Gush. It needs 2.31 or newer.") }
+    .Ok(GitPlace { job: j.clone(), root: l[0].clone(), dir: l[1].clone(), common: l[2].clone(), head: if o.ok { l[3].clone() } else { "" } })
+}
+
+// What's going on
+
+/// A file of git's own, without its line break, or empty.
+fn GitPlace.note(g: GitPlace, name: str) -> str needs { std.sys.Fs } {
+    let b = std.sys.Fs.read_regular_bounded(gush.link.join(g.dir, name), 65_536) ?? return ""
+    std.text.from_utf8_lossy(b.view_of()).trim().clone()
+}
+
+/// Something that stopped in the middle. Its `with` is still a commit's number.
+fn GitPlace.halfway(g: GitPlace) -> Option<gush.core.GitHalfway> needs { std.sys.Fs } {
+    for (folder, at, end) in [("rebase-merge", "msgnum", "end"), ("rebase-apply", "next", "last")] {
+        let onto = g.note("$folder/onto")
+        if onto.is_empty() { continue }
+        return .Some(gush.core.GitHalfway { what: .Rebase, with: onto, step: std.num.parse_u64(g.note("$folder/$at")) ?? 0, steps: std.num.parse_u64(g.note("$folder/$end")) ?? 0 })
+    }
+    for (file, what) in [("MERGE_HEAD", gush.core.GitHalf.Merge), ("CHERRY_PICK_HEAD", .Pick), ("REVERT_HEAD", .Revert)] {
+        let id = g.note(file)
+        if !id.is_empty() { return .Some(gush.core.GitHalfway { what, with: id.lines()[0].clone() }) }
+    }
+    .None
+}
+
+/// When and how big a file is, which says whether it changed.
+priv fn stamp(path: str) -> str needs { std.sys.Fs } { let s = std.sys.Fs.lstat(path) ?? return "-"; "${s.len}.${s.modified.ns}" }
+
+/// Every branch and tag, git's own words about them, and the mark of the history they make.
+struct GitAll { names: gush.core.GitNames, text: str, mark: str }
+
+fn GitPlace.names(g: GitPlace) -> GitAll needs { std.sys.Process, std.sys.Fs } {
+    let text = g.ask(["for-each-ref", "--sort=-creatordate", gush.core.REF_FORMAT, "refs/heads", "refs/remotes", "refs/tags", "refs/stash"]).out
+    let names = gush.core.read_git_refs(text, g.root)
+    let all = ""
+    for r in names.refs { all.push(r.id); all.push(gush.core.full_ref(r.kind, r.name)); all.push("\n") }
+    // On no branch, commits can hang on nothing but this.
+    if !names.refs.any({ r => r.id == g.head }) { all.push(g.head) }
+    // Taking an older stash out changes only the list.
+    if !names.stash.is_empty() { all.push("${names.stash}${stamp(gush.link.join(g.common, "logs/refs/stash"))}") }
+    GitAll { names, text, mark: gush.core.git_mark(std.bytes.of_str(all)) }
+}
+
+fn GitPlace.status(g: GitPlace) -> Result<(str, gush.core.GitStatus, bool), str> needs { std.sys.Process, std.sys.Fs } {
+    let r = run_git(g.root, g.job.env, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--find-renames"], LOOK_NS, MOST_BYTES, false)
+    if !r.ok { return .Err(gush.core.git_words(r.err, "")) }
+    let text = std.text.from_utf8_lossy(r.out.view_of())
+    let s = gush.core.read_git_status(text)
+    // The last one may be half a name.
+    if r.cut { let _ = s.files.pop() ?? return .Err("Git said too much.") }
+    .Ok((text, s, r.cut))
+}
+
+fn git_look(g: GitPlace, had: str) -> gush.core.GitLook needs { std.sys.Process, std.sys.Fs } {
+    let (text, s, cut) = match g.status() { .Ok(all) => all.clone(), .Err(why) => return gush.core.GitLook { why: why.clone() } }
+    let all = g.names()
+    let halfway = g.halfway()
+    let total = s.files.len()
+    s.files.sort_by_key({ f => f.path.clone() })
+    s.files.truncate(gush.core.GIT_FILES)
+    // Everything that's quick to know. Git doesn't say when a file that was changed already is changed once more, so that's looked at too.
+    let now = "$text\n${all.text}\n$halfway\n${stamp(gush.link.join(g.common, "config"))}\n"
+    for f in s.files { if f.work is .Some(_) { now.push(stamp(gush.link.join(g.root, f.path))); now.push(" ") } }
+    let mark = "${all.mark}-${gush.core.git_mark(std.bytes.of_str(now))}"
+    if mark == had { return gush.core.GitLook { git: true, mark, same: true } }
+    let refs = all.names.refs.clone()
+    if refs.any({ r => !r.far.is_empty() }) { gush.core.read_git_tracks(g.ask(["for-each-ref", "--format=%(refname)%1f%(upstream:track,nobracket)", "refs/heads"]).out, mut refs) }
+    let staged = if s.files.any({ f => f.staged is .Some(_) }) { gush.core.read_git_changes(g.counts(["--cached"])) } else { [] }
+    let work = if s.files.any({ f => f.work is .Some(w) && !w.fresh }) { gush.core.read_git_changes(g.counts([])) } else { [] }
+    gush.core.count_git_lines(mut s.files, staged, work)
+    g.count_fresh(mut s.files)
+    if halfway is .Some(w) {
+        let with = if w.what is .Pick | .Revert { g.ask(["log", "-1", "--no-walk", "--format=%s", "--end-of-options", w.with.clone()]).out.trim().clone() } else { gush.core.name_for(refs, w.with) }
+        halfway = .Some(gush.core.GitHalfway { with, ..w.clone() })
+    }
+    gush.core.GitLook {
+        git: true, mark, history_mark: all.mark.clone(), head: s.head.clone(), branch: s.branch.clone(), refs,
+        stashes: if all.names.stash.is_empty() { [] } else { g.stashes() },
+        remotes: [r.trim().clone() for r in g.ask(["remote"]).out.lines() if !r.trim().is_empty()],
+        more: total - s.files.len() + if cut { 1 } else { 0 }, files: s.files.clone(), halfway,
+    }
+}
+
+priv fn GitPlace.counts(g: GitPlace, more: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } {
+    let args: Vec<str> = ["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv"]
+    for m in more { args.push(m.clone()) }
+    g.ask(args).out
+}
+
+fn GitPlace.stashes(g: GitPlace) -> Vec<gush.core.GitStash> needs { std.sys.Process, std.sys.Fs } { gush.core.read_git_stashes(g.ask(["stash", "list", "-z", gush.core.STASH_FORMAT]).out) }
+
+/// New files are counted by reading them, as far as `COUNT_FILES` goes.
+priv fn GitPlace.count_fresh(g: GitPlace, mut files: Vec<gush.core.GitFile>) needs { std.sys.Fs } {
+    let n: u64 = 0
+    for i in 0..files.len() {
+        let .Some(w) = files[i].work else { continue }
+        if !w.fresh || n >= COUNT_FILES { continue }
+        n += 1
+        let c = w.clone()
+        if c.path.ends_with("/") { c.note = "Another repository inside this one" }
+        else if !is_inside(g.root, c.path) { c.note = "A link to somewhere else" }
+        else {
+            match read_new(gush.link.join(g.root, c.path)) {
+                .Ok(text) => for k in 0..text.len() { if text.byte(k) == '\n' || k + 1 == text.len() { c.added += 1 } },
+                .Err(why) => c.note = why.clone(),
+            }
+        }
+        files[i].work = .Some(c)
+    }
+}
+
+// History
+
+const HISTORY_NS: u64 = 60_000_000_000
+
+fn git_history(g: GitPlace, from: u64, most: u64, find: gush.core.GitFind) -> gush.core.GitPage needs { std.sys.Process, std.sys.Fs } {
+    let all = g.names()
+    let page = gush.core.GitPage { mark: all.mark.clone(), from }
+    let want = std.num.clamp(most, 1, 2000)
+    // For a commit's own number there's only one answer. Words like "added" could be one too, but then they don't name any.
+    if gush.core.is_commit_id(find.words) && from == 0 {
+        let one = gush.core.read_git_commits(g.ask(["log", "-1", "--no-walk", "-z", gush.core.COMMIT_FORMAT, "--end-of-options", "${find.words}^{commit}"]).out)
+        if !one.is_empty() { page.commits = one; return page }
+    }
+    let args: Vec<str> = ["log", "--date-order", "-z", "--encoding=UTF-8", gush.core.COMMIT_FORMAT, "--skip=$from", "-n", "${want + 1}"]
+    if !find.words.is_empty() { args.push("--grep=${find.words}") }
+    if !find.author.is_empty() { args.push("--author=${find.author}") }
+    if !find.words.is_empty() || !find.author.is_empty() { args.push("-i"); args.push("--fixed-strings") }
+    // A merge only brings in what someone did elsewhere, and that one is found itself.
+    if !find.path.is_empty() { args.push("--full-history"); args.push("--no-merges") }
+    if find.only.is_empty() {
+        if !g.head.is_empty() { args.push("HEAD") }
+        for a in ["--branches", "--remotes", "--tags"] { args.push(a.clone()) }
+    } else {
+        let .Some(id) = g.commit_called(all.names.refs, find.only) else { return page }
+        args.push(id)
+    }
+    if g.head.is_empty() && all.names.refs.is_empty() { return page }
+    args.push("--")
+    if !find.path.is_empty() {
+        // Git is many times quicker with whole paths than with a part of one. So files that are here now come first, and only when there's
+        // none are all looked through that ever were.
+        let part = gush.core.path_search(find.path)
+        let here = std.text.from_utf8_lossy(run_git(g.root, g.job.env, ["ls-files", "-z", "--", part.clone()], LOOK_NS, 65_536, true).out.view_of()).split("\u{0}")
+        if here.len() < 2 || here.len() > 100 { args.push(part) } else { for f in here { if !f.is_empty() { args.push(":(literal)$f") } } }
+    }
+    page.commits = gush.core.read_git_commits(std.text.from_utf8_lossy(run_git(g.root, g.job.env, args, HISTORY_NS, 2 * MOST_BYTES, true).out.view_of()))
+    page.more = page.commits.len() > want
+    page.commits.truncate(want)
+    page
+}
+
+/// The commit a branch or tag is on, or the one with this number. Names are only ever looked up in git's own list.
+fn GitPlace.commit_called(g: GitPlace, refs: Vec<gush.core.GitRef>, name: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    if name == "HEAD" { return if g.head.is_empty() { .None } else { .Some(g.head.clone()) } }
+    if gush.core.find_ref(refs, name) is .Some(r) { return .Some(r.id.clone()) }
+    if !gush.core.is_commit_id(name) { return .None }
+    let o = g.ask(["rev-parse", "--verify", "-q", "--end-of-options", "$name^{commit}"])
+    if o.ok { .Some(o.out.trim().clone()) } else { .None }
+}
+
+fn git_detail(g: GitPlace, id: str) -> gush.core.GitDetail needs { std.sys.Process, std.sys.Fs } {
+    let none = gush.core.GitDetail { id: id.clone(), why: "This commit isn't here any more." }
+    if !gush.core.is_commit_id(id) { return none }
+    let .Some(d) = gush.core.read_git_detail(g.ask(["log", "-1", "--no-walk", "-s", "-z", "--encoding=UTF-8", gush.core.DETAIL_FORMAT, "--end-of-options", "$id^{commit}"]).out) else { return none }
+    let files = gush.core.read_git_changes(g.ask(["log", "-1", "--no-walk", "--format=", "--diff-merges=first-parent", "--no-ext-diff", "--no-textconv", "--raw", "--numstat", "-z", "-M", "--end-of-options", d.id.clone()]).out)
+    // New files that were stashed are in a commit of their own.
+    if g.new_in_stash(d) is .Some(extra) {
+        for c in gush.core.read_git_changes(g.ask(["log", "-1", "--no-walk", "--format=", "--no-ext-diff", "--no-textconv", "--raw", "--numstat", "-z", "--end-of-options", extra]).out) { let f = c.clone(); f.fresh = true; files.push(f) }
+    }
+    d.more = if files.len() > gush.core.GIT_FILES { files.len() - gush.core.GIT_FILES } else { 0 }
+    files.truncate(gush.core.GIT_FILES)
+    d.files = files.clone()
+    d.pushed = g.is_on_server(d.id)
+    d
+}
+
+/// The third parent of a stash holds the files git didn't know.
+priv fn GitPlace.new_in_stash(g: GitPlace, d: gush.core.GitDetail) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    if d.parents.len() != 3 { return .None }
+    let c = gush.core.read_git_commits(g.ask(["log", "-1", "--no-walk", "-s", "-z", gush.core.COMMIT_FORMAT, "--end-of-options", d.parents[2].clone()]).out)
+    if !c.is_empty() && c[0].parents.is_empty() && c[0].title.starts_with("untracked files on ") { .Some(c[0].id.clone()) } else { .None }
+}
+
+/// Whether any branch of a server has this commit, as far as is known here.
+fn GitPlace.is_on_server(g: GitPlace, id: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let o = g.ask(["rev-list", "-n", "1", id.clone(), "--not", "--remotes"])
+    o.ok && o.out.trim().is_empty()
+}
+
+// Lines
+
+/// One file's patch. `mark` is empty when it can't be used in parts.
+struct GitShown { text: Vec<u8> = [], patch: gush.core.GitPatch = gush.core.GitPatch {}, mark: str = "", note: str = "", cut: bool = false, fresh: bool = false }
+
+fn git_lines(g: GitPlace, of: gush.core.GitOf, path: str) -> gush.core.GitLines needs { std.sys.Process, std.sys.Fs } {
+    let s = g.shown(of, path)
+    if s.fresh {
+        let (blocks, cut) = gush.core.new_block(std.text.from_utf8_lossy(s.text.view_of()))
+        return gush.core.GitLines { mark: s.mark.clone(), note: if blocks.is_empty() && s.note.is_empty() { "An empty file" } else { s.note.clone() }, blocks, cut }
+    }
+    let (blocks, cut) = gush.core.blocks_of(s.text.view_of(), s.patch)
+    gush.core.GitLines { mark: s.mark.clone(), blocks, note: s.note.clone(), cut: cut || s.cut }
+}
+
+fn GitPlace.diff(g: GitPlace, more: Vec<str>, paths: Vec<str>) -> GitRaw needs { std.sys.Process, std.sys.Fs } {
+    let args: Vec<str> = [d.clone() for d in DIFF]
+    for m in more { args.push(m.clone()) }
+    args.push("--")
+    for p in paths { args.push(p.clone()) }
+    run_git(g.root, g.job.env, args, LOOK_NS, PATCH_BYTES, false)
+}
+
+fn GitPlace.shown(g: GitPlace, of: gush.core.GitOf, path: str) -> GitShown needs { std.sys.Process, std.sys.Fs } {
+    if path.ends_with("/") { return GitShown { note: "Another repository inside this one" } }
+    if !gush.core.is_git_path(path) { return GitShown { note: "It isn't in this project" } }
+    let r = match of {
+        .Work => g.diff([], [path.clone()]),
+        .Staged => g.diff(["--cached"], [path.clone()]),
+        .Commit { id } => {
+            if !gush.core.is_commit_id(id) { return GitShown { note: "This commit isn't here any more" } }
+            g.commit_diff(id, [path.clone()])
+        },
+    }
+    if !r.ok { return GitShown { note: gush.core.git_words(r.err, "") } }
+    if of is .Work {
+        if r.out.view_of().starts_with(b"diff --cc ") || r.out.view_of().starts_with(b"diff --combined ") || r.out.view_of().starts_with(b"* Unmerged path ") { return g.clash_lines(path) }
+        if r.out.is_empty() { return g.without_diff(path) }
+    }
+    let p = gush.core.read_git_patch(r.out.view_of())
+    // Alone, a file with a new name looks new. Its old name has to be asked for too.
+    if p.fresh && !(of is .Work) && g.old_name(of, path) is .Some(was) {
+        let again = match of { .Commit { id } => g.commit_diff(id, [was, path.clone()]), _ => g.diff(["--cached"], [was, path.clone()]) }
+        let q = gush.core.read_git_patch(again.out.view_of())
+        if again.ok && q.parts == 1 { r = GitRaw { ok: true, out: again.out.clone(), cut: again.cut }; p = q }
+    }
+    if of is .Commit { id } && r.out.is_empty() {
+        let .Some(d) = gush.core.read_git_detail(g.ask(["log", "-1", "--no-walk", "-s", "-z", gush.core.DETAIL_FORMAT, "--end-of-options", "$id^{commit}"]).out) else { return GitShown { note: "This commit isn't here any more" } }
+        if g.new_in_stash(d) is .Some(extra) { r = g.commit_diff(extra, [path.clone()]); p = gush.core.read_git_patch(r.out.view_of()) }
+    }
+    let note = if p.binary { "Not a text file" } else if p.inner { "Another repository inside this one" }
+        else if !p.hunks.is_empty() { if gush.core.only_line_ends(r.out.view_of(), p) { "Only its line breaks changed" } else { "" } }
+        else if p.moved { "Only its name changed" } else if p.mode { "Only its settings changed, not its text" } else if p.fresh || p.gone { "An empty file" } else { "Nothing changed here" }
+    let whole = !r.cut && p.parts == 1 && !p.binary && !p.inner && !p.hunks.is_empty() && !(of is .Commit { .. })
+    GitShown { mark: if whole { mark_for(of, path, r.out.view_of()) } else { "" }, text: r.out.clone(), patch: p, note, cut: r.cut }
+}
+
+/// The same lines of something else have another mark.
+priv fn mark_for(of: gush.core.GitOf, path: str, text: [u8]) -> str {
+    let all = std.bytes.Bytes.new()
+    all.push_str(if of is .Staged { "staged\n" } else { "work\n" })
+    all.push_str(path)
+    all.push_str("\n")
+    all.push_bytes(text)
+    gush.core.git_mark(all.view_of())
+}
+
+priv fn GitPlace.commit_diff(g: GitPlace, id: str, paths: Vec<str>) -> GitRaw needs { std.sys.Process, std.sys.Fs } {
+    let args: Vec<str> = ["log", "-1", "--no-walk", "--format=", "-p", "--diff-merges=first-parent"]
+    for d in DIFF[1..] { args.push(d.clone()) }
+    args.push("--end-of-options")
+    args.push("$id^{commit}")
+    args.push("--")
+    for p in paths { args.push(p.clone()) }
+    run_git(g.root, g.job.env, args, LOOK_NS, PATCH_BYTES, false)
+}
+
+fn GitPlace.old_name(g: GitPlace, of: gush.core.GitOf, path: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let text = match of {
+        .Commit { id } => g.ask(["log", "-1", "--no-walk", "--format=", "--diff-merges=first-parent", "--raw", "-z", "-M", "--diff-filter=R", "--end-of-options", "$id^{commit}"]).out,
+        _ => g.ask(["diff", "--cached", "--raw", "-z", "-M", "--diff-filter=R"]).out,
+    }
+    for c in gush.core.read_git_changes(text) { if c.path == path && !c.was.is_empty() { return .Some(c.was.clone()) } }
+    .None
+}
+
+/// Git has nothing to say about it: it's new, or it's as it was.
+priv fn GitPlace.without_diff(g: GitPlace, path: str) -> GitShown needs { std.sys.Process, std.sys.Fs } {
+    if !g.ask(["ls-files", "-z", "--cached", "--", path.clone()]).out.is_empty() { return GitShown { note: "Nothing changed here" } }
+    let full = gush.link.join(g.root, path)
+    let s = std.sys.Fs.lstat(full) ?? return GitShown { note: "This file isn't there any more" }
+    if s.kind is .Dir { return GitShown { note: "This is a folder" } }
+    if !is_inside(g.root, path) { return GitShown { note: "A link to somewhere else" } }
+    let bytes = std.sys.Fs.read_regular_bounded(full, PATCH_BYTES) ?? return GitShown { note: "Too big to show" }
+    let d = bytes.view_of()
+    for i in 0..std.num.min(d.len, 8000) { if d[i] == 0 { return GitShown { note: "Not a text file" } } }
+    GitShown { mark: mark_for(.Work, path, d), fresh: true, text: d.to_vec() }
+}
+
+/// What the file holds now, next to what was here before: both sides and git's marks are in it.
+priv fn GitPlace.clash_lines(g: GitPlace, path: str) -> GitShown needs { std.sys.Process, std.sys.Fs } {
+    let how = g.clash(path)
+    let r = g.diff([if how.starts_with("D") || how == "UA" { "--theirs" } else { "--ours" }], [path.clone()])
+    let p = gush.core.read_git_patch(r.out.view_of())
+    GitShown { text: r.out.clone(), note: if p.binary { "Not a text file" } else { gush.core.clash_words(how, g.is_turned()) }, patch: p, cut: r.cut }
+}
+
+/// Git's two letters for a file in conflict, or nothing when it isn't.
+fn GitPlace.clash(g: GitPlace, path: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    for c in gush.core.read_git_status(g.ask(["status", "--porcelain=v2", "-z", "--", path.clone()]).out).clashes { if c.path == path { return c.how.clone() } }
+    ""
+}
+
+/// In a rebase git lays your commits on the other side's, so what it calls "ours" is theirs.
+fn GitPlace.is_turned(g: GitPlace) -> bool needs { std.sys.Fs } { g.halfway() is .Some(h) && h.what is .Rebase }
+
+// The engine's side
+
+fn git_task(jobs: std.sync.Channel<GitJob>, done: std.sync.Channel<GitDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let _ = done.send(GitDone { conn: j.conn, thread: j.thread.clone(), folder: j.folder.clone(), lane: lane_of(j.ask), says: git_says(j) })
+    waker.wake()
+}
+
+priv fn git_says(j: GitJob) -> gush.core.GitSays needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let g = match open_git(j) { .Ok(g) => g.clone(), .Err(why) => return git_refused(j.ask, why) }
+    match j.ask {
+        .Look { had } => .Looked { look: git_look(g, had) },
+        .History { from, most, find } => .Page { page: git_history(g, from, most, find), find: find.clone() },
+        .Detail { id } => .Detail { detail: git_detail(g, id) },
+        .Lines { of, path } => .Lines { of: of.clone(), path: path.clone(), lines: git_lines(g, of, path) },
+        .Do { act, sure } => git_do(g, act, sure),
+    }
+}
+
+/// An answer for when there's no repository to ask.
+fn git_refused(ask: gush.core.GitAsk, why: str) -> gush.core.GitSays {
+    let words = if why.is_empty() { "This folder doesn't use git." } else { why.clone() }
+    match ask {
+        .Look { .. } => .Looked { look: gush.core.GitLook { why: why.clone() } },
+        .History { from, find, .. } => .Page { page: gush.core.GitPage { from }, find: find.clone() },
+        .Detail { id } => .Detail { detail: gush.core.GitDetail { id: id.clone(), why: words } },
+        .Lines { of, path } => .Lines { of: of.clone(), path: path.clone(), lines: gush.core.GitLines { note: words } },
+        .Do { act, .. } => .Done { act: act.clone(), problem: words, undo: "" },
+    }
+}
+
+priv fn lane_of(ask: gush.core.GitAsk) -> GitLane {
+    match ask { .Do { act: .Fetch | .Push { .. }, .. } => .Server, .Do { .. } => .Work, _ => .Look }
+}
+
+/// Only threads the engine knows, so a window can't lead it to another folder.
+fn Hub.want_git(mut h: Hub, conn: u64, thread: str, ask: gush.core.GitAsk) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = h.find(thread) else { h.say(conn, .Git { thread: thread.clone(), says: git_refused(ask, "The engine doesn't know this thread.") }); return }
+    // A newer question of the same kind takes the place of one that hasn't begun.
+    h.gits.jobs.retain({ j => !(j.conn == conn && j.thread == thread && same_question(j.ask, ask)) })
+    h.gits.count += 1
+    let agents = [h.threads[i].setup.folder.clone() for i in 0..h.threads.len_linear() if h.threads[i].turn.working]
+    h.gits.jobs.push(GitJob { conn, thread: thread.clone(), folder: h.threads[at].setup.folder.clone(), ask: ask.clone(), env: h.env.clone(), data: h.data.clone(), number: h.gits.count, agents })
+}
+
+priv fn same_question(a: gush.core.GitAsk, b: gush.core.GitAsk) -> bool { (a is .Look { .. } && b is .Look { .. }) || (!(a is .Do { .. }) && a == b) }
+
+fn Hub.next_git(mut h: Hub) -> Option<GitJob> {
+    if h.stopping { return .None }
+    for i in 0..h.gits.jobs.len() {
+        let lane = lane_of(h.gits.jobs[i].ask)
+        let folder = h.gits.jobs[i].folder.clone()
+        let busy: u64 = 0
+        let taken = false
+        for (f, l) in h.gits.busy { if l == lane { busy += 1; if f == folder && !(lane is .Look) { taken = true } } }
+        if taken || busy >= LANE { continue }
+        h.gits.busy.push((folder, lane))
+        return .Some(h.gits.jobs.remove(i) ?? return .None)
+    }
+    .None
+}
+
+fn Hub.git_done(mut h: Hub, d: GitDone) {
+    let at = h.gits.busy.find_index({ b => b.0 == d.folder && b.1 == d.lane })
+    if at is .Some(i) { let _ = h.gits.busy.remove(i) ?? return }
+    if d.says is .Done { act, .. } { h.something_changed(d.folder.clone(), act is .Push { .. } | .Fetch | .Pull) }
+    if d.conn < h.conns.len_linear() && h.conns[d.conn].is_open() { h.say(d.conn, .Git { thread: d.thread.clone(), says: d.says.clone() }) }
+}

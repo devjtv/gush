@@ -1,0 +1,48 @@
+namespace gush.core
+
+priv fn ear_says(parts: [str]) -> str {
+    let e = ScriptEar.new()
+    let out = ""
+    for p in parts { for h in e.hear(std.bytes.of_str(p)) { out.push(match h { .Words(t) => t.clone(), .Part(n) => "<$n>" }) } }
+    for h in e.rest() { out.push(match h { .Words(t) => "$t|", .Part(n) => "<$n>|" }) }
+    out
+}
+
+test "lines, parts and letters survive being cut anywhere" {
+    let all = "one\r\n::step Copy the database\n\u{1b}[32mgrün\u{1b}[0m 船\n::step \nnot ::step x\nend"
+    let want = "one\n<Copy the database>grün 船\n::step \nnot ::step x\nend|"
+    assert ear_says([all.clone()]) == want
+    let b = std.bytes.of_str(all)
+    for cut in 0..b.len() {
+        let e = ScriptEar.new()
+        let got = ""
+        for piece in [b.view_of()[0..cut], b.view_of()[cut..]] { for h in e.hear(piece) { got.push(match h { .Words(t) => t.clone(), .Part(n) => "<$n>" }) } }
+        for h in e.rest() { if h is .Words(t) { got.push("$t|") } }
+        assert got == want
+    }
+}
+
+test "what's written over goes, and a line that never ends comes in pieces" {
+    assert plain_line("10%\r20%\r30%") == "30%" && plain_line("done\r") == "done" && plain_line("\u{1b}]0;title\u{7}x\u{1b}]8;;u\u{1b}\\y\u{1b}(B") == "xy" && plain_line("a\tb\u{8}\u{0}") == "a\tb" && plain_line("x\u{1b}") == "x"
+    let long = "ü".repeat(40_000)
+    assert ear_says([long.clone()]) == "$long|"
+    // The rest of a line whose start is out already isn't the name of a part.
+    let e = ScriptEar.new()
+    let _ = e.hear(std.bytes.of_str("say "))
+    let _ = e.rest()
+    assert e.hear(std.bytes.of_str("::step x\n")) == [Heard.Words("::step x\n")]
+}
+
+test "parts come after their step and end with it" {
+    let r = ScriptRun { id: "r", what: RunWhat { folder: "/ferry", group: "g", script: "s" }, steps: [RunPart { name: "A" }, RunPart { name: "B" }] }
+    r.step_began(0, 10)
+    r.part_began(0, "one", 20)
+    r.log_end = 5
+    r.part_began(0, "two", 30)
+    r.step_ended(0, .Done, 40)
+    r.step_began(1, 40)
+    r.part_began(1, "three", 50)
+    assert [s.name.clone() for s in r.steps] == ["A", "one", "two", "B", "three"] && r.steps[1].ended_ms == 30 && r.steps[2].log_at == 5 && r.steps[2].state is .Done
+    r.ended(.Unsure, "why", 60)
+    assert r.steps[3].state is .Unsure && r.steps[4].state is .Unsure && r.steps[0].state is .Done && r.state.is_over()
+}

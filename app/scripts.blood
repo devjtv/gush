@@ -1,0 +1,241 @@
+/// The Scripts tab on the right side: the groups a project uses, their scripts, and the values they run with.
+namespace gush
+
+/// What the groups look like on screen, beside what they are.
+pub struct GroupsSeen {
+    /// The environment that's picked for a group in a project, by the key of `use_key`.
+    pub places: Vec<(str, u64)> = []
+    /// Groups whose values are out.
+    pub open: Vec<str> = []
+    /// The script that's about to run, by `script_key`.
+    pub asks: str = ""
+    /// In the settings: the group, which part of it, and the field or script that's open.
+    pub group: str = ""
+    pub part: u64 = 0
+    pub row: str = ""
+}
+
+fn use_key(u: gush.core.GroupUse) -> str { "${u.group}@${u.folder}" }
+
+fn State.place_of(s: State, u: gush.core.GroupUse) -> u64 {
+    let key = use_key(u)
+    for x in s.groups_seen.places { if x.0 == key && x.1 < u.places.len() { return x.1 } }
+    0
+}
+
+fn State.group_called(s: State, id: str) -> Option<gush.core.Group> { if s.groups.find_index({ g => g.id == id }) is .Some(i) { .Some(s.groups[i].clone()) } else { .None } }
+
+/// A group in a project, with the environment that's picked.
+fn State.filled(s: State, u: gush.core.GroupUse) -> Option<gush.core.Filled> {
+    let Some(g) = s.group_called(u.group) else { return .None }
+    let shared: Vec<gush.core.FieldValue> = []
+    for x in s.group_shared { if x.0 == g.id { shared = [y.clone() for y in x.1] } }
+    .Some(gush.core.Filled { group: g, shared, used: u.clone(), place: if u.places.is_empty() { .None } else { .Some(s.place_of(u)) } })
+}
+
+fn scripts_panel(s: State, mut v: ui.View<Msg>, width: f32) {
+    let l = s.look
+    let folder = s.projects[s.threads[s.shown()].project].folder.clone()
+    let inner = width - 37.0
+    let uses = [u.clone() for u in s.group_uses if u.folder == folder && !u.off]
+    v.scroll("scripts", ui.Box { h: .Fill, gap: 30.0, pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: 24.0 } }) { mut v =>
+        if uses.is_empty() {
+            v.col("none", ui.Box { gap: 14.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+                nothing_here(l, mut v, "No workflows here yet", "A workflow has things you do often, such as a deploy, and the fields they need. You make it once and use it in any project.", inner)
+                button(l, mut v, "add", "Choose a workflow", true, l.sheet, .ShowSettings(.Groups))
+            }
+        }
+        for u in uses { if s.filled(u) is .Some(f) { group_in_project(s, mut v, f, width - 21.0) } }
+    }
+}
+
+priv fn group_in_project(s: State, mut v: ui.View<Msg>, f: gush.core.Filled, wide: f32) {
+    let l = s.look
+    let g = f.group
+    let key = use_key(f.used)
+    let troubles = f.troubles([])
+    v.col("g-${g.id}", ui.Box { w: .Fixed { pt: wide }, gap: 2.0 }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 9.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+            icon(s, mut v, "i", if g.icon.is_empty() { "terminal" } else { g.icon.clone() }, .Quiet)
+            let font = ui.Font.sized(14.0, TEXT_BOLD)
+            one_line(mut v, "n", g.name, font, wide - 90.0, l.ink)
+            v.space()
+            tool(s, mut v, "edit", "pencil", "Change this workflow", false, l.sheet, .ShowGroup(g.id.clone()))
+        }
+        if !f.used.places.is_empty() { place_row(s, mut v, f, wide) }
+        if !f.used.places.is_empty() { v.spacer("sp", .Fill, .Fixed { pt: 6.0 }) }
+        for x in g.scripts { script_row(s, mut v, f, x, wide) }
+        // Nothing to fill in, nothing to open.
+        if g.fields.is_empty() { return }
+        v.spacer("sp2", .Fill, .Fixed { pt: 4.0 })
+        let open = s.groups_seen.open.contains(key)
+        v.row("values", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+            v.on_click(.FoldValues(key.clone()))
+            v.describe_label("Values")
+            arrow(s, mut v, "o", open)
+            v.text_box("t", "Values", .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
+            v.space()
+            if !troubles.is_empty() { v.text_box("m", "${troubles.len()} to fill in", .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.needs))) }
+        }
+        let fields = [x.clone() for x in g.fields if f.shows(x)]
+        unfold(mut v, "fields", open, fields.len().to_f32() * VALUE_H + 6.0) { mut v =>
+            v.col("all", ui.Box { pad: ui.Insets { left: 32.0, top: 0.0, right: 8.0, bottom: 6.0 } }) { mut v => for x in fields { value_row(s, mut v, f, x, wide - 40.0) } }
+        }
+    }
+}
+
+/// Which environment, where that is, and whether people see it.
+priv fn place_row(s: State, mut v: ui.View<Msg>, f: gush.core.Filled, wide: f32) {
+    let l = s.look
+    let at = f.place ?? 0
+    let key = use_key(f.used)
+    let names: Vec<str> = [p.name.clone() for p in f.used.places]
+    v.col("place", ui.Box { gap: 8.0, pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+        choices(l, mut v, "which", names.view_of(), at, |i: u64| -> Msg { .PickPlace { key: key.clone(), at: i } })
+        let address = ""
+        for x in f.group.fields { if x.kind is .WebAddress && x.of is .Environment && address.is_empty() { address = f.value(x).replace("https://", "").replace("http://", "") } }
+        v.row("about", ui.Box { h: .Fixed { pt: 20.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            if !address.is_empty() { one_line(mut v, "a", address, ui.Font.sized(13.0, TEXT), wide - 90.0, l.quiet) }
+            v.space()
+            // Said in words, since a color alone is easy to miss.
+            v.text_box("live", if f.is_live() { "Live" } else { "Not live" }, .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, if f.is_live() { l.needs } else { l.faint })))
+        }
+    }
+}
+
+priv const SCRIPT_H: f32 = 52.0
+priv const VALUE_H: f32 = 40.0
+
+fn script_key(f: gush.core.Filled, x: gush.core.Script) -> str { "${use_key(f.used)}/${x.id}" }
+
+/// The last run of a script here, in the environment that's picked.
+priv fn State.last_run(s: State, f: gush.core.Filled, x: gush.core.Script) -> Option<gush.core.ScriptRun> {
+    let place = if x.of is .Environment { if f.place is .Some(p) { f.used.places[p].id.clone() } else { "" } } else { "" }
+    for r in s.script_runs { if r.what.folder == f.used.folder && r.what.group == f.group.id && r.what.script == x.id && r.what.place == place { return .Some(r.clone()) } }
+    .None
+}
+
+priv fn script_row(s: State, mut v: ui.View<Msg>, f: gush.core.Filled, x: gush.core.Script, wide: f32) {
+    let l = s.look
+    let key = script_key(f, x)
+    let last = s.last_run(f, x)
+    let going = last is .Some(r) && !r.state.is_over()
+    let asks = s.groups_seen.asks == key
+    let open = asks || going || last is .Some(r) && s.groups_seen.open.contains(r.id)
+    let under = if open { l.tint(l.sheet, 0.045) } else { l.sheet }
+    v.col("s-${x.id}", ui.Box { w: .Fixed { pt: wide }, style: v.style(ui.Style { bg: .Some(under), radius: 10.0 }) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: SCRIPT_H }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 10.0, hover_bg: if open { .None } else { .Some(l.tint(l.sheet, 0.05)) } }) }) { mut v =>
+            if !going { v.on_click(.AskScript(if asks { "" } else { key.clone() })) }
+            v.describe_label(x.name)
+            v.row("i", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v => if going { mark(s, mut v, "m", .Working, 20.0) } else { icon(s, mut v, "i", if x.icon.is_empty() { "terminal" } else { x.icon.clone() }, .Quiet) } }
+            let when = if last is .Some(r) { if going { "" } else { gush.core.ago(s.now_ms - std.num.min(s.now_ms, r.ended_ms)) } } else { "" }
+            v.col("w", ui.Box { w: .Fixed { pt: wide - 120.0 }, gap: 1.0 }) { mut v =>
+                one_line(mut v, "n", x.name, ui.Font.sized(13.0, TEXT_MEDIUM), wide - 120.0, l.ink)
+                if !x.about.is_empty() { one_line(mut v, "a", x.about, ui.Font.sized(12.5, TEXT), wide - 120.0, l.faint) }
+            }
+            v.space()
+            if last is .Some(r) && !going {
+                v.row("last", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 5.0 }) { mut v =>
+                    v.on_click(.FoldRun(r.id.clone()))
+                    v.describe_label("The last run: ${r.state.title()}, $when ago")
+                    mark(s, mut v, "k", if r.state is .Done { .Finished } else { .Failed }, 20.0)
+                    v.text_box("t", when, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+                }
+            }
+        }
+        if asks { before_run(s, mut v, f, x, wide) } else if open && last is .Some(r) { run_steps(s, mut v, r, wide) }
+    }
+}
+
+/// What's about to happen, and the last chance to say no.
+priv fn before_run(s: State, mut v: ui.View<Msg>, f: gush.core.Filled, x: gush.core.Script, wide: f32) {
+    let l = s.look
+    let under = l.tint(l.sheet, 0.045)
+    let live = f.is_live() && x.of is .Environment
+    let troubles = f.troubles([])
+    let where = if x.of is .Environment && f.place is .Some(p) { " on ${f.used.places[p].name}" } else { "" }
+    v.col("ask", ui.Box { gap: 12.0, pad: ui.Insets { left: 38.0, top: 2.0, right: 8.0, bottom: 14.0 }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        v.col("steps", ui.Box {}) { mut v =>
+            for i in 0..x.steps.len() { step_line(s, mut v, i, x.steps.len(), gush.core.RunPart { name: x.steps[i].name.clone() }, if x.steps[i].at is .Server { "on the server" } else { "here" }, wide - 46.0) }
+        }
+        if !troubles.is_empty() { paragraph(l, mut v, "first", if troubles.len() == 1 { troubles[0].1.clone() } else { "${troubles[0].1} And ${troubles.len() - 1} more." }, wide - 48.0, 13.0, 19.0, TEXT, l.needs) }
+        else if live { paragraph(l, mut v, "live", "This one is live, so visitors see it right away.", wide - 48.0, 13.0, 19.0, TEXT, l.needs) }
+        v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: BUTTON_GAP }) { mut v =>
+            if troubles.is_empty() {
+                button(l, mut v, "go", "${x.name}$where", true, under, .RunScript { key: script_key(f, x), trial: false })
+                if x.can_try { button(l, mut v, "try", "Try it first", false, under, .RunScript { key: script_key(f, x), trial: true }) }
+            } else { button(l, mut v, "fill", if troubles.len() == 1 { "Fill it in" } else { "Fill them in" }, true, under, .FoldValues(use_key(f.used))) }
+            v.spacer("sp", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+            quiet_button(l, mut v, "no", "Cancel", .AskScript(""))
+        }
+    }
+}
+
+priv fn run_steps(s: State, mut v: ui.View<Msg>, r: gush.core.ScriptRun, wide: f32) {
+    let l = s.look
+    let under = l.tint(l.sheet, 0.045)
+    v.col("run", ui.Box { gap: 10.0, pad: ui.Insets { left: 38.0, top: 2.0, right: 8.0, bottom: 14.0 }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        v.col("steps", ui.Box {}) { mut v =>
+            for i in 0..r.steps.len() {
+                let p = r.steps[i]
+                let took = if p.ended_ms > p.began_ms { took_said(p.ended_ms - p.began_ms) } else if p.state is .Running { took_said(s.now_ms - std.num.min(s.now_ms, p.began_ms)) } else { "" }
+                step_line(s, mut v, i, r.steps.len(), p, took, wide - 46.0)
+            }
+        }
+        if !r.why.is_empty() { paragraph(l, mut v, "why", r.why, wide - 48.0, 13.0, 19.0, TEXT, if r.state is .Done { l.quiet } else { l.failed }) }
+        v.row("do", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: BUTTON_GAP }) { mut v =>
+            if r.state.is_over() { button(l, mut v, "log", "Show the log", false, under, .ShowLog(r.id.clone())); v.spacer("sp", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }); quiet_button(l, mut v, "close", "Close", .FoldRun(r.id.clone())) }
+            else { button(l, mut v, "stop", if r.state is .Stopping { "Stopping…" } else { "Stop" }, false, under, .StopScript(r.id.clone())); v.spacer("sp", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 }); quiet_button(l, mut v, "log", "Show the log", .ShowLog(r.id.clone())) }
+        }
+    }
+}
+
+fn took_said(ms: u64) -> str { let n = ms / 1000; if n < 60 { "$n s" } else { "${n / 60} min ${n % 60} s" } }
+
+/// One step on a line of steps.
+priv fn step_line(s: State, mut v: ui.View<Msg>, at: u64, all: u64, p: gush.core.RunPart, side: str, wide: f32) {
+    let l = s.look
+    let h: f32 = 28.0
+    let color = match p.state { .Waiting => l.faint, .Running => l.working, .Done => l.finished, .Failed | .Stopped => l.failed, .Unsure => l.needs }
+    v.row_ix(at, ui.Box { h: .Fixed { pt: h }, align: .Center, gap: 10.0 }) { mut v =>
+        v.canvas("line", ui.Size { w: 12.0, h }) { mut c, _ =>
+            let plain = ui.canvas.StrokeStyle { width: 1.5, ink: l.line }
+            if at > 0 { c.line(spot(6.0, 0.0), spot(6.0, h / 2.0 - 5.0), plain) }
+            if at + 1 < all { c.line(spot(6.0, h / 2.0 + 5.0), spot(6.0, h), plain) }
+            if p.state is .Running { disc(mut c, spot(6.0, h / 2.0), 6.0, l.soft(color, 0.22 + 0.14 * std.f32.cos(s.clock / RUN_S * 3.1415927))) }
+            disc(mut c, spot(6.0, h / 2.0), if p.state is .Waiting { 2.5 } else { 3.6 }, color)
+        }
+        v.decorative()
+        let said = ui.Font.sized(13.0, if p.state is .Running | .Failed { TEXT_MEDIUM } else { TEXT })
+        one_line(mut v, "t", p.name, said, wide - 120.0, if p.state is .Waiting { l.quiet } else { l.ink })
+        v.space()
+        v.text_box("s", side, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint)))
+    }
+}
+
+/// A field of a project, with the value it has here.
+priv fn value_row(s: State, mut v: ui.View<Msg>, f: gush.core.Filled, x: gush.core.Field, wide: f32) {
+    let l = s.look
+    let value = f.value(x)
+    let name_w = if x.kind is .YesNo { wide - 50.0 } else { std.num.min(132.0, wide * 0.36) }
+    let under = l.tint(l.sheet, 0.05)
+    let key = "${use_key(f.used)}"
+    v.row("f-${x.id}", ui.Box { h: .Fixed { pt: VALUE_H }, align: .Center, gap: 10.0 }) { mut v =>
+        v.row("n", ui.Box { w: .Fixed { pt: name_w }, align: .Center }) { mut v => one_line(mut v, "t", x.name, ui.Font.sized(13.0, TEXT), name_w, l.quiet) }
+        if x.kind is .YesNo {
+            v.space()
+            v.row("sw", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                v.on_click(.SetValue { key: key.clone(), field: x.id.clone(), text: if value == "yes" { "no" } else { "yes" } })
+                v.describe_label(x.name)
+                switch(l, mut v, "s", value == "yes")
+            }
+            return
+        }
+        v.row("b", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(under), radius: 8.0 }) }) { mut v =>
+            let missing = value.is_empty() && x.needed
+            let hint = if x.kind is .Password { "Not set" } else if missing { "Fill this in" } else if x.hint.is_empty() { "Nothing" } else { x.hint.clone() }
+            let st = v.style(ui.Style { font: ui.Font.sized(12.5, if x.kind is .Command | .ServerFolder | .HerePath | .KeyFile { CODE } else { TEXT }), color: .Some(if !value.is_empty() { l.ink } else if missing { l.needs } else { l.faint }), bg: .Some(under), pad: ui.Insets.xy(1.0, 0.0) })
+            v.field("f", hint, value, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: st }) { move typed => .SetValue { key: key.clone(), field: x.id.clone(), text: move typed } }
+        }
+    }
+}

@@ -1,0 +1,114 @@
+/// The menus of the Git screen, from a right-click on a commit, a branch, a stash or a file.
+namespace gush
+
+@derive(Eq)
+pub enum GitSpot {
+    Commit { id: str }
+    /// A branch here, one on the server, or a tag.
+    Ref { kind: gush.core.GitRefKind, name: str }
+    Stash { id: str }
+    /// Everything that isn't committed, or one file of it.
+    Work
+    File { of: gush.core.GitOf, path: str }
+}
+
+/// What gets the name that's being typed.
+@derive(Eq)
+pub enum GitNaming { Branch { at: str }, Tag { at: str }, Rename { name: str } }
+
+pub struct GitMenu { pub thread: u64, pub spot: GitSpot, pub naming: Option<GitNaming> = .None }
+
+pub fn State.show_git_menu(mut s: State, thread: u64, spot: GitSpot) {
+    s.menu = ProjectMenu { project: s.threads[thread].project, git: .Some(GitMenu { thread, spot: spot.clone() }) }
+    s.over = .Project
+}
+
+/// The menu turns into a field for a name.
+pub fn State.git_naming(mut s: State, what: GitNaming) {
+    let .Some(m) = s.menu.git.clone() else { return }
+    s.menu.name = .Some(if what is .Rename { name } { name.clone() } else { "" })
+    m.naming = .Some(what.clone())
+    s.menu.git = .Some(m)
+    s.to_field = true
+}
+
+/// The name is there.
+pub fn State.git_named(mut s: State) {
+    let .Some(m) = s.menu.git.clone() else { return }
+    let .Some(what) = m.naming else { return }
+    let name = (s.menu.name ?? "").trim().clone()
+    if name.is_empty() { return }
+    s.over = .None
+    let act: gush.core.GitAct = match what {
+        .Branch { at } => .Branch { name, at: at.clone(), go: true }
+        .Tag { at } => .Tag { name, at: at.clone() }
+        .Rename { name: old } => { if old == name { return }; .RenameBranch { name: old.clone(), to: name } }
+    }
+    s.git_do(m.thread, act, false)
+}
+
+fn naming_hint(what: GitNaming) -> str { match what { .Branch { .. } => "Name of the new branch", .Tag { .. } => "Name of the tag", .Rename { .. } => "New name of the branch" } }
+
+fn naming_yes(what: GitNaming) -> str { match what { .Branch { .. } => "Make the branch", .Tag { .. } => "Make the tag", .Rename { .. } => "Rename" } }
+
+fn State.git_lines(s: State, m: GitMenu) -> Vec<MenuLine> {
+    let Some(i) = s.git_of(m.thread) else { return [] }
+    if m.naming is .Some(what) { return [MenuLine { does: .GitNamed, icon: "check", says: naming_yes(what) }] }
+    let g = s.gits[i]
+    let out: Vec<MenuLine> = []
+    match m.spot {
+        .Commit { id } => {
+            for r in g.look.refs { if r.id == id && r.kind is .Branch && r.name != g.look.branch { out.push(git_line(m, .Switch { to: r.name.clone() }, "arrow-right", "Switch to ${r.name}")) } }
+            for (who, at) in g.from_agents { if id.starts_with(who) || who.starts_with(id) { out.push(MenuLine { does: .Open(at), icon: "bot", says: "Open its thread" }) } }
+            out.push(MenuLine { does: .GitNaming(.Branch { at: id.clone() }), icon: "git-branch", says: "New branch here" })
+            out.push(MenuLine { does: .GitNaming(.Tag { at: id.clone() }), icon: "tag", says: "New tag here" })
+            if id != g.look.head { out.push(git_line(m, .Pick { id: id.clone() }, "copy", "Copy this commit to ${here_or(g)}")) }
+            out.push(git_line(m, .Revert { id: id.clone() }, "undo-2", "Undo it with a new commit"))
+            out.push(MenuLine { does: .GitCopy(id.clone()), icon: "copy", says: "Copy its id" })
+        }
+        .Ref { kind, name } => {
+            let here = kind is .Branch && name == g.look.branch
+            let at = if g.look.refs.find_index({ r => r.kind == kind && r.name == name }) is .Some(n) { g.look.refs[n].id.clone() } else { return out }
+            if !here && !(kind is .Tag) { out.push(git_line(m, .Switch { to: name.clone() }, "arrow-right", "Switch to it")) }
+            if !here && !g.look.branch.is_empty() {
+                out.push(git_line(m, .Merge { with: name.clone() }, "git-merge", "Merge into ${g.look.branch}"))
+                if !(kind is .Tag) { out.push(git_line(m, .Rebase { onto: name.clone() }, "arrow-up", "Rebase onto it")) }
+            }
+            if kind is .Branch && !g.look.remotes.is_empty() { out.push(git_line(m, .Push { branch: name.clone(), over: false }, "upload", "Push it")) }
+            out.push(MenuLine { does: .GitNaming(.Branch { at }), icon: "git-branch", says: "New branch from it" })
+            if kind is .Branch { out.push(MenuLine { does: .GitNaming(.Rename { name: name.clone() }), icon: "pencil", says: "Rename" }) }
+            out.push(MenuLine { does: .GitCopy(name.clone()), icon: "copy", says: "Copy its name" })
+            if kind is .Branch && !here { out.push(git_line(m, .DeleteBranch { name: name.clone() }, "x", "Delete")) }
+            if kind is .Tag { out.push(git_line(m, .DeleteTag { name: name.clone() }, "x", "Delete")) }
+        }
+        .Stash { id } => {
+            out.push(git_line(m, .Unstash { id: id.clone(), drop: true }, "undo-2", "Bring it back"))
+            out.push(git_line(m, .Unstash { id: id.clone(), drop: false }, "copy", "Bring it back and keep it here"))
+            out.push(git_line(m, .DropStash { id: id.clone() }, "x", "Delete"))
+        }
+        .Work => {
+            let paths = [f.path.clone() for f in g.look.files if f.work is .Some(_)]
+            if !paths.is_empty() { out.push(git_line(m, .Stage { paths: paths.clone() }, "plus", "Stage all")) }
+            out.push(git_line(m, .Stash { says: "" }, "archive", "Stash it for later"))
+            if !paths.is_empty() { out.push(git_line(m, .Discard { paths }, "x", "Throw all of it away")) }
+        }
+        .File { of, path } => {
+            let n = g.look.files.find_index({ f => f.path == path })
+            if n is .Some(k) && g.look.files[k].conflict {
+                for (whose, says) in whose_lines() { out.push(git_line(m, .Take { path: path.clone(), whose }, "check", says)) }
+            } else if of is .Work {
+                out.push(git_line(m, .Stage { paths: [path.clone()] }, "plus", "Stage"))
+                out.push(git_line(m, .Discard { paths: [path.clone()] }, "x", "Throw its changes away"))
+            } else if of is .Staged { out.push(git_line(m, .Unstage { paths: [path.clone()] }, "minus", "Unstage")) }
+            out.push(MenuLine { does: .GitCopy(path.clone()), icon: "copy", says: "Copy its path" })
+        }
+    }
+    out
+}
+
+/// What to keep of a file that changed on both sides.
+fn whose_lines() -> Vec<(gush.core.GitWhose, str)> { [(.Mine, "Keep mine"), (.Theirs, "Keep theirs"), (.Both, "Keep both")] }
+
+priv fn here_or(g: GitView) -> str { if g.look.branch.is_empty() { "here" } else { g.look.branch.clone() } }
+
+priv fn git_line(m: GitMenu, move act: gush.core.GitAct, name: str, says: str) -> MenuLine { MenuLine { does: .GitDo { thread: m.thread, act }, icon: name.clone(), says: says.clone() } }

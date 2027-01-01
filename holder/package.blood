@@ -3,7 +3,7 @@
 Package {
     name: "gush.holder"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["gush_step_begin", "gush_step_ask"], windows: Link { c_sources: ["win/step_win.c"], c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"] } }
     deps: [
         Dep { name: "pty", source: .Blood, allow_ffi: true },
         Dep { name: "gush.link", caps: [.Net] },

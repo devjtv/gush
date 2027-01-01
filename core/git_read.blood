@@ -1,0 +1,632 @@
+/// Git's own words read for the Git screen, and what's handed back to it. Nothing here runs git, so all of it can be tested without.
+/// `engine/git.blood` does the running.
+namespace gush.core
+
+/// The most files of one look or one commit that are listed, and the most lines of one file.
+pub const GIT_FILES: u64 = 1000
+pub const GIT_LINES: u64 = 4000
+/// The most branches and tags.
+pub const GIT_REFS: u64 = 5000
+
+/// Short and always the same for the same words, so it can say whether anything changed.
+pub fn git_mark(text: [u8]) -> str { std.enc.hex_str(std.hash.blake3(text))[0..24].clone() }
+
+/// A commit's own number, or the start of it.
+pub fn is_commit_id(text: str) -> bool {
+    if text.len() < 4 || text.len() > 64 { return false }
+    for i in 0..text.len() { let c = text.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false } }
+    true
+}
+
+/// Git's rules for the name of a branch or a tag (`git check-ref-format`), and it can't look like an option.
+pub fn is_ref_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 200 || name == "@" || name == "HEAD" || name.starts_with("-") || name.ends_with(".") { return false }
+    if name.contains("..") || name.contains("@{") { return false }
+    for i in 0..name.len() { let c = name.byte(i); if c <= 32 || c is 127 | '~' | '^' | ':' | '?' | '*' | '[' | '\\' { return false } }
+    name.split("/").all({ part => !part.is_empty() && !part.starts_with(".") && !part.ends_with(".lock") })
+}
+
+/// A path from the top of the repository that stays in it.
+pub fn is_git_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\u{0}") { return false }
+    path.split("/").all({ part => part != ".." && part != "." && part.lower() != ".git" && !part.is_empty() })
+}
+
+// A look
+
+/// How both sides of a conflict changed the file, in git's two letters: U for changed, A for new, D for deleted. Ours comes first.
+@derive(Eq, std.Show)
+pub struct GitClash { pub path: str, pub how: str }
+
+@derive(Eq, std.Show)
+pub struct GitStatus { pub head: str = "", pub branch: str = "", pub files: Vec<GitFile> = [], pub clashes: Vec<GitClash> = [] }
+
+priv fn kind_for(letter: u8) -> ChangeKind { match letter { 'A' | 'C' => .New, 'D' => .Deleted, 'U' => .Conflict, _ => .Changed } }
+
+/// What comes after the first `n` words.
+priv fn after_words(text: str, n: u64) -> str {
+    let left = n
+    for i in 0..text.len() { if text.byte(i) == ' ' { left -= 1; if left == 0 { return text[i + 1..].clone() } } }
+    ""
+}
+
+/// Reads `git status --porcelain=v2 --branch -z`.
+pub fn read_git_status(text: str) -> GitStatus {
+    let s = GitStatus {}
+    let parts = text.split("\u{0}")
+    let skip = false
+    for i in 0..parts.len() {
+        if skip { skip = false; continue }
+        let part = parts[i].clone()
+        if part.len() < 3 { continue }
+        if part.starts_with("# branch.oid ") { let id = part["# branch.oid ".len()..].clone(); if id != "(initial)" { s.head = id } }
+        else if part.starts_with("# branch.head ") { let name = part["# branch.head ".len()..].clone(); if name != "(detached)" { s.branch = name } }
+        else if part.starts_with("? ") {
+            let path = part[2..].clone()
+            s.files.push(GitFile { path: path.clone(), work: .Some(Changed { path, kind: .New, fresh: true }) })
+        } else if part.starts_with("u ") && part.len() > 4 {
+            let path = after_words(part, 10)
+            s.clashes.push(GitClash { path: path.clone(), how: part[2..4].clone() })
+            s.files.push(GitFile { path: path.clone(), conflict: true, work: .Some(Changed { path, kind: .Conflict }) })
+        } else if (part.starts_with("1 ") || part.starts_with("2 ")) && part.len() > 4 {
+            let moved = part.starts_with("2 ")
+            let was = if moved && i + 1 < parts.len() { skip = true; parts[i + 1].clone() } else { "" }
+            let path = after_words(part, if moved { 9 } else { 8 })
+            let (x, y) = (part.byte(2), part.byte(3))
+            let f = GitFile { path: path.clone(), was: was.clone() }
+            if x != '.' { f.staged = .Some(Changed { path: path.clone(), kind: kind_for(x), was: if x == 'R' { was.clone() } else { "" } }) }
+            if y != '.' { f.work = .Some(Changed { path: path.clone(), kind: kind_for(y), was: if y == 'R' { was.clone() } else { "" } }) }
+            s.files.push(f)
+        }
+    }
+    s
+}
+
+/// Reads `git diff --raw --numstat -z`, with renames: first what happened to every file, then how many lines. Without `--raw` it's only the lines.
+pub fn read_git_changes(text: str) -> Vec<Changed> {
+    let out: Vec<Changed> = []
+    let places = Map.new<str, u64>()
+    let parts = text.split("\u{0}")
+    let i: u64 = 0
+    while i < parts.len() {
+        let part: view str = parts[i]
+        i += 1
+        if part.starts_with(":") {
+            let letter = part[after_last_space(part)..]
+            if letter.is_empty() || i >= parts.len() { break }
+            let moved = letter.starts_with("R") || letter.starts_with("C")
+            let c = Changed { path: parts[i].clone(), kind: kind_for(letter.byte(0)) }
+            i += 1
+            if moved && i < parts.len() { c.was = c.path.clone(); c.path = parts[i].clone(); i += 1 }
+            if places.contains(c.path) { continue }
+            places.insert(c.path.clone(), out.len())
+            out.push(c)
+            continue
+        }
+        let first = find_byte(part, 0, '\t')
+        let second = find_byte(part, first + 1, '\t')
+        if second >= part.len() { continue }
+        let path = part[second + 1..].clone()
+        let was = ""
+        if path.is_empty() {
+            if i + 1 >= parts.len() { break }
+            was = parts[i].clone()
+            path = parts[i + 1].clone()
+            i += 2
+        }
+        let at = places.lookup(path) ?? { places.insert(path.clone(), out.len()); out.push(Changed { path: path.clone(), was }); out.len() - 1 }
+        if part.starts_with("-") { out[at].note = "Not a text file" } else { out[at].added = number_in(part[0..first]); out[at].removed = number_in(part[first + 1..second]) }
+    }
+    out
+}
+
+priv fn after_last_space(text: str) -> u64 { let at: u64 = 0; for i in 0..text.len() { if text.byte(i) == ' ' { at = i + 1 } }; at }
+
+priv fn find_byte(text: str, from: u64, b: u8) -> u64 { for i in from..text.len() { if text.byte(i) == b { return i } }; text.len() }
+
+/// Puts the numbers of lines on files of a look.
+pub fn count_git_lines(mut files: Vec<GitFile>, staged: Vec<Changed>, work: Vec<Changed>) {
+    let here = Map.new<str, u64>()
+    for i in 0..files.len() { here.insert(files[i].path.clone(), i) }
+    for c in staged {
+        let .Some(i) = here.lookup(c.path) else { continue }
+        let .Some(s) = files[i].staged else { continue }
+        files[i].staged = .Some(Changed { added: c.added, removed: c.removed, note: c.note.clone(), ..s.clone() })
+    }
+    for c in work {
+        let .Some(i) = here.lookup(c.path) else { continue }
+        let .Some(s) = files[i].work else { continue }
+        if files[i].conflict { continue }
+        files[i].work = .Some(Changed { added: c.added, removed: c.removed, note: c.note.clone(), ..s.clone() })
+    }
+}
+
+// Names of commits
+
+/// For `git for-each-ref`, and read by `read_git_refs`.
+pub const REF_FORMAT: str = "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(creatordate:unix)%1f%(upstream)%1f%(HEAD)%1f%(worktreepath)%1f%(symref)"
+
+@derive(Eq, std.Show)
+pub struct GitNames { pub refs: Vec<GitRef> = [], pub stash: str = "", pub current: str = "" }
+
+/// Branches here come first, then those on servers, then tags. `here` is this folder.
+pub fn read_git_refs(text: str, here: str) -> GitNames {
+    let out = GitNames {}
+    let far: Vec<GitRef> = []
+    let tags: Vec<GitRef> = []
+    for line in text.lines() {
+        let w = line.split("\u{1f}")
+        if w.len() < 8 || !w[7].is_empty() { continue }
+        if w[0] == "refs/stash" { out.stash = w[1].clone(); continue }
+        let r = GitRef { kind: .Branch, name: "", id: if w[2].is_empty() { w[1].clone() } else { w[2].clone() }, at_ms: big_number(w[3]) * 1000 }
+        if w[0].starts_with("refs/heads/") {
+            r.name = w[0]["refs/heads/".len()..].clone()
+            r.far = plain_ref(w[4])
+            if w[5] == "*" { out.current = r.name.clone() } else if !w[6].is_empty() && !same_folder(w[6], here) { r.folder = w[6].clone() }
+            out.refs.push(r)
+        } else if w[0].starts_with("refs/remotes/") { r.kind = .Far; r.name = plain_ref(w[0]); far.push(r) }
+        else if w[0].starts_with("refs/tags/") { r.kind = .Tag; r.name = plain_ref(w[0]); tags.push(r) }
+    }
+    for r in far { out.refs.push(r.clone()) }
+    for r in tags { out.refs.push(r.clone()) }
+    out.refs.truncate(GIT_REFS)
+    out
+}
+
+/// "main" for "refs/heads/main", and "origin/main" for "refs/remotes/origin/main".
+pub fn plain_ref(full: str) -> str {
+    for start in ["refs/heads/", "refs/remotes/", "refs/tags/"] { if full.starts_with(start) { return full[start.len()..].clone() } }
+    full.clone()
+}
+
+pub fn full_ref(kind: GitRefKind, name: str) -> str { match kind { .Branch => "refs/heads/$name", .Far => "refs/remotes/$name", .Tag => "refs/tags/$name" } }
+
+/// Reads how far each branch is from the one it goes with: a name, and then "ahead 1, behind 2", "gone" or nothing.
+pub fn read_git_tracks(text: str, mut refs: Vec<GitRef>) {
+    let places = Map.new<str, u64>()
+    for i in 0..refs.len() { if refs[i].kind is .Branch { places.insert(refs[i].name.clone(), i) } }
+    for line in text.lines() {
+        let w = line.split("\u{1f}")
+        if w.len() < 2 || w[1].is_empty() { continue }
+        let .Some(i) = places.lookup(plain_ref(w[0])) else { continue }
+        if w[1] == "gone" { refs[i].far_gone = true; continue }
+        for part in w[1].split(", ") {
+            if part.starts_with("ahead ") { refs[i].ahead = number_in(part[6..]) }
+            if part.starts_with("behind ") { refs[i].behind = number_in(part[7..]) }
+        }
+    }
+}
+
+/// What a person calls this commit: a branch or a tag that's on it, or the start of its number.
+pub fn name_for(refs: Vec<GitRef>, id: str) -> str {
+    for r in refs { if r.id == id { return r.name.clone() } }
+    id[0..std.num.min(id.len(), 7)].clone()
+}
+
+/// The branch here with this name, else the one on a server, else the tag.
+pub fn find_ref(refs: Vec<GitRef>, name: str) -> Option<GitRef> {
+    for r in refs { if r.name == name { return .Some(r.clone()) } }
+    .None
+}
+
+/// For a stash: `git stash list`, read by `read_git_stashes`.
+pub const STASH_FORMAT: str = "--format=%H%x1f%ct%x1f%gs"
+
+pub fn read_git_stashes(text: str) -> Vec<GitStash> {
+    let out: Vec<GitStash> = []
+    for part in text.split("\u{0}") {
+        let w = part.split("\u{1f}")
+        if w.len() < 3 { continue }
+        // "WIP on main: 1a2b3c4 The title" or "On main: what was written".
+        let says = w[2].clone()
+        let on = ""
+        for start in ["WIP on ", "On "] {
+            if !says.starts_with(start) { continue }
+            let end = says.find(": ") ?? break
+            // Git says "(no branch)" when it was on none.
+            on = says[start.len()..end].clone()
+            if on == "(no branch)" { on = "" }
+            says = if start == "On " { says[end + 2..].clone() } else { "" }
+            break
+        }
+        out.push(GitStash { id: w[0].clone(), says, at_ms: big_number(w[1]) * 1000, on })
+    }
+    out
+}
+
+// Commits
+
+/// Read by `read_git_commits`. The title comes last: it can hold anything.
+pub const COMMIT_FORMAT: str = "--format=%H%x1f%P%x1f%ct%x1f%aN%x1f%s"
+
+pub fn read_git_commits(text: str) -> Vec<GitCommit> {
+    let out: Vec<GitCommit> = []
+    for part in text.split("\u{0}") {
+        let w = part.split("\u{1f}")
+        if w.len() < 5 { continue }
+        out.push(GitCommit { id: w[0].clone(), parents: [p.clone() for p in w[1].split(" ") if !p.is_empty()], at_ms: big_number(w[2]) * 1000, author: w[3].clone(), title: w[4].clone() })
+    }
+    out
+}
+
+/// The same, with the rest of the message at the end.
+pub const DETAIL_FORMAT: str = "--format=%H%x1f%P%x1f%ct%x1f%aN%x1f%s%x1f%b"
+
+pub fn read_git_detail(text: str) -> Option<GitDetail> {
+    let all = read_git_commits(text)
+    if all.is_empty() { return .None }
+    let c = all[0].clone()
+    let at: u64 = 0
+    for _ in 0..5 { at = find_byte(text, at, '\u{1f}') + 1 }
+    let rest = if at < text.len() { text[at..].clone() } else { "" }
+    rest = rest.replace("\u{0}", "")
+    .Some(GitDetail { id: c.id, title: c.title, text: rest.trim().clone(), author: c.author, at_ms: c.at_ms, parents: c.parents })
+}
+
+/// What's asked for with a path: every file that has these words anywhere in its path, in small or capital letters.
+pub fn path_search(words: str) -> str { ":(icase)*${words.replace("\\", "/").replace("*", "\\*").replace("?", "\\?").replace("[", "\\[")}*" }
+
+// Lines
+
+/// Where a block is in the patch: its lines are the bytes from `from` to `to`. The places are git's own.
+@derive(Copy, Eq, std.Show)
+pub struct GitHunk { pub old_at: u64, pub old_n: u64, pub new_at: u64, pub new_n: u64, pub from: u64, pub to: u64, pub words_from: u64, pub words_to: u64 }
+
+@derive(Copy, Eq, std.Show)
+pub struct GitSpot { pub from: u64 = 0, pub to: u64 = 0 }
+
+/// The patch of one file, without its text: everything is a place in it.
+@derive(Eq, std.Show)
+pub struct GitPatch {
+    pub hunks: Vec<GitHunk> = []
+    /// How many files it's about. When a file became a link it's two.
+    pub parts: u64 = 0
+    pub binary: bool = false
+    /// Another repository inside this one.
+    pub inner: bool = false
+    pub fresh: bool = false
+    pub gone: bool = false
+    pub moved: bool = false
+    pub mode: bool = false
+    pub first: GitSpot = GitSpot {}
+    pub kind: GitSpot = GitSpot {}
+    pub minus: GitSpot = GitSpot {}
+    pub plus: GitSpot = GitSpot {}
+}
+
+priv fn line_end(d: [u8], from: u64) -> u64 { let at = std.bytes.find_byte(d, from, d.len, '\n'); if at < d.len { at + 1 } else { d.len } }
+
+/// Reads `git diff` of one file. Only the first file counts.
+pub fn read_git_patch(d: [u8]) -> GitPatch {
+    let p = GitPatch {}
+    let at: u64 = 0
+    while at < d.len {
+        let end = line_end(d, at)
+        let l = d[at..end]
+        if l.starts_with(b"diff --git ") { p.parts += 1; if p.parts == 1 { p.first = GitSpot { from: at, to: end } } }
+        else if p.parts != 1 {}
+        else if l.starts_with(b"new file mode ") { p.fresh = true; p.kind = GitSpot { from: at, to: end } }
+        else if l.starts_with(b"deleted file mode ") { p.gone = true; p.kind = GitSpot { from: at, to: end } }
+        else if l.starts_with(b"old mode ") { p.mode = true }
+        else if l.starts_with(b"rename from ") { p.moved = true }
+        else if l.starts_with(b"Binary files ") || l.starts_with(b"GIT binary patch") { p.binary = true }
+        else if l.starts_with(b"--- ") { p.minus = GitSpot { from: at, to: end } }
+        else if l.starts_with(b"+++ ") { p.plus = GitSpot { from: at, to: end } }
+        else if l.starts_with(b"@@ ") {
+            let h = read_hunk_line(l, at)
+            h.from = end
+            // Lines are counted, because what's in a file can look like git's own words.
+            let (old, new) = (h.old_n, h.new_n)
+            let next = end
+            while next < d.len {
+                let c = d[next]
+                if c == '\\' { next = line_end(d, next); continue }
+                if old == 0 && new == 0 { break }
+                if c == '-' { old -= std.num.min(old, 1) } else if c == '+' { new -= std.num.min(new, 1) } else { old -= std.num.min(old, 1); new -= std.num.min(new, 1) }
+                next = line_end(d, next)
+            }
+            h.to = next
+            if std.bytes.starts_with(d[h.from..h.to], b"-Subproject commit ") || std.bytes.starts_with(d[h.from..h.to], b"+Subproject commit ") { p.inner = true }
+            p.hunks.push(h)
+            at = next
+            continue
+        }
+        at = end
+    }
+    p
+}
+
+/// "@@ -12,3 +12,4 @@ fn words". Without a number of lines it's one.
+priv fn read_hunk_line(l: [u8], start: u64) -> GitHunk {
+    let h = GitHunk { old_at: 0, old_n: 1, new_at: 0, new_n: 1, from: 0, to: 0, words_from: start, words_to: start }
+    let at: u64 = 4
+    h.old_at = hunk_number(l, mut at)
+    if at < l.len && l[at] == ',' { at += 1; h.old_n = hunk_number(l, mut at) }
+    at += 2
+    h.new_at = hunk_number(l, mut at)
+    if at < l.len && l[at] == ',' { at += 1; h.new_n = hunk_number(l, mut at) }
+    at += 3
+    if at < l.len && l[at] == ' ' { at += 1 }
+    if at < l.len { h.words_from = start + at; h.words_to = start + l.len }
+    h
+}
+
+priv fn hunk_number(l: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    while at < l.len && l[at] >= '0' && l[at] <= '9' && n < 1_000_000_000 { n = n * 10 + (l[at] - '0').to_u64(); at += 1 }
+    n
+}
+
+priv fn text_of(d: [u8]) -> str { shown(std.text.from_utf8_lossy(std.bytes.trim_ascii_end(d))) }
+
+/// A line without its mark and its line break. Spaces at the end stay.
+priv fn line_text(l: [u8]) -> str {
+    let end = l.len
+    if end > 1 && l[end - 1] == '\n' { end -= 1 }
+    // What's shown is cut anyway, and some lines are megabytes.
+    shown(std.text.from_utf8_lossy(l[1..std.num.max(1, std.num.min(end, 1200))]))
+}
+
+/// What's shown of a patch. The last is true when it stops before the end.
+pub fn blocks_of(d: [u8], p: GitPatch) -> (Vec<GitBlock>, bool) {
+    let out: Vec<GitBlock> = []
+    let left = GIT_LINES
+    for h in p.hunks {
+        if left == 0 { return (out, true) }
+        let b = GitBlock { head: text_of(d[h.words_from..h.words_to]) }
+        let (old, new) = (h.old_at, h.new_at)
+        let at = h.from
+        while at < h.to {
+            if left == 0 { out.push(b); return (out, true) }
+            let end = line_end(d, at)
+            let l = d[at..end]
+            at = end
+            if l[0] == '\\' { continue }
+            left -= 1
+            if l[0] == '+' { b.lines.push(DiffLine { kind: .Added, at: new, text: line_text(l) }); new += 1 }
+            else if l[0] == '-' { b.lines.push(DiffLine { kind: .Removed, at: old, text: line_text(l) }); old += 1 }
+            else { b.lines.push(DiffLine { kind: .Same, at: new, text: line_text(l) }); old += 1; new += 1 }
+        }
+        out.push(b)
+    }
+    (out, false)
+}
+
+/// A file git doesn't know yet, as one block.
+pub fn new_block(text: str) -> (Vec<GitBlock>, bool) {
+    let all = text.split("\n")
+    if !all.is_empty() && all[all.len() - 1].is_empty() { all.truncate(all.len() - 1) }
+    if all.is_empty() { return ([], false) }
+    let cut = all.len() > GIT_LINES
+    ([GitBlock { lines: [DiffLine { kind: .Added, at: i + 1, text: shown(all[i]) } for i in 0..std.num.min(all.len(), GIT_LINES)] }], cut)
+}
+
+/// True when both sides have the same words and only how lines end is different, which can't be seen.
+pub fn only_line_ends(d: [u8], p: GitPatch) -> bool {
+    if p.hunks.is_empty() { return false }
+    let old = std.bytes.Bytes.new()
+    let new = std.bytes.Bytes.new()
+    for h in p.hunks {
+        let at = h.from
+        while at < h.to {
+            let end = line_end(d, at)
+            let words = std.bytes.trim_ascii_end(d[at..end])
+            if d[at] == '+' { new.push_bytes(words[1..]); new.push_byte('\n') }
+            if d[at] == '-' { old.push_bytes(words[1..]); old.push_byte('\n') }
+            at = end
+        }
+    }
+    old.len() == new.len() && std.bytes.eq(old.view_of(), new.view_of())
+}
+
+priv fn push_range(mut out: std.bytes.Bytes, at: u64, n: u64) { out.push_u64(at); if n != 1 { out.push_str(","); out.push_u64(n) } }
+
+/// A patch with only these blocks, in git's own bytes. `back` is for one that will be undone with `git apply -R`.
+/// Every block says exactly where it goes, so that git never has to look for a place that seems right.
+pub fn some_blocks(d: [u8], p: GitPatch, which: Vec<u64>, back: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let whole = which.len() == p.hunks.len()
+    if p.moved {
+        // Only what's in it goes, and not its new name.
+        let name = d[p.plus.from + 4..p.plus.to]
+        let end = name.len
+        while end > 0 && (name[end - 1] == '\n' || name[end - 1] == '\t') { end -= 1 }
+        for (start, old) in [("diff --git ", true), (" ", false), ("\n--- ", true), ("\n+++ ", false)] {
+            out.push_str(start)
+            push_side(mut out, name[0..end], old)
+        }
+        out.push_str("\n")
+    } else {
+        out.push_bytes(d[p.first.from..p.first.to])
+        // Part of a new file is still a new file, but what's left of a deleted one isn't deleted.
+        if (p.fresh && !back) || (p.gone && back) || whole { out.push_bytes(d[p.kind.from..p.kind.to]) }
+        out.push_bytes(d[p.minus.from..p.minus.to])
+        out.push_bytes(d[p.plus.from..p.plus.to])
+    }
+    let more: u64 = 0
+    let less: u64 = 0
+    for i in 0..p.hunks.len() {
+        if !which.contains(i) { continue }
+        let h = p.hunks[i]
+        // How many lines come before it on each side. Git names the line before when a side has none.
+        let old = if h.old_n == 0 { h.old_at } else { h.old_at - std.num.min(h.old_at, 1) }
+        let new = if h.new_n == 0 { h.new_at } else { h.new_at - std.num.min(h.new_at, 1) }
+        if back { old = new + less - more } else { new = old + more - less }
+        out.push_str("@@ -")
+        push_range(mut out, if h.old_n == 0 { old } else { old + 1 }, h.old_n)
+        out.push_str(" +")
+        push_range(mut out, if h.new_n == 0 { new } else { new + 1 }, h.new_n)
+        out.push_str(" @@\n")
+        out.push_bytes(d[h.from..h.to])
+        more += h.new_n
+        less += h.old_n
+    }
+    out.into_vec()
+}
+
+/// "b/name" from git, also when it's in quotes, for the old or the new side.
+priv fn push_side(mut out: std.bytes.Bytes, name: [u8], old: bool) {
+    let at: u64 = if name.len > 0 && name[0] == '"' { out.push_str("\""); 1 } else { 0 }
+    if at >= name.len { return }
+    out.push_str(if old { "a" } else { "b" })
+    out.push_bytes(name[at + 1..])
+}
+
+/// Where each line begins, and the end.
+priv fn line_starts(d: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < d.len { at = line_end(d, at); out.push(at) }
+    out
+}
+
+priv fn bare(l: [u8]) -> [u8] from { l } {
+    let end = l.len
+    if end > 0 && l[end - 1] == '\n' { end -= 1 }
+    if end > 0 && l[end - 1] == '\r' { end -= 1 }
+    l[0..end]
+}
+
+/// The file as it would be without these blocks. `work` is the file now and `old` how git would write the other side, so every line
+/// keeps the line break it has. None when the file isn't what the patch says.
+pub fn without_blocks(work: [u8], old: [u8], d: [u8], p: GitPatch, which: Vec<u64>) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    let (now, before) = (line_starts(work), line_starts(old))
+    let (now_n, before_n) = (now.len() - 1, before.len() - 1)
+    let done: u64 = 0
+    for i in 0..p.hunks.len() {
+        if !which.contains(i) { continue }
+        let h = p.hunks[i]
+        let b = if h.old_n == 0 { h.old_at } else { h.old_at - std.num.min(h.old_at, 1) }
+        let n = if h.new_n == 0 { h.new_at } else { h.new_at - std.num.min(h.new_at, 1) }
+        if n > now_n || n < done { return .None }
+        out.push_bytes(work[now[done]..now[n]])
+        let at = h.from
+        while at < h.to {
+            let end = line_end(d, at)
+            let l = d[at..end]
+            at = end
+            if l[0] == '\\' { continue }
+            if l[0] != '-' {
+                if n >= now_n || !std.bytes.eq(bare(work[now[n]..now[n + 1]]), bare(l[1..])) { return .None }
+                if l[0] != '+' { out.push_bytes(work[now[n]..now[n + 1]]); b += 1 }
+                n += 1
+            } else {
+                if b >= before_n || !std.bytes.eq(bare(old[before[b]..before[b + 1]]), bare(l[1..])) { return .None }
+                out.push_bytes(old[before[b]..before[b + 1]])
+                b += 1
+            }
+        }
+        done = n
+    }
+    out.push_bytes(work[now[done]..])
+    .Some(out.into_vec())
+}
+
+/// Whether a file still has the marks git puts where both sides changed the same lines.
+pub fn has_clash_marks(d: [u8]) -> bool {
+    let (open, shut) = (false, false)
+    let at: u64 = 0
+    while at < d.len {
+        let end = line_end(d, at)
+        let l = d[at..end]
+        if l.starts_with(b"<<<<<<< ") { open = true }
+        if open && l.starts_with(b">>>>>>> ") { shut = true }
+        at = end
+    }
+    open && shut
+}
+
+/// What a file in conflict went through. `how` is `GitClash.how`, and `turned` is for a rebase, where git's "ours" is the other side.
+pub fn clash_words(how: str, turned: bool) -> str {
+    let (here, there) = if turned { (1u64, 0u64) } else { (0u64, 1u64) }
+    if how == "AA" { return "Both sides made this file." }
+    if how == "UU" { return "Both sides changed the same lines." }
+    if how == "DD" { return "Both sides moved or deleted this file." }
+    if how.len() != 2 { return "" }
+    if how.byte(here) == 'D' { return "You deleted this file, and the other side changed it." }
+    if how.byte(there) == 'D' { return "You changed this file, and the other side deleted it." }
+    if how.byte(here) == 'A' { return "You made or moved this file, and the other side has it elsewhere." }
+    "The other side made or moved this file, and you have it elsewhere."
+}
+
+// What went wrong
+
+/// "seats.ts", "seats.ts and times.ts", or "seats.ts, times.ts and 4 others".
+pub fn names_said(paths: Vec<str>) -> str {
+    let n = paths.len()
+    if n == 0 { return "some files" }
+    if n == 1 { return last_part(paths[0]) }
+    if n == 2 { return "${last_part(paths[0])} and ${last_part(paths[1])}" }
+    "${last_part(paths[0])}, ${last_part(paths[1])} and ${counted(n - 2, "other")}"
+}
+
+/// What to do about it, when git's reason is one people often meet. Otherwise git's own last lines.
+pub fn git_words(err: str, out: str) -> str {
+    let e = "$err\n$out".lower()
+    let listed = [l.trim().clone() for l in "$err\n$out".lines() if l.starts_with("\t")]
+    if e.contains("untracked working tree file") { return "${names_said(if listed.is_empty() { [quoted(err)] } else { listed })} would be overwritten, and git doesn't know ${if listed.len() > 1 { "them" } else { "it" }} yet. Move ${if listed.len() > 1 { "them" } else { "it" }} away or stash your changes first." }
+    if e.contains("would be overwritten by") && !listed.is_empty() { return "Your changes to ${names_said(listed)} would be overwritten. Commit or stash them first." }
+    if e.contains("not uptodate. cannot merge") { return "Your changes to ${names_said([quoted(err)])} would be overwritten. Commit or stash them first." }
+    if e.contains("already exists, no checkout") { return "Some new files in this stash are already here. Move them away first." }
+    if e.contains("would be overwritten by") || e.contains("you have unstaged changes") || e.contains("contains uncommitted changes") || e.contains("your index contains") || e.contains("please commit or stash") { return "You have changes that would be in the way. Commit or stash them first." }
+    if e.contains("index.lock") || e.contains("cannot lock ref") && e.contains("file exists") { return "Something else is using git in this folder. Try again in a moment." }
+    if e.contains("empty ident name") || e.contains("please tell me who you are") || e.contains("unable to auto-detect email") { return "Git doesn't know your name yet. Set it once in a terminal with git config --global user.name and user.email." }
+    if e.contains("dubious ownership") { return "This folder belongs to someone else, so git doesn't trust it. To use it anyway, add it once in a terminal with git config --global --add safe.directory." }
+    if e.contains("gpg failed to sign") || e.contains("failed to sign the data") || e.contains("couldn't sign") || e.contains("no private key found") || e.contains("failed to write commit object") { return "The commit couldn't be signed, so nothing was committed. Check that your signing key works, for example by committing once in a terminal." }
+    if e.contains("already used by worktree at") || e.contains("already checked out at") || e.contains("checked out at '") || e.contains("used by worktree at") { return "That branch is open in another folder: ${last_quoted(err)}." }
+    if e.contains("unrelated histories") { return "These two have no commit in common, so git won't put them together." }
+    if e.contains("unmerged files") || e.contains("needs merge") || e.contains("unresolved conflict") || e.contains("have not concluded your merge") || e.contains("resolve your current index first") || e.contains("cannot switch branch while") || e.contains("already a rebase-") || e.contains("is already in progress") || e.contains("middle of a") || e.contains("middle of another") || e.contains("unmerged paths") { return "Something stopped halfway here. Finish it or give it up first." }
+    if e.contains("stale info") { return "Someone pushed to this branch since you last looked. Fetch, see what's new, and then decide again." }
+    if e.contains("non-fast-forward") || e.contains("fetch first") { return "The server has commits you don't have yet. Pull them in first, then push." }
+    if e.contains("remote rejected") || e.contains("pre-receive hook declined") || e.contains("protected branch") { return said_by_server(err) }
+    if e.contains("could not read username") || e.contains("could not read password") || e.contains("authentication failed") || e.contains("permission denied") || e.contains("terminal prompts disabled") || e.contains("host key verification failed") || e.contains("invalid username or") { return "The server didn't let you in. Sign in to it once with git in a terminal, then try again." }
+    if e.contains("could not resolve host") || e.contains("connection refused") || e.contains("connection timed out") || e.contains("network is unreachable") || e.contains("failed to connect") || e.contains("couldn't connect to server") { return "The server can't be reached. Check your connection, then try again." }
+    if e.contains("does not appear to be a git repository") || e.contains("repository not found") || e.contains("could not read from remote repository") || (e.contains("repository '") && e.contains("not found")) { return "The server doesn't have this repository, or you aren't allowed to see it." }
+    if e.contains("couldn't find remote ref") || e.contains("no such ref was fetched") { return "The server doesn't have this branch any more." }
+    if e.contains("no tracking information") { return "This branch doesn't go with one on a server yet. Push it first." }
+    if e.contains("not possible to fast-forward") || e.contains("need to specify how to reconcile") { return "You and the server both have new commits, and git is set up to never merge them by itself. Rebase or merge them yourself." }
+    if e.contains("no space left") || e.contains("disk full") { return "The disk is full." }
+    if e.contains("filename too long") { return "A file's path is too long for Windows. Turn on core.longpaths in git, or move the project to a shorter folder." }
+    if e.contains("took too long") { return err.clone() }
+    last_lines(err, out)
+}
+
+/// Git's own last lines, without its noise.
+priv fn last_lines(err: str, out: str) -> str {
+    for from in [err.clone(), out.clone()] {
+        let kept: Vec<str> = []
+        for line in from.lines() {
+            let t = line.trim()
+            if t.is_empty() || t.starts_with("warning:") || t.starts_with("hint:") { continue }
+            kept.push(if t.starts_with("fatal: ") || t.starts_with("error: ") { t[7..].clone() } else { t.clone() })
+        }
+        if kept.is_empty() { continue }
+        return std.text.join([kept[i].clone() for i in kept.len() - std.num.min(kept.len(), 4)..kept.len()], " ")
+    }
+    "Git stopped without saying why."
+}
+
+/// A server says why in lines that start with "remote:".
+priv fn said_by_server(err: str) -> str {
+    let kept: Vec<str> = []
+    for line in err.lines() { if line.starts_with("remote: ") && kept.len() < 4 { let t = line["remote: ".len()..].trim(); if !t.is_empty() { kept.push(t.clone()) } } }
+    if kept.is_empty() { "The server didn't accept this." } else { "The server didn't accept this: ${std.text.join(kept, " ")}" }
+}
+
+priv fn quoted(text: str) -> str { let w = text.split("'"); if w.len() < 3 { "a file" } else { w[1].clone() } }
+
+priv fn last_quoted(text: str) -> str { let w = text.split("'"); if w.len() < 3 { "another one" } else { w[w.len() - 2].clone() } }
+
+/// For a commit, where most of what's said comes from the project's own checks. Their words are left alone.
+pub fn commit_words(err: str, out: str) -> str {
+    let e = err.lower()
+    for own in ["empty ident name", "please tell me who you are", "unable to auto-detect email", "gpg failed to sign", "failed to write commit object", "no private key found", "index.lock", "no space left", "took too long", "couldn't be started", "isn't installed"] { if e.contains(own) { return git_words(err, out) } }
+    last_lines(err, out)
+}
+
+/// What to say when something stopped because both sides changed the same.
+pub fn clash_said(paths: Vec<str>) -> str {
+    if paths.is_empty() { return "It stopped halfway, but there's nothing left to decide. Go on to finish it." }
+    "Both sides changed ${names_said(paths)}. Decide what to keep, then go on."
+}

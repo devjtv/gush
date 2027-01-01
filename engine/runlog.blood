@@ -1,0 +1,67 @@
+/// What a run said, in files beside it: the beginning in `log.txt`, and after that only the newest in a file that has in its name where
+/// it starts. So a script that says a lot for hours never fills the disk.
+namespace gush.engine
+
+const MOST_FIRST: u64 = 1_048_576
+const MOST_LATER: u64 = 2_097_152
+/// How much is read at once.
+const LOG_PIECE: u64 = 262_144
+
+struct RunLog { dir: str, end: u64, first: u64, from: u64 }
+
+priv fn first_path(dir: str) -> str { gush.link.join(dir, "log.txt") }
+priv fn later_path(dir: str, from: u64) -> str { gush.link.join(dir, "later-$from.txt") }
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(it) { it.len } else { 0 } }
+
+fn open_log(dir: str) -> RunLog needs { std.sys.Fs } {
+    let first = size_of(first_path(dir))
+    let from = first
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.starts_with("later-") || !e.name.ends_with(".txt") { continue }
+        from = std.num.max(from, std.num.parse_u64(e.name["later-".len()..e.name.len() - ".txt".len()]) ?? 0)
+    }
+    RunLog { dir: dir.clone(), end: from + size_of(later_path(dir, from)), first, from }
+}
+
+/// False when it couldn't be written.
+fn RunLog.add(mut l: RunLog, text: str) -> bool needs { std.sys.Fs } {
+    if text.is_empty() { return true }
+    // The first part is over as soon as something went after it.
+    let begins = l.end == l.first && l.first < MOST_FIRST
+    let path = if begins { first_path(l.dir) } else { later_path(l.dir, l.from) }
+    let wrote = try {
+        let fd = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+    }
+    if wrote is .Err(_) { return false }
+    l.end += text.len()
+    if begins { l.first = l.end; l.from = l.end; return true }
+    if l.end - l.from <= MOST_LATER { return true }
+    // Keeps the newer half, from the start of a line.
+    let had = std.sys.Fs.read(path) ?? return true
+    let cut = std.bytes.find_byte(had.view_of(), had.len() / 2, had.len(), 10) + 1
+    if cut >= had.len() { return true }
+    if (try std.sys.Fs.write_atomic(later_path(l.dir, l.from + cut), had.view_of()[cut..])).is_err() { return true }
+    std.sys.Fs.remove(path) ?? ()
+    l.from += cut
+    true
+}
+
+/// A piece from `from` on, and where that really is.
+fn RunLog.read(l: RunLog, asked: u64) -> (u64, str) needs { std.sys.Fs } {
+    let from = if asked >= l.first && asked < l.from { l.from } else { std.num.min(asked, l.end) }
+    if from == l.end { return (from, "") }
+    let (path, at) = if from < l.first { (first_path(l.dir), from) } else { (later_path(l.dir, l.from), from - l.from) }
+    let got = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, at, LOG_PIECE, mut got)?
+    } catch { std.sys.IoError { .. } => return (from, "") }
+    // Not in the middle of a letter.
+    let n = got.len()
+    if n == LOG_PIECE { while n > 1 && (got.view_of()[n - 1] & 128) != 0 { n -= 1 } }
+    (from, std.text.from_utf8_lossy(got.view_of()[0..n]))
+}

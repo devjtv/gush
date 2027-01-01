@@ -4,8 +4,8 @@ namespace gush
 @derive(Copy, Eq)
 pub enum Shade { Ink, Quiet, Faint, OnInk }
 
-pub const ICONS: [str; 74] = [
-    "search", "plus", "terminal", "git-branch", "file-diff", "columns-2", "rows-2", "chevron-right", "chevron-down", "chevrons-up-down", "arrow-up",
+pub const ICONS: [str; 80] = [
+    "search", "plus", "terminal", "git-branch", "git-merge", "tag", "archive", "refresh-cw", "maximize-2", "file-diff", "columns-2", "rows-2", "chevron-right", "chevron-down", "chevrons-up-down", "arrow-up", "arrow-right",
     "check", "x", "monitor", "laptop", "server", "shield", "gauge", "file-text", "pencil", "globe",
     "external-link", "download", "upload", "database", "folder", "paperclip", "clock", "undo-2", "sun", "moon", "panel-right", "panel-left", "arrow-left",
     "settings", "bot", "network", "bell", "keyboard", "minus", "type", "copy", "arrow-down",

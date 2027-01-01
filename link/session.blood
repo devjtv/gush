@@ -22,6 +22,9 @@ pub struct Session {
     priv projects: Option<ToEngine>
     /// Someone wants the list, so every new connection asks for all of it.
     priv lists: bool
+    priv groups: bool
+    /// Projects whose runs this window follows.
+    priv runs: Vec<str>
     /// Set when an agent in one of the threads is asking.
     priv key: str
 }
@@ -29,12 +32,15 @@ pub struct Session {
 pub fn Session.new() -> Session {
     Session {
         lines: LineReader.new(MAX_LINE), out: Outbox.new(), ready: false, refused: "", level: 0, version: "",
-        has: Map.new<str, u64>(), opened: [], unsure: [], held: [], terms: [], projects: .None, lists: false, key: "",
+        has: Map.new<str, u64>(), opened: [], unsure: [], held: [], terms: [], projects: .None, lists: false, groups: false, runs: [], key: "",
     }
 }
 
 /// For an agent in a thread: from now on it says whose it is.
 pub fn Session.comes_from(mut s: Session, key: str) { s.key = key.clone() }
+
+/// The first engine that has groups.
+pub const GROUPS: u64 = 26
 
 /// Call this for every new connection.
 pub fn Session.begin(mut s: Session) {
@@ -71,6 +77,7 @@ pub fn Session.ask(mut s: Session, message: ToEngine) {
         .Past { .. } => if s.ready && s.level >= 9 { s.put(message) },
         .Files { .. } | .Skills { .. } => if s.ready && s.level >= 16 { s.put(message) },
         .ReadFile { .. } => if s.ready && s.level >= 24 { s.put(message) },
+        .Git { .. } => if s.ready && s.level >= 25 { s.put(message) },
         .Machine => if s.ready && s.level >= 20 { s.put(message) },
         .ProjectPicture { .. } => if s.ready && s.level >= 22 { s.put(message) },
         .Find { .. } | .Fetch { .. } => if s.ready && s.level >= 19 { s.put(message) },
@@ -81,6 +88,16 @@ pub fn Session.ask(mut s: Session, message: ToEngine) {
         .List { ask, .. } => {
             if ask is .Watch { s.lists = true }
             if s.ready && s.level >= 11 { s.put(message) }
+        },
+        .Groups { ask, .. } => {
+            if ask is .Watch { s.groups = true }
+            if s.ready && s.level >= GROUPS { s.put(message) }
+        },
+        // Starting a script is never held for later, when it may not be wanted any more.
+        .Runs { ask } => {
+            if ask is .Watch { folder } && !s.runs.contains(folder) { s.runs.push(folder.clone()) }
+            if ask is .Unwatch { folder } { s.runs.retain({ f => f != folder }) }
+            if s.ready && s.level >= GROUPS { s.put(message) }
         },
         .Status | .Shutdown | .HandOver { .. } => if s.ready { s.put(message) } else { s.held.push(message.clone()) },
     }
@@ -140,7 +157,7 @@ pub fn Session.take(mut s: Session, bytes: [u8]) -> Vec<FromEngine> {
                 if says is .Ended { .. } { s.remember(thread, kind, .Close) }
                 news.push(message.clone())
             },
-            .Machine { .. } | .Found { .. } | .Fetched { .. } | .HandOver { .. } | .Status { .. } | .Repo { .. } | .Models { .. } | .Project { .. } | .Logo { .. } | .Past { .. } | .Files { .. } | .File { .. } | .Skills { .. } | .Computer { .. } | .Account { .. } | .AccountSays { .. } | .Picture { .. } | .List { .. } => news.push(message.clone()),
+            .Machine { .. } | .Found { .. } | .Fetched { .. } | .HandOver { .. } | .Status { .. } | .Repo { .. } | .Models { .. } | .Project { .. } | .Logo { .. } | .Past { .. } | .Files { .. } | .File { .. } | .Git { .. } | .Skills { .. } | .Computer { .. } | .Account { .. } | .AccountSays { .. } | .Picture { .. } | .List { .. } | .Groups { .. } | .Runs { .. } => news.push(message.clone()),
         }
     }
     news
@@ -175,6 +192,8 @@ priv fn Session.welcome(mut s: Session) {
     if s.level >= 5 { for o in s.terms.clone() { s.put(.Order { order: o.clone() }) } }
     if s.level >= 7 && s.projects is .Some(p) { s.put(p.clone()) }
     if s.level >= 11 && s.lists { s.put(.List { ask: .Watch }) }
+    if s.level >= GROUPS && s.groups { s.put(.Groups { ask: .Watch }) }
+    if s.level >= GROUPS { for f in s.runs.clone() { s.put(.Runs { ask: .Watch { folder: f.clone() } }) } }
 }
 
 priv fn Session.is_new(mut s: Session, e: gush.core.Entry) -> bool {

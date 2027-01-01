@@ -1,0 +1,44 @@
+namespace gush.core
+
+priv fn packed_ferry() -> GroupPack {
+    let g = Group { id: "ferry", name: "Ferry: \"night\"", fields: [Field { id: "server", name: "Server", kind: .Server, of: .Environment }], scripts: [Script { id: "go", name: "Go", steps: [ScriptStep { name: "Go", file: "go.sh" }] }] }
+    let text = write_group(g, "")
+    let files: Vec<GroupFile> = [GroupFile { name: "go.sh", text: "echo \"ü\"\n" }]
+    GroupPack { past: GroupPast { id: "ferry", mark: group_mark(text, files) }, text, files }
+}
+
+priv fn good(text: str) -> Option<Shared> { match read_shared(text) { .Good(x) => .Some(x), .Bad(_) => .None } }
+
+test "a workflow comes back from its file as it was" {
+    let pack = packed_ferry()
+    let x = good(write_shared(pack)) ?? return assert false
+    assert x.files == pack.files && read_group(pack.text) == Option.Some(x.group.clone())
+    assert x.is_same(KeptGroup { group: x.group.clone(), past: pack.past.clone() })
+    assert x.ask(.None, [], 5) is .Bring { pack: sent, over } && sent.past.id == "ferry" && sent.past.mark == pack.past.mark && over.is_empty()
+}
+
+test "a second one doesn't touch the first, and a replacement says what it replaces" {
+    let x = good(write_shared(packed_ferry())) ?? return assert false
+    assert x.ask(.None, ["ferry"], 5) is .Bring { pack, over } && pack.past.id != "ferry" && over.is_empty() && group_mark(pack.text, pack.files) == pack.past.mark && read_group(pack.text) is .Some(g) && g.id == pack.past.id && g.fields == x.group.fields
+    let kept = KeptGroup { group: x.group.clone(), past: GroupPast { id: "ferry", mark: "old" } }
+    assert x.ask(.Some(kept), ["ferry"], 5) is .Bring { pack: other, over: mark } && other.past.id == "ferry" && mark == "old"
+}
+
+test "what a newer Gush put in a workflow stays" {
+    let text = write_shared(packed_ferry()).replace("\"name\": \"Ferry", "\"later\": 7, \"name\": \"Ferry")
+    let x = good(text) ?? return assert false
+    assert x.text.contains("later")
+    assert x.ask(.None, ["ferry"], 5) is .Bring { pack, .. } && pack.text.contains("later")
+}
+
+test "a file that isn't right is refused in words" {
+    let fine = write_shared(packed_ferry())
+    for (text, says) in [
+        ("", "isn't a workflow"), ("[]", "isn't a workflow"), ("{\"id\":\"a\",\"name\":\"b\"}", "isn't a workflow"), (fine.replace("\"gush_workflow\": 1", "\"gush_workflow\": 2"), "newer Gush")
+        (fine.replace("\"name\": \"go.sh\"", "\"name\": \"../go.sh\""), "can't be the name"), (fine.replace("\"name\": \"go.sh\"", "\"name\": \"other.sh\""), "can't be used"), (fine.replace("\"id\": \"ferry\"", "\"id\": \"../x\""), "can't be used")
+    ] { assert read_shared(text) is .Bad(why) && why.contains(says) }
+}
+
+test "the name of the file works on every system" {
+    assert share_name("Website") == "Website.workflow.json" && share_name(" a/b: c? ") == "a b c.workflow.json" && share_name("..") == "Workflow.workflow.json"
+}

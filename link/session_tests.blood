@@ -68,3 +68,28 @@ test "what was asked without a connection goes out in that order, and is repeate
     let _ = feed(mut s, welcome)
     assert sending(mut s) == [lines[1].clone(), lines[2].clone(), follow]
 }
+
+test "groups and runs are asked for again on a new connection, and a start isn't" {
+    let s = Session.new()
+    s.begin()
+    s.ask(.Groups { ask: .Watch })
+    s.ask(.Runs { ask: .Watch { folder: "/ferry" } })
+    s.ask(.Runs { ask: .Start { id: "r", what: gush.core.RunWhat { folder: "/ferry", group: "g", script: "s" } } })
+    for level in [GROUPS, GROUPS, GROUPS - 1] {
+        s.begin()
+        let _ = s.take(std.bytes.of_str("${write_line(FromEngine.Welcome { gush: VERSION, level })}\n"))
+        let out = std.text.from_utf8_lossy(s.out.view_of())
+        assert out.split("Watch").len() - 1 == (if level >= GROUPS { 2u64 } else { 0 }) && !out.contains("Start")
+    }
+}
+
+test "an older engine isn't asked about git" {
+    for level in [24u64, LEVEL] {
+        let s = Session.new()
+        s.begin()
+        let _ = feed(mut s, "${write_line(FromEngine.Welcome { gush: VERSION, level })}\n")
+        let _ = sending(mut s)
+        s.ask(.Git { thread: "t", ask: .Look { had: "" } })
+        assert sending(mut s).len() == if level < 25 { 0 } else { 1 }
+    }
+}

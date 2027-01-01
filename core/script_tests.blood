@@ -1,0 +1,65 @@
+namespace gush.core
+
+priv fn a_script(id: str, steps: Vec<ScriptStep>) -> Script { Script { id: id.clone(), name: id.clone(), steps: steps.clone() } }
+
+priv fn with_scripts(all: Vec<Script>) -> Group { Group { id: "ferry-1", name: "Ferry", fields: [Field { id: "server", name: "Server", kind: .Server, of: .Environment }], scripts: all.clone() } }
+
+priv fn says(t: str) -> ScriptStep { ScriptStep { name: "One", program: "sh", text: t.clone() } }
+
+test "a script says what's wrong with it" {
+    let good = a_script("import", [says("echo hi")])
+    assert with_scripts([good.clone()]).problem([]) is .None
+    for (s, words) in [
+        (Script { name: " ", ..good.clone() }, "name"), (Script { id: "A b", ..good.clone() }, "small letters"), (Script { steps: [], ..good.clone() }, "at least one step")
+        (a_script("x", [says(" ")]), "nothing to run"), (a_script("x", [ScriptStep { file: "a.sh", ..says("b") }]), "only one"), (a_script("x", [ScriptStep { file: "../a.sh", ..says("") }]), "scripts folder")
+        (a_script("x", [ScriptStep { file: "gone.sh", ..says("") }]), "isn't in the group's"), (a_script("x", [ScriptStep { program: "./run", ..says("b") }]), "which program"), (a_script("x", [ScriptStep { program: "sh -c", name: "a\nb", ..says("b") }]), "one line")
+        (Script { undo: "import", ..good.clone() }, "undoes itself"), (Script { undo: "back", ..good.clone() }, "isn't there"), (Script { limit_s: 100_000, ..good.clone() }, "a day"), (Script { programs: ["-x"], ..good.clone() }, "name of a program")
+    ] {
+        let why = with_scripts([s.clone()]).problem([]) ?? "nothing"
+        assert why.contains(words)
+    }
+    assert with_scripts([good.clone(), good.clone()]).problem([]) is .Some(_)
+    let back = Script { of: .Environment, ..a_script("back", [says("x")]) }
+    assert with_scripts([Script { undo: "back", ..good.clone() }, back]).problem([]) is .Some(why) && why.contains("needs an environment")
+    assert with_scripts([a_script("x", [ScriptStep { file: "lib/a.sh", ..says("") }])]).problem(["lib/a.sh"]) is .None
+}
+
+test "names of files and ids stay inside their folder" {
+    for bad in ["", "/a", "a/../b", "..", "a\\b", "c:x", "a/", ".git/x", "a|b", "-rf", "a."] { assert !is_script_file(bad) }
+    for good in ["a.sh", "lib/b c.py", "größe.sh"] { assert is_script_file(good) }
+    assert new_id("Import & deploy!", 1_800_000_000_000).starts_with("import-deploy-") && is_group_id(new_id("船", 5)) && new_id("a", 1) != new_id("a", 2)
+    assert !is_group_id("nul") && !is_group_id("com1") && !is_group_id("A") && !is_group_id("a/b") && !is_group_id("")
+    assert script_id("Put it back", [a_script("put_it_back", [])]) == "put_it_back_2" && script_id("船", []) == "script"
+}
+
+test "what a newer Gush wrote stays when this one saves" {
+    let text = "{\"id\":\"ferry-1\",\"name\":\"Ferry\",\"colour\":{\"deep\":[1,2.50]},\"fields\":[{\"id\":\"a\",\"name\":\"A\",\"shape\":\"round\"},{\"id\":\"b\",\"name\":\"B\",\"only_when\":{\"field\":\"a\",\"is\":\"x\",\"or\":\"y\"}}],\"scripts\":[{\"id\":\"go\",\"name\":\"Go\",\"loud\":true,\"steps\":[{\"name\":\"One\",\"text\":\"x\",\"retry\":3}]}]}"
+    let g = read_group(text) ?? Group { id: "", name: "" }
+    assert g.fields.len() == 2 && g.scripts[0].steps[0].text == "x"
+    // The order changes, one goes, and one is new.
+    g.name = "Ferry 2"
+    g.fields = [g.fields[1].clone(), Field { id: "c", name: "C" }]
+    g.scripts[0].steps = [says("new"), ScriptStep { name: "Two", text: "y" }]
+    let out = write_group(g, text)
+    let v = (try std.json.Value.parse(out)).ok() ?? std.json.Value.Null
+    assert out.contains("\"colour\"") && out.contains("2.50") && !out.contains("round") && out.contains("\"or\": \"y\"") && out.contains("\"loud\": true") && out.contains("\"retry\": 3") && !out.contains("changed_ms")
+    assert v.is_object() && read_group(out) == .Some(g.clone())
+    // Nothing unknown comes back after it was taken out, and saving twice changes nothing.
+    assert write_group(g, out) == out
+    g.fields[0].only_when = .None
+    assert !write_group(g, out).contains("only_when")
+}
+
+test "a group comes back as it was, with nothing empty in its file" {
+    let g = with_scripts([Script { steps: [ScriptStep { name: "", text: "echo \"$$A\"\n\ttab ü 船 \\" }], ..a_script("go", []) }])
+    g.fields[0].only_when = .Some(OnlyWhen { field: "other" })
+    let out = write_group(g, "")
+    assert read_group(out) is .Some(back) && back.fields == g.fields && back.scripts == g.scripts && !out.contains("false") && !out.contains("about")
+    assert is_newer_group("{\"id\":\"x\",\"name\":\"y\",\"fields\":[{\"id\":\"a\",\"name\":\"A\",\"kind\":\"Colour\"}]}") && !is_newer_group("{\"id\":\"x\"") && !is_newer_group("[]")
+}
+
+test "a mark is about what's in a group and not its line ends" {
+    let f: Vec<GroupFile> = [GroupFile { name: "a.sh", text: "x\ny" }, GroupFile { name: "b.sh", text: "z" }]
+    assert group_mark("{}\r\n", [f[1].clone(), GroupFile { name: "a.sh", text: "x\r\ny" }]) == group_mark("{}\n", f)
+    assert group_mark("{}", f) != group_mark("{}", [f[0].clone()]) && seal_of([("a", "bc")]) != seal_of([("ab", "c")])
+}

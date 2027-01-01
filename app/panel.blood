@@ -9,7 +9,7 @@ pub const TABS: [Tab; 4] = [.Changes, .Files, .Site, .Terminal]
 /// The site comes later for real projects.
 pub fn State.tabs(s: State) -> Vec<Tab> { if s.live { [.Changes, .Files, .Terminal] } else { [t for t in TABS] } }
 
-pub fn Tab.title(t: Tab) -> str { match t { .Changes => "Changes", .Terminal => "Terminal", .Files => "Files", .Site => "Site" } }
+pub fn Tab.title(t: Tab) -> str { match t { .Changes => "Git", .Terminal => "Terminal", .Files => "Files", .Site => "Workflows" } }
 
 /// Room kept in the top strip for the button that opens and closes the right side.
 pub const TOGGLE_W: f32 = 28.0 + TOOL_GAP
@@ -28,10 +28,10 @@ pub fn panel(s: State, mut v: ui.View<Msg>, shown: f32, full: f32) {
                 let st = v.style(arrives(ui.Style {}))
                 v.col("${s.tab.title()}${s.shown()}", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
                     match s.tab {
-                        .Changes => if s.beside(.Changes) is .Some(at) { is_beside(s, mut v, at, full) } else { changes(s, mut v, s.shown(), full) }
+                        .Changes => if s.beside(.Changes) is .Some(at) { is_beside(s, mut v, at, full) } else if !s.panes.is_empty() && s.git_of(s.shown()) is .Some(g) { git_tab(s, mut v, g, full) } else { changes(s, mut v, s.shown(), full) }
                         .Terminal => if s.panes.is_empty() {} else if s.beside(.Terminal) is .Some(at) { is_beside(s, mut v, at, full) } else { terminal(s, mut v, s.shown(), .Shell) }
                         .Files => if s.panes.is_empty() {} else if s.beside(.Files) is .Some(at) { is_beside(s, mut v, at, full) } else { files(s, mut v, s.shown(), full) }
-                        .Site => site_panel(s, mut v, full)
+                        .Site => if s.groups.is_empty() { site_panel(s, mut v, full) } else { scripts_panel(s, mut v, full) }
                     }
                 }
             }
@@ -75,7 +75,7 @@ priv fn tabs(s: State, mut v: ui.View<Msg>, full: f32) {
 pub fn panel_toggle(s: State, mut v: ui.View<Msg>, w: f32) {
     let place = v.style(ui.Style { pad: ui.Insets { left: w - caption_w() - 38.0, top: 8.0, right: 0.0, bottom: 0.0 } })
     v.row("toggle", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOP_H }, style: place }) { mut v =>
-        tool(s, mut v, "b", "panel-right", if s.side_open { "Hide the right side" } else { "Show the right side" }, s.side_open, s.look.sheet, .ToggleSide)
+        tool(s, mut v, "b", "panel-right", if s.side_is_out() { "Hide the right side" } else { "Show the right side" }, s.side_is_out(), s.look.sheet, .ToggleSide)
     }
 }
 

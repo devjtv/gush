@@ -1,0 +1,108 @@
+namespace gush.core
+
+priv fn ferry() -> Group {
+    Group { id: "ferry", name: "Ferry", fields: [
+        Field { id: "team", name: "Team", of: .Group }, Field { id: "build", name: "Build", kind: .Command }
+        Field { id: "server", name: "Server", kind: .Server, of: .Environment }, Field { id: "secret", name: "Secret", kind: .Password, of: .Environment }
+    ] }
+}
+
+priv fn fill(field: str, text: str, folder: str, place: str) -> GroupAsk { .Fill { id: "ferry", values: [FieldValue { field: field.clone(), text: text.clone() }], folder: folder.clone(), place: place.clone() } }
+
+test "values go where their field says" {
+    let b = GroupBook {}
+    let g = ferry()
+    assert b.change(g, fill("team", "Anna", "", "")).is_empty() && b.change(g, fill("build", "npm run build", "/ferry", "")).is_empty()
+    assert !b.change(g, fill("server", "a.example", "/ferry", "staging")).is_empty()
+    assert b.change(g, .Place { folder: "/ferry", id: "ferry", place: "staging", name: " Staging " }).is_empty() && b.change(g, fill("server", "a.example", "/ferry", "staging")).is_empty()
+    for (field, folder, place) in [("team", "/ferry", ""), ("build", "", ""), ("server", "/ferry", ""), ("secret", "/ferry", "staging"), ("gone", "/ferry", "")] { assert !b.change(g, fill(field, "x", folder, place)).is_empty() }
+    let x = b.filled(g, "/ferry", "staging") ?? return
+    assert x.used.places[0].name == "Staging" && x.variables() == [("FIELD_TEAM", "Anna"), ("FIELD_BUILD", "npm run build"), ("FIELD_SERVER", "a.example")]
+    assert b.filled(g, "/ferry", "production") is .None && b.filled(g, "/other", "") is .Some(_)
+    assert !b.change(g, .Place { folder: "/ferry", id: "ferry", place: "two", name: "staging" }).is_empty()
+    // Off and on again: nothing is lost.
+    let _ = b.change(g, .Use { folder: "/ferry", id: "ferry", on: false })
+    assert b.uses[0].off && b.change(g, .Use { folder: "/ferry", id: "ferry" }).is_empty() && !b.uses[0].off && b.uses[0].places.len() == 1
+}
+
+test "not live counts only for what someone saw" {
+    let b = GroupBook {}
+    let g = ferry()
+    let _ = b.change(g, .Place { folder: "/ferry", id: "ferry", place: "s", name: "Staging" })
+    let _ = b.change(g, fill("server", "a.example", "/ferry", "s"))
+    let seen = (b.filled(g, "/ferry", "s") ?? return).place_mark()
+    let _ = b.change(g, fill("server", "b.example", "/ferry", "s"))
+    assert b.change(g, .NotLive { folder: "/ferry", id: "ferry", place: "s", mark: seen }).contains("stays live") && (b.filled(g, "/ferry", "s") ?? return).is_live()
+    let now = (b.filled(g, "/ferry", "s") ?? return).place_mark()
+    assert b.change(g, .NotLive { folder: "/ferry", id: "ferry", place: "s", mark: now }).is_empty() && !(b.filled(g, "/ferry", "s") ?? return).is_live()
+    let _ = b.change(g, .NotLive { folder: "/ferry", id: "ferry", place: "s" })
+    assert (b.filled(g, "/ferry", "s") ?? return).is_live()
+}
+
+test "a new project gets the usual group once" {
+    let b = GroupBook {}
+    assert !b.project_came("/a")
+    let _ = b.change(ferry(), .Usual { id: "ferry" })
+    assert b.project_came("/a") && b.uses[0].group == "ferry" && !b.project_came("/a")
+    let _ = b.change(ferry(), .Use { folder: "/a", id: "ferry", on: false })
+    assert !b.project_came("/a") && b.uses[0].off
+}
+
+priv fn past(ms: u64, marks: [str]) -> GroupPast { let p = GroupPast { id: "ferry" }; for i in 0..marks.len { p.became(marks[i], ms + i) }; p }
+
+/// One computer gets what the other has.
+priv fn gives(from: GroupPast, mut to: GroupPast) { to.takes(from); assert settle(from, to) is .Same }
+
+test "the newest of a group goes to the other computer" {
+    let none = GroupPast { id: "ferry" }
+    let a = past(100, ["one"])
+    assert settle(a, none) is .First && settle(none, a) is .Second && settle(none, none) is .Same && settle(a, a) is .Same
+    let b = none.clone()
+    gives(a, mut b)
+    a.became("two", 200)
+    assert settle(a, b) is .First && settle(b, a) is .Second
+    gives(a, mut b)
+    b.became("three", 50)
+    // Its clock is wrong, and that makes no difference.
+    assert settle(a, b) is .Second
+    gives(b, mut a)
+    // Removing is a change like any other, and so is bringing it back.
+    a.became("", 300)
+    assert settle(a, b) is .First
+    gives(a, mut b)
+    assert b.mark.is_empty() && settle(a, b) is .Same
+    b.became("three", 400)
+    assert settle(a, b) is .Second
+    gives(b, mut a)
+    a.became("one", 500)
+    assert settle(a, b) is .First
+}
+
+test "when both changed it a person chooses, and then it's settled" {
+    let a = past(100, ["one"])
+    let b = GroupPast { id: "ferry" }
+    gives(a, mut b)
+    let c = b.clone()
+    a.became("mine", 200)
+    b.became("yours", 300)
+    assert settle(a, b) is .Ask && settle(b, a) is .Ask
+    b.takes(a)
+    assert settle(a, b) is .Same
+    b.became("next", 400)
+    assert settle(a, b) is .Second
+    // A third one that was away gets it without a question.
+    assert settle(c, a) is .Second && settle(c, b) is .Second
+    // Removed here and changed there is a question too.
+    let d = past(100, ["one", ""])
+    assert settle(d, past(100, ["one", "other"])) is .Ask && settle(d, past(100, ["one"])) is .First
+    // Made on two computers without them knowing of each other.
+    assert settle(past(1, ["x"]), past(2, ["y"])) is .Ask
+}
+
+priv fn past_called(id: str, m: [str]) -> GroupPast { GroupPast { id: id.clone(), ..past(1, m) } }
+
+test "what has to be carried is worked out for all of them at once" {
+    let all = to_carry([past_called("a", ["x"]), past_called("b", ["x", "y"]), past_called("c", ["x"]), past_called("same", ["x"])], [past_called("b", ["x"]), past_called("c", ["y"]), past_called("d", ["x"]), past_called("same", ["x"]), past_called("gone", ["x", ""])])
+    assert ["${c.id}:${c.newest}" for c in all] == ["a:Newest.First", "b:Newest.First", "c:Newest.Ask", "d:Newest.Second"]
+    assert all[1].first == "y" && all[1].second == "x" && all[0].second == ""
+}

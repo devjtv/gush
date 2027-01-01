@@ -1,0 +1,73 @@
+/// Made-up groups for pictures.
+namespace gush
+
+priv fn made_values(all: [(str, str)]) -> Vec<gush.core.FieldValue> { [gush.core.FieldValue { field: x.0.clone(), text: x.1.clone() } for x in all] }
+
+priv fn server_step(name: str, program: str, text: str) -> gush.core.ScriptStep { gush.core.ScriptStep { name: name.clone(), program: program.clone(), text: text.clone(), at: .Server } }
+
+fn State.sample_groups(mut s: State) {
+    let site = gush.core.Group {
+        id: "site", name: "Website", icon: "globe", about: "Brings a site to your computer and puts your work online."
+        fields: [
+            gush.core.Field { id: "server", name: "Server", kind: .Server, of: .Environment, needed: true, hint: "web1.example.com" }
+            gush.core.Field { id: "user", name: "User", of: .Environment, usual: "deploy" }
+            gush.core.Field { id: "folder", name: "Folder", kind: .ServerFolder, of: .Environment, needed: true, hint: "/var/www/site" }
+            gush.core.Field { id: "address", name: "Web address", kind: .WebAddress, of: .Environment }
+            gush.core.Field { id: "branch", name: "Branch", kind: .Branch, of: .Environment, usual: "main" }
+            gush.core.Field { id: "password", name: "Password", kind: .Password, of: .Environment }
+            gush.core.Field { id: "build", name: "Build command", kind: .Command, hint: "npm run build" }
+            gush.core.Field { id: "copies", name: "Save the database first", kind: .YesNo, usual: "yes" }
+            gush.core.Field { id: "tell", name: "Tell this address", kind: .WebAddress, of: .Group, only_when: .Some(gush.core.OnlyWhen { field: "copies", is: "yes" }) }
+        ]
+        scripts: [
+            gush.core.Script { id: "deploy", name: "Deploy", icon: "upload", about: "Puts your last commit online", of: .Environment, can_try: true, committed: true, undo: "back", steps: [
+                gush.core.ScriptStep { name: "Build", program: "sh", text: "npm ci --silent\n$$FIELD_BUILD" }
+                server_step("Save the database", "sh", "cd \"$$FIELD_FOLDER\"\nwp db export \"backups/$$(date +%s).sql\"")
+                server_step("Swap in the new version", "sh", "ln -sfn \"releases/$$GUSH_RUN\" current")
+                server_step("Clear the cache", "sh", "wp cache flush")
+            ] }
+            gush.core.Script { id: "import", name: "Import", icon: "download", about: "Replaces your database with the one online", of: .Environment, steps: [
+                server_step("Save a copy online", "sh", "wp db export -"), gush.core.ScriptStep { name: "Put it in yours", program: "sh", text: "wp db import" }
+                gush.core.ScriptStep { name: "Change the addresses", program: "sh", text: "wp search-replace" }
+            ] }
+            gush.core.Script { id: "back", name: "Put the last version back", icon: "undo-2", of: .Environment, steps: [server_step("Swap back", "sh", "ln -sfn previous current")] }
+        ]
+    }
+    let daily = gush.core.Group {
+        id: "daily", name: "Everyday", icon: "terminal", about: "Small things for any project."
+        scripts: [
+            gush.core.Script { id: "test", name: "Run the tests", icon: "check", steps: [gush.core.ScriptStep { name: "Test", program: "sh", text: "npm test" }] }
+            gush.core.Script { id: "update", name: "Update packages", icon: "refresh-cw", about: "And run the tests after", steps: [gush.core.ScriptStep { name: "Update", program: "sh", text: "npm update" }, gush.core.ScriptStep { name: "Test", program: "sh", text: "npm test" }] }
+        ]
+    }
+    let photos = gush.core.Group { id: "photos", name: "Photos", icon: "archive", fields: [gush.core.Field { id: "size", name: "Largest size", kind: .Number }], scripts: [gush.core.Script { id: "shrink", name: "Make photos smaller", steps: [gush.core.ScriptStep { name: "Shrink", program: "python", text: "import sys" }] }] }
+    for p in mut s.projects { if p.folder.is_empty() { p.folder = "/work/${p.name}" } }
+    let folder = s.projects[s.threads[0].project].folder.clone()
+    let staging = gush.core.GroupPlace { id: "staging", name: "staging", values: made_values([("server", "web1.harbour.example"), ("folder", "/var/www/staging"), ("address", "https://staging.harbour.example")]) }
+    let production = gush.core.GroupPlace { id: "production", name: "production", values: made_values([("server", "web2.harbour.example"), ("folder", "/var/www/harbour"), ("address", "https://harbour.example")]) }
+    let used = gush.core.GroupUse { group: "site", folder, values: made_values([("build", "npm run build")]), places: [staging, production] }
+    used.places[0].not_live = (gush.core.Filled { group: site.clone(), shared: [], used: used.clone(), place: .Some(0) }).place_mark()
+    s.groups = [site, daily, photos]
+    s.group_uses = [used, gush.core.GroupUse { group: "daily", folder: s.projects[s.threads[0].project].folder.clone() }]
+    for i in 1..s.projects.len() { s.group_uses.push(gush.core.GroupUse { group: "daily", folder: s.projects[i].folder.clone() }) }
+    s.groups_usual = ["daily"]
+    let now = s.now_ms
+    let ran = gush.core.ScriptRun { id: "r1", what: gush.core.RunWhat { folder: s.projects[s.threads[0].project].folder.clone(), group: "daily", script: "test" }, state: .Done, began_ms: now - 7_240_000, ended_ms: now - 7_200_000 }
+    s.script_runs = [ran]
+    s.side_open = true
+    s.tab = .Site
+}
+
+/// A deploy that's under way, or that stopped.
+fn State.sample_script_run(mut s: State, failed: bool) {
+    let now = s.now_ms
+    let parts: Vec<gush.core.RunPart> = [
+        gush.core.RunPart { name: "Build", state: .Done, began_ms: now - 41_000, ended_ms: now - 19_000 }
+        gush.core.RunPart { name: "Save the database", state: .Done, began_ms: now - 19_000, ended_ms: now - 12_000 }
+        gush.core.RunPart { name: "Swap in the new version", state: if failed { .Failed } else { .Running }, began_ms: now - 12_000, ended_ms: if failed { now - 9_000 } else { 0 } }
+        gush.core.RunPart { name: "Clear the cache" }
+    ]
+    let run = gush.core.ScriptRun { id: "r2", what: gush.core.RunWhat { folder: s.projects[s.threads[0].project].folder.clone(), group: "site", script: "deploy", place: "staging" }, state: if failed { .Failed } else { .Running }, began_ms: now - 41_000, ended_ms: if failed { now - 9_000 } else { 0 }, steps: parts, why: if failed { "The server has no room left. The site is as it was." } else { "" } }
+    s.script_runs.insert(0, run) ?? ()
+    if failed { s.groups_seen.open.push("r2") }
+}

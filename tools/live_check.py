@@ -12,6 +12,8 @@
         --chat --tabs                                                       tabs: opening, going to, dragging, naming and closing them, and still there next time
         --chat --beside                                                     the terminal and the changes in a place of their own, and back
         --chat --files                                                      looking through a project's files, reading, selecting and copying, and as a part
+        --chat --git                                                        the Git tab and the whole Git screen, on a made-up repository
+        --chat --gitmore                                                    merging and putting it back, a new branch, deleting one, and a conflict
         --chat --splits                                                     chats beside and below each other: dragging them there, and the lines between them
         --chat --four                                                       what it costs when one chat writes, and when four beside each other do
         --chat --fields                                                     selecting, copying and replacing words in a small text box
@@ -193,6 +195,8 @@ def work():
             elif "--splits" in sys.argv: splits(hwnd, shot, click, drag, text, key)
             elif "--beside" in sys.argv: beside_chat(hwnd, shot, click, drag, text, key)
             elif "--files" in sys.argv: the_files(hwnd, shot, click, drag, text, key)
+            elif "--gitmore" in sys.argv: git_careful(hwnd, shot, click, text, key)
+            elif "--git" in sys.argv: git_screen(hwnd, shot, click, hover, text, key)
             elif "--tabs" in sys.argv: tabs(hwnd, shot, click, drag, text, key)
             elif "--list" in sys.argv: the_list(hwnd, shot, click, drag, key)
             elif "--projects" in sys.argv:
@@ -670,7 +674,7 @@ def beside_chat(hwnd, shot, click, drag, text, key):
     chats.append(1); subprocess.run(["git", "init", "-q", "-b", "main"], cwd=place); open(os.path.join(place, "tide.txt"), "w").write("high\n")
     text("hello"); key(0x0D, 2.0); held(hwnd, 0xC0); time.sleep(3.0); text("$tide = 'harbour'; mkdir first"); key(0x0D); until(lambda: made("first"), "the shell didn't run"); shot("b1-right-side")
     drag(980, 400, 900, 400); time.sleep(0.8); text("mkdir widened"); key(0x0D); until(lambda: made("widened"), "typing stopped after widening the right side"); drag(900, 400, 980, 400); time.sleep(0.8)
-    click(1207, 22, 1.5); shot("b2-moved-out"); expects("the button", [[["chat", "terminal"]]])
+    click(1167, 22, 1.5); shot("b2-moved-out"); expects("the button", [[["chat", "terminal"]]])
     # It's the same shell, and what's typed goes there at once.
     text("mkdir $tide"); key(0x0D); until(lambda: made("harbour"), "the same shell didn't go on in its part"); shot("b3-typed")
     held(hwnd, 0xC0); time.sleep(0.4); text("to the agent"); key(0x0D, 1.6); said = lambda t: any(t in open(os.path.join(r, "history.jsonl"), encoding="utf-8").read() for r, _, n in os.walk(os.path.join(data, "threads")) if "history.jsonl" in n)
@@ -678,7 +682,7 @@ def beside_chat(hwnd, shot, click, drag, text, key):
     # Closed, it's on the right side again and still the same.
     click(1414, 471, 0.8); shot("b4-closed"); expects("closing it", [[["chat"]]]); held(hwnd, 0xC0); time.sleep(1.0); text("mkdir again-$tide"); key(0x0D); until(lambda: made("again-harbour"), "the shell was gone after closing its part"); shot("b5-right-side-again")
     drag(1150, 22, 600, 800); time.sleep(0.8); shot("b6-dragged-out"); expects("dragged by its name", [[["chat", "terminal"]]])
-    click(600, 300, 0.4); held(hwnd, 0x44); time.sleep(1.5); shot("b7-changes"); click(1207, 22, 1.0); shot("b8-all-three"); expects("the changes too", [[["chat", "terminal"], ["changes"]]])
+    click(600, 300, 0.4); held(hwnd, 0x44); time.sleep(1.5); shot("b7-changes"); click(1167, 22, 1.0); shot("b8-all-three"); expects("the changes too", [[["chat", "terminal"], ["changes"]]])
 
 def the_files(hwnd, shot, click, drag, text, key):
     """A project with thousands of files: opening folders, searching, reading, selecting, and staying fresh. Then as a part of its own."""
@@ -718,8 +722,86 @@ def the_files(hwnd, shot, click, drag, text, key):
     click(1012, 61, 0.6); click(1200, 103, 1.2); wheel(hwnd, int(1200 * SC[0]), int(500 * SC[0]), -60); time.sleep(1.0); shot("t8-many")
     click(1200, 65, 0.4); text("tide"); time.sleep(0.8); shot("t9-found"); click(1200, 103, 1.2); shot("t9-tide")
     # Beside the chat, with the same file open.
-    click(1207, 22, 1.5); click(980, 99, 0.05); click(980, 99, 0.5); shot("t10-beside"); got = copied(); got == "const" or fails.append("a word in the part: %r" % got)
+    click(1167, 22, 1.5); click(980, 99, 0.05); click(980, 99, 0.5); shot("t10-beside"); got = copied(); got == "const" or fails.append("a word in the part: %r" % got)
     d = json.load(open(os.path.join(data, "desk.json"), encoding="utf-8")); kinds = [[p.get("kind") or "chat" for p in col["parts"]] for col in d["boards"][0]["tabs"][0]["columns"]]; kinds == [["chat"], ["files"]] or fails.append("the parts are %r" % kinds)
+
+def made_up_history(place, server):
+    """A repository with a few branches, a merge, a tag and a stash, and a pretend server."""
+    clock = [int(time.time()) - 86400 * 9]
+    def git(*a, who="Anna"):
+        clock[0] += 5400; when = "%d +0000" % clock[0]; env = dict(os.environ, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when, GIT_AUTHOR_NAME=who, GIT_AUTHOR_EMAIL="%s@example.com" % who.lower(), GIT_COMMITTER_NAME=who, GIT_COMMITTER_EMAIL="%s@example.com" % who.lower())
+        r = subprocess.run(["git", *a], cwd=place, capture_output=True, text=True, encoding="utf-8", env=env); r.returncode and fails.append("git %s: %s" % (" ".join(a), r.stderr.strip()[:200])); return r.stdout.strip()
+    def put(n, t): os.makedirs(os.path.dirname(os.path.join(place, n)), exist_ok=True); open(os.path.join(place, n), "w", encoding="utf-8", newline="\n").write(t)
+    def commit(n, t, says, who="Anna"): put(n, t); git("add", "-A"); git("commit", "-qm", says, who=who)
+    lines = lambda *new: "".join("line %d%s\n" % (i, " changed" if i in new else "") for i in range(1, 41))
+    git("init", "-q", "-b", "main"); git("config", "user.email", "check@example.com"); git("config", "user.name", "Check"); git("config", "core.autocrlf", "false"); git("init", "-q", "--bare", server); git("remote", "add", "origin", server)
+    commit("fares.txt", lines(), "First version of the fares"); commit("src/boats.ts", "export const seats = 40;\n", "Boats have seats", "Ben")
+    git("checkout", "-qb", "prices"); commit("src/prices.ts", "export const price = 12;\n", "Move prices out of the template", "Priya"); commit("src/prices.ts", "export const price = 13;\n", "Round prices the way the till does", "Priya")
+    git("checkout", "-q", "main"); commit("readme.md", "# Ferry\n", "Say what this is"); git("merge", "-q", "--no-ff", "-m", "Merge branch 'prices'", "prices"); git("branch", "-qd", "prices"); git("tag", "v1.0"); git("push", "-q", "-u", "origin", "main")
+    git("checkout", "-qb", "timetable"); commit("src/times.ts", "export const first = '06:10';\n", "Load the timetable in pieces", "Ben"); git("push", "-q", "-u", "origin", "timetable")
+    git("checkout", "-q", "main"); git("checkout", "-qb", "last-boat"); commit("src/boats.ts", "export const seats = 41;\n", "Count seats from bookings"); git("push", "-q", "-u", "origin", "last-boat"); commit("src/lock.ts", "export const lock = true;\n", "Lock the sailing while someone books")
+    put("fares.txt", lines(30)); git("stash", "push", "-qm", "Fares for the summer"); put("fares.txt", lines(4, 33)); put("src/new.ts", "export const one = 1;\n"); put("readme.md", "# Ferry\n\nBook a seat.\n"); git("add", "readme.md")
+    return git, put
+
+def git_screen(hwnd, shot, click, hover, text, key):
+    """Looks at a made-up history in the small tab and on the whole screen, and does things with it."""
+    if chats: time.sleep(2.5); shot("v99-next-time"); return
+    data = os.environ["GUSH_DATA"]; git, put = made_up_history(os.path.join(data, "ferry"), os.path.join(data, "server.git")); chats.append(1)
+    text("hello"); key(0x0D, 3.0); click(-162, 22, 2.0); shot("v1-tab")
+    click(-24, 61, 2.0); shot("v2-whole")
+    click(800, 148, 1.5); shot("v4-commit"); click(1150, 217, 1.0); shot("v5-lines")
+    click(800, 108, 1.2); click(1150, 217, 1.2); shot("v6-work"); click(1385, 66, 0.6); text("prices"); time.sleep(1.5); shot("v7-found"); click(1385, 66, 1.0)
+    click(380, 200, 1.0, right=True); shot("v8-menu"); key(0x1B)
+    # From here on things are done for real, and git itself says whether they were.
+    def until(what, good, secs=8):
+        t = time.time()
+        while time.time() - t < secs:
+            if good(): return
+            time.sleep(0.2)
+        shot("v-failed-" + re.sub("[^a-z]", "", what)[:20]); fails.append(what)
+    status = lambda: sorted(git("status", "--porcelain").splitlines())
+    key(0x1B); click(1395, 185, 0.5); until("stage all did nothing: %r" % status(), lambda: not any(x[1] != " " for x in status()))
+    time.sleep(1.0); shot("v9-staged"); click(1150, 754, 0.4); text("Fares for the last boat"); click(1150, 790, 0.4); text("Two of them went up."); key(0x0D); text("The rest stays."); time.sleep(0.5); shot("v10-written")
+    click(1378, 871, 0.5); until("nothing was committed", lambda: git("log", "-1", "--format=%B") == "Fares for the last boat\n\nTwo of them went up.\nThe rest stays."); time.sleep(1.5); shot("v11-committed")
+    click(1323, 66, 0.5); until("nothing was pushed", lambda: git("rev-parse", "HEAD") == git("rev-parse", "origin/last-boat"), 12); time.sleep(1.0); shot("v12-pushed")
+
+def git_careful(hwnd, shot, click, text, key):
+    """What can lose work: it asks first, "no" changes nothing, and it can be put back."""
+    data = os.environ["GUSH_DATA"]; place = os.path.join(data, "ferry")
+    if chats: time.sleep(1); return
+    git, put = made_up_history(place, os.path.join(data, "server.git")); chats.append(1); git("add", "-A"); git("commit", "-qm", "Everything so far")
+    def until(what, good, secs=8):
+        t = time.time()
+        while time.time() - t < secs:
+            if good(): time.sleep(0.9); return True
+            time.sleep(0.2)
+        shot("w-failed-" + re.sub("[^a-z]", "", what)[:20]); fails.append(what)
+    at = lambda: git("rev-parse", "HEAD"); names = lambda: git("branch", "--format=%(refname:short)").split()
+    def menu(y, row): click(380, y, 0.7, right=True); click(430, y + 20 + 33 * row, 0.8)
+    text("hello"); key(0x0D, 2.5); click(-162, 22, 1.5); click(-24, 61, 1.8); shot("w1-start"); was = at()
+    menu(169, 1); until("the merge didn't happen", lambda: len(git("log", "-1", "--format=%P").split()) == 2); shot("w2-merged")
+    click(-76, -50, 0.5); until("it wasn't put back", lambda: at() == was); shot("w3-put-back")
+    # A branch with work nobody else has: no first, and then yes.
+    git("checkout", "-qb", "night"); put("night.txt", "late\n"); git("add", "-A"); git("commit", "-qm", "Night boats"); git("checkout", "-q", "last-boat"); time.sleep(5.5); shot("w4-night")
+    row = 138 + 31 * git("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads").split().index("night")
+    menu(row, 7); time.sleep(0.8); shot("w5-sure"); "night" in names() or fails.append("deleted without asking")
+    click(1310, 124, 1.2); "night" in names() or fails.append("no deleted it all the same")
+    menu(row, 7); click(1384, 124, 0.5); until("yes didn't delete it", lambda: "night" not in names())
+    # The same line changed on both sides.
+    lines = lambda w: "".join("line %d%s\n" % (i, w if i == 20 else "") for i in range(1, 41))
+    git("checkout", "-qb", "clash"); put("fares.txt", lines(" theirs")); git("commit", "-qam", "Theirs"); git("checkout", "-q", "last-boat"); put("fares.txt", lines(" mine")); git("commit", "-qam", "Mine"); time.sleep(5.5)
+    row = 138 + 31 * git("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads").split().index("clash"); before = at()
+    menu(row, 1); until("the merge didn't stop", lambda: os.path.exists(os.path.join(place, ".git", "MERGE_HEAD"))); time.sleep(1.0); shot("w6-stopped")
+    # "Stop" puts everything back as it was. Then the same conflict for each of the three answers.
+    halfway = lambda: os.path.exists(os.path.join(place, ".git", "MERGE_HEAD")); fares = lambda: open(os.path.join(place, "fares.txt"), encoding="utf-8").read()
+    click(976, 170, 1.2); shot("w7-stop-sure")
+    if halfway(): click(976, 170, 0.8)
+    until("stopping didn't put it back", lambda: not halfway() and at() == before); shot("w8-stopped-back")
+    for name, x, want in (("mine", 1115, ["line 20 mine"]), ("theirs", 1215, ["line 20 theirs"]), ("both", 1315, ["line 20 mine", "line 20 theirs"])):
+        subprocess.run(["git", "merge", "-q", "clash"], cwd=place, capture_output=True); until("no conflict to answer", halfway); time.sleep(5.0); shot("w9-before-" + name)
+        click(x, 172, 0.6); until("keeping " + name, lambda: "<<<<" not in fares() and [l for l in fares().splitlines() if l.startswith("line 20")] == want); shot("w9-" + name)
+        if name == "both": click(972, 170, 0.5); until("the merge didn't finish", lambda: not halfway() and git("log", "-1", "--format=%P").split()[:1] == [before] and len(git("log", "-1", "--format=%P").split()) == 2); shot("w9-finished"); break
+        git("merge", "--abort"); git("reset", "-q", "--hard", before); time.sleep(6.0)
 
 def changes(shot, click, text, key):
     place = os.path.join(os.environ["GUSH_DATA"], "ferry"); server = os.path.join(os.environ["GUSH_DATA"], "server.git")
@@ -738,12 +820,15 @@ def changes(shot, click, text, key):
     put("fares.txt", "".join("line %d\n" % i for i in range(1, 30))); git("add", "-A"); git("commit", "-qm", "Fares")
     text("count 3 10"); key(0x0D, 2.5); shot("g1-nothing-changed")
     put("fares.txt", "".join("line %d%s\n" % (i, " changed" if i in (4, 20) else "") for i in range(1, 31))); put("new file.txt", "one\ntwo\n"); put("secret.txt", "keep out\n")
-    text("count 2 10"); key(0x0D, 3.5); shot("g2-counts"); click(-162, 22, 1.5); shot("g3-open"); click(-300, 98, 1.2); shot("g4-lines")
-    # The list is by name, and the first file is open now, so shut it again and leave the last one out.
-    click(-300, 98, 0.8); click(-300, 170, 0.8, right=True); shot("g5-left-out"); click(-60, -30, 0.5); wait("nothing was committed", lambda: git("log", "--format=%s", "-1") == "count 3 10")
+    text("count 2 10"); key(0x0D, 3.5); shot("g2-counts"); click(-162, 22, 1.5); shot("g3-open"); click(-300, 134, 1.2); shot("g4-lines"); click(-300, 134, 0.8)
+    # The list is by name. The first two get staged, each from its menu, and the last one stays out.
+    for n in ("fares.txt", "new file.txt"):
+        y = 134 if n == "fares.txt" else 212
+        click(1100, y, 0.8, right=True); shot("g4-menu"); click(1140, y + 20, 0.5); wait(n + " wasn't staged", lambda: any(x[0] in "MA" and n in x for x in subprocess.run(["git", "status", "--porcelain"], cwd=place, capture_output=True, text=True).stdout.splitlines()), 6); time.sleep(1.0)
+    shot("g5-left-out"); click(1180, 754, 0.4); text("Night fares"); click(1378, 871, 0.5); wait("nothing was committed", lambda: git("log", "--format=%s", "-1") == "Night fares")
     time.sleep(1.5); shot("g6-committed"); git("show", "--name-only", "--format=", "HEAD") == "fares.txt\nnew file.txt" or fails.append("the commit has " + git("show", "--name-only", "--format=", "HEAD"))
     git("status", "--short") == "?? secret.txt" or fails.append("what's left is " + git("status", "--short"))
-    click(-80, -30, 0.5); wait("nothing was pushed", lambda: git("rev-parse", "HEAD") == git("rev-parse", "origin/main")); time.sleep(1.5); pushed = side(shot("g7-pushed"))
+    click(1380, 61, 0.5); wait("nothing was pushed", lambda: git("rev-parse", "HEAD") == git("rev-parse", "origin/main")); time.sleep(1.5); pushed = side(shot("g7-pushed"))
     git("status", "--short") == "?? secret.txt" or fails.append("the file that was left out is gone from the list: " + git("status", "--short"))
     # A person's own change turns up by itself, and so does one that's gone again.
     put("fares.txt", "line 1\n"); time.sleep(7); own = side(shot("g8-own-change")); pushed != own or fails.append("a person's own change didn't turn up")

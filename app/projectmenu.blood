@@ -6,6 +6,7 @@ pub struct ProjectMenu {
     /// Or it's the menu of a thread, or of a tab.
     pub thread: Option<u64> = .None
     pub tab: Option<u64> = .None
+    pub git: Option<GitMenu> = .None
     /// Where the pointer was, once the window has looked.
     pub x: f32 = 0.0
     pub y: f32 = 0.0
@@ -114,10 +115,12 @@ fn project_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
     if at >= s.projects.len() || !s.menu.placed { return }
     let l = s.look
     let live = s.over == .Project
-    let lines = if s.menu.thread is .Some(t) { s.thread_lines(t) } else if s.menu.tab is .Some(t) { s.tab_lines(t) } else { s.project_lines(at) }
+    let menu_w: f32 = if s.menu.git is .Some(_) { 276.0 } else { MENU_W }
+    let naming: Option<GitNaming> = if s.menu.git is .Some(m) { m.naming.clone() } else { .None }
+    let lines = if s.menu.git is .Some(m) { s.git_lines(m) } else if s.menu.thread is .Some(t) { s.thread_lines(t) } else if s.menu.tab is .Some(t) { s.tab_lines(t) } else { s.project_lines(at) }
     let note_h: f32 = if s.menu.note.is_empty() { 0.0 } else { 62.0 }
-    let tall = lines.len().to_f32() * (MENU_ROW + 1.0) + 10.0 + note_h
-    let x = std.f32.clamp(s.menu.x, 8.0, std.num.max(8.0, w - MENU_W - 8.0))
+    let tall = (if naming is .Some(_) { MENU_ROW + 1.0 } else { 0.0 }) + lines.len().to_f32() * (MENU_ROW + 1.0) + 10.0 + note_h
+    let x = std.f32.clamp(s.menu.x, 8.0, std.num.max(8.0, w - menu_w - 8.0))
     let y = std.f32.clamp(s.menu.y, 8.0, std.num.max(8.0, h - tall - 8.0))
     let card = v.style(ui.Style {
         bg: .Some(l.raised), radius: 12.0, border_w: 1.0, border: .Some(l.line), overlay: true, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if l.dark { 0.45 } else { 0.16 }
@@ -127,31 +130,32 @@ fn project_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32, seen: f32) {
         if live { v.on_click(.CloseOver); v.on_right_click(.CloseOver) }
         v.key(.Escape, ui.Mods {}, .CloseOver)
         v.describe_label("Close the menu")
-        v.col("box", ui.Box { w: .Fixed { pt: MENU_W }, gap: 1.0, pad: ui.Insets.all(5.0), style: card }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: menu_w }, gap: 1.0, pad: ui.Insets.all(5.0), style: card }) { mut v =>
             if live { v.on_click(.Nothing) }
             if !s.menu.note.is_empty() { v.col("note", ui.Box { h: .Fixed { pt: note_h - 1.0 }, pad: ui.Insets.xy(9.0, 4.0) }) { mut v => paragraph(l, mut v, "t", s.menu.note, MENU_W - 28.0, 12.5, 18.0, TEXT, l.failed) } }
+            if naming is .Some(what) { rename_line(s, mut v, s.menu.name ?? "", naming_hint(what), .GitNamed) }
             for i in 0..lines.len() {
                 let line = lines[i]
-                if i == 1 && s.menu.name is .Some(text) { rename_line(s, mut v, text); continue }
+                if i == 1 && naming is .None && s.menu.name is .Some(text) { rename_line(s, mut v, text, "The project's name", .ProjectDo(.Save)); continue }
                 let row = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.raised, 0.08)), overlay: true })
                 v.row("m$i", ui.Box { h: .Fixed { pt: MENU_ROW }, align: .Center, gap: 10.0, pad: ui.Insets.xy(9.0, 0.0), style: row }) { mut v =>
                     if live { v.on_click(line.does.clone()) }
                     v.describe_label(line.says)
                     icon(s, mut v, "i", line.icon, .Quiet)
-                    v.text_box("t", fit(mut v, line.says, ui.Font.sized(13.0, TEXT_MEDIUM), MENU_W - 54.0), .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT_MEDIUM), color: .Some(if line.bad { l.failed } else { l.ink }), overlay: true }))
+                    v.text_box("t", fit(mut v, line.says, ui.Font.sized(13.0, TEXT_MEDIUM), menu_w - 54.0), .Hug, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, TEXT_MEDIUM), color: .Some(if line.bad { l.failed } else { l.ink }), overlay: true }))
                 }
             }
         }
     }
 }
 
-priv fn rename_line(s: State, mut v: ui.View<Msg>, text: str) {
+priv fn rename_line(s: State, mut v: ui.View<Msg>, text: str, hint: str, move enter: Msg) {
     let l = s.look
     let field = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT_MEDIUM), color: .Some(if text.is_empty() { l.faint } else { l.ink }), bg: .Some(l.raised), pad: ui.Insets.xy(1.0, 0.0), overlay: true })
     v.row("rename", ui.Box { h: .Fixed { pt: MENU_ROW }, align: .Center, gap: 10.0, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(l.tint(l.raised, 0.05)), overlay: true }) }) { mut v =>
         icon(s, mut v, "i", "pencil", .Quiet)
-        v.field("name", "The project's name", text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move typed => .ProjectCalled(move typed) }
-        v.on_key(.Enter, ui.Mods {}, .ProjectDo(.Save))
+        v.field("name", hint, text, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: field }) { move typed => .ProjectCalled(move typed) }
+        v.on_key(.Enter, ui.Mods {}, enter)
         v.on_key(.Escape, ui.Mods {}, .CloseOver)
     }
 }

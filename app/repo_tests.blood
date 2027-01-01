@@ -1,5 +1,6 @@
 namespace gush
 
+/// A thread on a computer whose Gush is from before the Git screen, and can only look, commit and push.
 priv fn with_thread() -> State {
     let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry" }] }
     let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
@@ -7,7 +8,10 @@ priv fn with_thread() -> State {
     s.page = .New
     s.fresh.draft = "Fix the timetable"
     s.obey()
+    s.set_computers([gush.link.FarComputer { name: "hub", host: "me@hub" }])
     update(mut s, .Send(0))
+    s.take_far("hub", .Ready { old: false, level: GIT_FROM - 1 })
+    s.threads[0].computer = 1
     s.settle()
     s
 }
@@ -94,16 +98,16 @@ test "a commit takes what's picked, once, under the thread's name unless you typ
 
 test "an engine from before an update isn't asked, and a lost one says so" {
     let s = with_thread()
-    s.take_news(.Ready { old: true })
+    s.take_far("hub", .Ready { old: true, level: 1 })
     s.orders = []
     s.now_ms += 60_000
     s.settle()
     assert looks_asked(s) == 0 && s.git_wait() is .None
-    s.take_news(.Ready { old: false })
+    s.take_far("hub", .Ready { old: false, level: GIT_FROM - 1 })
     s.settle()
     assert looks_asked(s) == 1 && s.git_wait() is .Some(_)
     s.hear_repo(0, a_look(["a.txt"]))
     update(mut s, .Commit(0))
-    s.take_news(.Ready { old: false })
+    s.take_far("hub", .Ready { old: false, level: GIT_FROM - 1 })
     assert s.threads[0].repo.doing.is_empty() && !s.threads[0].repo.problem.is_empty()
 }

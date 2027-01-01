@@ -1,0 +1,354 @@
+/// Keeps the groups on this computer, notices when someone changes their files, and tells every window.
+namespace gush.engine
+
+struct Groups {
+    book: gush.core.GroupBook
+    all: Vec<GroupHere> = []
+    changed: Vec<str> = []
+    /// Folders and groups whose values changed.
+    filled: Vec<(str, str)> = []
+    /// Something that goes with every piece of news changed.
+    other: bool = false
+    watching: Vec<(u64, u64)> = []
+    save_ns: u64 = 0
+    /// When the folders were last looked at, whether that's going on, and how often something was written from here since the start.
+    looked_ns: u64 = 0
+    looking: bool = false
+    writes: u64 = 0
+    suggests: Vec<SuggestJob> = []
+    suggesting: u64 = 0
+}
+
+struct GroupHere { kept: gush.core.KeptGroup, sign: str }
+
+struct GroupJob { known: Vec<(str, str, str)>, data: str, writes: u64 }
+
+struct GroupDone { writes: u64, changed: Vec<(str, str, OnDisk)> = [] }
+
+const LOOK_GROUPS_NS: u64 = 3_000_000_000
+/// How much of the groups goes in one piece of news.
+const NEWS_BYTES: u64 = 2_097_152
+const MOST_REMOVED: u64 = 20
+
+priv fn values_path(data: str) -> str { gush.link.join(data, "values.json") }
+
+fn read_groups(data: str) -> Groups needs { std.sys.Fs, std.sys.Clock } {
+    let path = values_path(data)
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let book: gush.core.GroupBook = gush.link.read_line<gush.core.GroupBook>(text) ?? {
+        if !text.trim().is_empty() { let _ = std.sys.Fs.copy_file(path, "$path.damaged") ?? 0 }
+        gush.core.GroupBook {}
+    }
+    let g = Groups { book: move book }
+    for (id, folder) in g.places(data) { g.take_in(id, folder, read_group_folder(folder), data) }
+    g
+}
+
+/// Where every group is: the folders someone opened, and everything in Gush's own.
+priv fn Groups.places(g: Groups, data: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = [(o.id.clone(), o.folder.clone()) for o in g.book.opened]
+    for e in std.sys.Fs.list(groups_folder(data)) ?? [] {
+        if !(e.kind is .Dir) || !gush.core.is_group_id(e.name) || out.any({ o => o.0 == e.name }) { continue }
+        let folder = gush.link.join(groups_folder(data), e.name)
+        if std.sys.Fs.exists(gush.link.join(folder, GROUP_FILE)) ?? false { out.push((e.name.clone(), folder)) }
+    }
+    out
+}
+
+fn Groups.at(g: Groups, id: str) -> Option<u64> { g.all.find_index({ x => x.kept.group.id == id }) }
+
+fn Groups.groups(g: Groups) -> Vec<gush.core.Group> { [x.kept.group.clone() for x in g.all] }
+
+/// What's in a folder is what the group is now.
+priv fn Groups.take_in(mut g: Groups, id: str, folder: str, d: OnDisk, data: str) needs { std.sys.Fs, std.sys.Clock } {
+    let opened = g.book.opened.any({ o => o.id == id })
+    let before = g.at(id)
+    let had = if before is .Some(at) { g.all[at].kept.group.clone() } else { gush.core.Group { id: id.clone(), name: id.clone() } }
+    let own = d.group.clone() ?? had
+    // Its id is what Gush knows it by, whatever the file says later.
+    own.id = id.clone()
+    let past = g.book.past_of(id)
+    let mark = d.mark()
+    if d.trouble.is_empty() || d.trouble == NEWER { let was = past.mark.clone(); past.became(mark, std.num.min(d.newest_ms, wall_ms())); if past.mark != was { g.book.put_past(past) } }
+    else if !opened && !d.text.is_empty() && d.group is .None { let path = gush.link.join(folder, GROUP_FILE); let _ = std.sys.Fs.copy_file(path, "$path.damaged") ?? 0 }
+    own.changed_ms = past.changed_ms
+    let names = [gush.core.GroupFileName { name: f.name.clone(), bytes: f.text.len() } for f in d.files]
+    let trouble = d.trouble.clone()
+    if trouble.is_empty() && own.problem([n.name.clone() for n in names]) is .Some(why) { trouble = why.clone() }
+    let now = GroupHere { kept: gush.core.KeptGroup { group: own, folder: folder.clone(), opened, files: names, past, trouble }, sign: d.sign.clone() }
+    if before is .Some(at) { g.all[at] = now } else { g.all.push(now) }
+}
+
+// What windows ask
+
+fn Hub.ask_groups(mut h: Hub, conn: u64, ask: gush.core.GroupAsk, change: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if ask is .Watch { h.watch_groups(conn); return }
+    h.groups.watching = [if w.0 == conn { (w.0, std.num.max(change, w.1)) } else { (w.0, w.1) } for w in h.groups.watching]
+    let why = h.change_groups(conn, ask) catch { Trouble { why } => "$why." }
+    if !why.is_empty() { h.say(conn, .Groups { says: .Refused { change, why } }) }
+}
+
+priv fn Hub.change_groups(mut h: Hub, conn: u64, ask: gush.core.GroupAsk) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    match ask {
+        .Watch => {}
+        .Suggest { .. } => return h.want_suggestions(conn, ask),
+        .Read { id } => {
+            let at = h.groups.at(id) ?? return NO_GROUP
+            let d = read_group_folder(h.groups.all[at].kept.folder)
+            if d.text.is_empty() || !d.trouble.is_empty() && d.trouble != NEWER { return d.trouble }
+            h.group_read(id, d)
+            h.say(conn, .Groups { says: .Pack { pack: gush.core.GroupPack { past: h.groups.book.past_of(id), text: d.text.clone(), files: d.files.clone() } } })
+        }
+        .Save { group, files, without, had } => return h.save_group(group, files, without, had)?,
+        .Remove { id } => {
+            let at = h.groups.at(id) ?? return ""
+            h.take_away(at)?
+        }
+        .Open { folder } => return h.open_group(folder)?,
+        .MoveTo { id, folder } => return h.move_group(id, folder)?,
+        .Bring { pack, over } => return h.bring_group(pack, over)?,
+        .Usual { id } if id.is_empty() => { h.groups.book.usual = ""; h.values_changed("", "") }
+        .Usual { id } | .Use { id, .. } | .Fill { id, .. } | .Place { id, .. } | .DropPlace { id, .. } | .NotLive { id, .. } => {
+            let at = h.groups.at(id) ?? return NO_GROUP
+            let g = h.groups.all[at].kept.group.clone()
+            let why = h.groups.book.change(g, ask)
+            if !why.is_empty() { return why }
+            h.values_changed(folder_in(ask), id)
+        }
+    }
+    ""
+}
+
+const NO_GROUP: str = "That group isn't there any more."
+
+priv fn folder_in(ask: gush.core.GroupAsk) -> str {
+    match ask { .Use { folder, .. } | .Fill { folder, .. } | .Place { folder, .. } | .DropPlace { folder, .. } | .NotLive { folder, .. } => folder.clone(), _ => "" }
+}
+
+/// Without a folder it's about every project.
+fn Hub.values_changed(mut h: Hub, folder: str, group: str) needs { std.sys.Clock } {
+    if folder.is_empty() { h.groups.other = true } else if !h.groups.filled.any({ f => f.0 == folder && f.1 == group }) { h.groups.filled.push((folder.clone(), group.clone())) }
+    h.save_groups_soon()
+}
+
+priv fn Hub.save_groups_soon(mut h: Hub) needs { std.sys.Clock } { if h.groups.save_ns == 0 { h.groups.save_ns = std.sys.Clock.now() + SAVE_AFTER_NS } }
+
+priv fn Hub.group_read(mut h: Hub, id: str, d: OnDisk) needs { std.sys.Fs, std.sys.Clock } {
+    let at = h.groups.at(id) ?? return
+    if h.groups.all[at].sign == d.sign { return }
+    let folder = h.groups.all[at].kept.folder.clone()
+    h.groups.take_in(id, folder, d, h.data)
+    h.group_changed(id)
+}
+
+priv fn Hub.group_changed(mut h: Hub, id: str) needs { std.sys.Clock } {
+    if !h.groups.changed.contains(id) { h.groups.changed.push(id.clone()) }
+    h.save_groups_soon()
+}
+
+priv fn Hub.save_group(mut h: Hub, group: gush.core.Group, files: Vec<gush.core.GroupFile>, without: Vec<str>, had: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if !gush.core.is_group_id(group.id) { return "A group's id can hold only small letters, digits and -." }
+    let known = h.groups.at(group.id)
+    if known is .None && !had.is_empty() { return NO_GROUP }
+    let folder = if known is .Some(at) { h.groups.all[at].kept.folder.clone() } else { gush.link.join(groups_folder(h.data), group.id) }
+    let d = if known is .Some(_) { read_group_folder(folder) } else { OnDisk {} }
+    if d.trouble == NEWER { return NEWER }
+    if known is .Some(_) && d.mark() != had { h.group_read(group.id, d); return "“${group.name}” was changed somewhere else meanwhile, so this wasn't saved." }
+    let all = [f.clone() for f in d.files if !without.contains(f.name) && !files.any({ n => n.name == f.name })]
+    for f in files { all.push(f.clone()) }
+    let why = files_trouble(all)
+    if !why.is_empty() { return why }
+    if group.problem([f.name.clone() for f in all]) is .Some(bad) { return bad }
+    let text = gush.core.write_group(group, d.text)
+    if text.is_empty() || text.len() > MOST_GROUP_TEXT { return "That's too much for one group." }
+    h.groups.writes += 1
+    write_group_folder(folder, text, files, without)?
+    h.groups.take_in(group.id, folder, read_group_folder(folder), h.data)
+    h.group_changed(group.id)
+    ""
+}
+
+/// Another computer has a newer one. Everything is as it is there, letter for letter.
+priv fn Hub.bring_group(mut h: Hub, pack: gush.core.GroupPack, over: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let id = pack.past.id.clone()
+    if !gush.core.is_group_id(id) { return "A group's id can hold only small letters, digits and -." }
+    let known = h.groups.at(id)
+    let d = if known is .Some(at) { read_group_folder(h.groups.all[at].kept.folder) } else { OnDisk {} }
+    h.group_read(id, d)
+    let past = h.groups.book.past_of(id)
+    if past.mark != over { return "“${if known is .Some(at) { h.groups.all[at].kept.group.name.clone() } else { id }}” was changed meanwhile." }
+    if pack.past.mark.is_empty() {
+        if known is .Some(at) { h.take_away(at)? }
+        past.takes(pack.past)
+        h.groups.book.put_past(past)
+        h.group_changed(id)
+        return ""
+    }
+    let why = files_trouble(pack.files)
+    if !why.is_empty() { return why }
+    let readable = gush.core.read_group(pack.text) is .Some(_) || gush.core.is_newer_group(pack.text)
+    if !readable || pack.text.len() > MOST_GROUP_TEXT || gush.core.group_mark(pack.text, pack.files) != pack.past.mark { return "The group arrived damaged." }
+    let folder = if known is .Some(at) { h.groups.all[at].kept.folder.clone() } else { gush.link.join(groups_folder(h.data), id) }
+    h.groups.writes += 1
+    write_group_folder(folder, pack.text, pack.files, [f.name.clone() for f in d.files if !pack.files.any({ n => n.name == f.name })])?
+    past.takes(pack.past)
+    h.groups.book.put_past(past)
+    h.groups.take_in(id, folder, read_group_folder(folder), h.data)
+    h.group_changed(id)
+    ""
+}
+
+/// Its files go to a folder of their own for a while, in case someone didn't mean it. What's in an opened folder stays there.
+priv fn Hub.take_away(mut h: Hub, at: u64) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let had = h.groups.all[at].kept.clone()
+    let id = had.group.id.clone()
+    h.groups.writes += 1
+    if had.opened { h.groups.book.opened.retain({ o => o.id != id }) } else { put_aside(h.data, had.folder, id)? }
+    let past = h.groups.book.past_of(id)
+    past.became("", wall_ms())
+    h.groups.book.put_past(past)
+    if h.groups.book.usual == id { h.groups.book.usual = ""; h.groups.other = true }
+    h.groups.all = [GroupHere { kept: x.kept.clone(), sign: x.sign.clone() } for x in h.groups.all if x.kept.group.id != id]
+    h.group_changed(id)
+}
+
+priv fn put_aside(data: str, folder: str, id: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let to = gush.link.join(data, "removed-groups")
+    try {
+        std.sys.Fs.make_dir_all(to)?
+        std.sys.Fs.rename(folder, gush.link.join(to, "${wall_ms()}-$id"))?
+    } catch { std.sys.IoError { .. } => fail Trouble { why: "The group's files are in use by another program. Try again in a moment" } }
+    let all = [e.name.clone() for e in std.sys.Fs.list(to) ?? [] if e.kind is .Dir]
+    all.sort()
+    for i in 0..all.len() { if i + MOST_REMOVED < all.len() { std.sys.Fs.remove_tree(gush.link.join(to, all[i])) ?? () } }
+}
+
+priv fn Hub.open_group(mut h: Hub, asked: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let folder = std.sys.Fs.resolve(asked) catch { std.sys.IoError { .. } => return "The folder $asked isn't there." }
+    let d = read_group_folder(folder)
+    let g = d.group ?? return d.trouble
+    if !gush.core.is_group_id(g.id) { return "The group in that folder has an id Gush can't use. It can hold only small letters, digits and -." }
+    if h.groups.book.opened.any({ o => gush.core.same_folder(o.folder, folder) }) { return "That group is open already." }
+    if h.groups.at(g.id) is .Some(at) {
+        let had = h.groups.all[at].kept.clone()
+        if had.opened { return "“${had.group.name}” is open already, from ${had.folder}." }
+        // It came from another computer before. From now on this folder is the one that counts.
+        h.groups.writes += 1
+        put_aside(h.data, had.folder, g.id)?
+    }
+    h.groups.book.opened.push(gush.core.OpenedGroup { id: g.id.clone(), folder: folder.clone() })
+    h.groups.take_in(g.id, folder, d, h.data)
+    h.group_changed(g.id)
+    ""
+}
+
+priv fn Hub.move_group(mut h: Hub, id: str, asked: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let at = h.groups.at(id) ?? return NO_GROUP
+    let had = h.groups.all[at].kept.clone()
+    if !std.path.is_abs_in(std.path.host_flavor(), asked) { return "Choose a whole folder, from the start of the disk." }
+    std.sys.Fs.make_dir_all(asked) catch { std.sys.IoError { .. } => return "The folder $asked can't be made." }
+    let folder = std.sys.Fs.resolve(asked) ?? asked.clone()
+    if (std.sys.Fs.exists(gush.link.join(folder, GROUP_FILE)) ?? true) || (std.sys.Fs.exists(gush.link.join(folder, SCRIPTS)) ?? true) { return "There's a group or a scripts folder in $folder already." }
+    let d = read_group_folder(had.folder)
+    if !d.trouble.is_empty() { return d.trouble }
+    h.groups.writes += 1
+    write_group_folder(folder, d.text, d.files, [])?
+    if had.opened { h.groups.book.opened.retain({ o => o.id != id }) } else { put_aside(h.data, had.folder, id)? }
+    h.groups.book.opened.push(gush.core.OpenedGroup { id: id.clone(), folder: folder.clone() })
+    h.groups.take_in(id, folder, read_group_folder(folder), h.data)
+    h.group_changed(id)
+    ""
+}
+
+/// A project was added to the list.
+fn Hub.project_came(mut h: Hub, folder: str) needs { std.sys.Clock } { if h.groups.book.project_came(folder) { h.values_changed(folder, h.groups.book.usual) } }
+
+// Telling windows, and saving
+
+priv fn Hub.watch_groups(mut h: Hub, conn: u64) {
+    h.groups.watching = [(w.0, w.1) for w in h.groups.watching if w.0 != conn]
+    h.groups.watching.push((conn, 0))
+    h.groups.looked_ns = 0
+    let b = h.groups.book
+    let news = gush.core.GroupNews { whole: true, uses: b.uses.clone(), shared: b.shared.clone(), usual: b.usual.clone(), gone: [p.clone() for p in b.past if p.mark.is_empty()] }
+    for part in h.in_parts(news, [x.kept.clone() for x in h.groups.all]) { h.say(conn, .Groups { says: .News { news: part.clone() } }) }
+}
+
+/// Large groups go in pieces of news of their own, so a line never gets too long.
+priv fn Hub.in_parts(h: Hub, first: gush.core.GroupNews, groups: Vec<gush.core.KeptGroup>) -> Vec<gush.core.GroupNews> {
+    let out: Vec<gush.core.GroupNews> = []
+    let now = first.clone()
+    let size: u64 = 0
+    for g in groups {
+        let n = gush.link.write_line(g).len()
+        if size > 0 && size + n > NEWS_BYTES {
+            out.push(now)
+            now = gush.core.GroupNews { heard: first.heard, shared: first.shared.clone(), usual: first.usual.clone() }
+            size = 0
+        }
+        now.groups.push(g.clone())
+        size += n
+    }
+    out.push(now)
+    out
+}
+
+fn Hub.groups_due(h: Hub) -> Option<u64> {
+    let at: Option<u64> = if h.groups.save_ns > 0 { .Some(h.groups.save_ns) } else { .None }
+    if h.groups.watching.is_empty() || h.groups.looking || h.stopping { return at }
+    let look = h.groups.looked_ns + LOOK_GROUPS_NS
+    if at is .Some(a) && a < look { at } else { .Some(look) }
+}
+
+fn Hub.tell_groups(mut h: Hub, leaving: bool) needs { std.sys.Fs, std.sys.Clock } {
+    h.groups.watching = [(w.0, w.1) for w in h.groups.watching if h.conns[w.0].is_open()]
+    if !h.groups.changed.is_empty() || !h.groups.filled.is_empty() || h.groups.other {
+        let changed = std.mem.take(mut h.groups.changed)
+        let filled = std.mem.take(mut h.groups.filled)
+        h.groups.other = false
+        let b = h.groups.book
+        let news = gush.core.GroupNews {
+            uses: [u.clone() for u in b.uses if filled.any({ f => f.1 == u.group && gush.core.same_folder(f.0, u.folder) })], shared: b.shared.clone(), usual: b.usual.clone()
+            gone: [p.clone() for p in b.past if p.mark.is_empty() && changed.contains(p.id)]
+        }
+        let groups = [x.kept.clone() for x in h.groups.all if changed.contains(x.kept.group.id)]
+        for (conn, heard) in h.groups.watching.clone() {
+            news.heard = heard
+            for part in h.in_parts(news, groups) { h.say(conn, .Groups { says: .News { news: part.clone() } }) }
+        }
+    }
+    if h.groups.save_ns == 0 || (!leaving && std.sys.Clock.now() < h.groups.save_ns) { return }
+    h.groups.save_ns = 0
+    std.sys.Fs.write_atomic(values_path(h.data), std.bytes.of_str(gush.link.write_line(h.groups.book))) ?? ()
+}
+
+// Noticing changes
+
+fn groups_task(jobs: std.sync.Channel<GroupJob>, done: std.sync.Channel<GroupDone>, waker: std.sys.Waker) needs { std.sys.Fs } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let d = GroupDone { writes: j.writes }
+    for (id, folder, sign) in j.known { if group_sign(folder) != sign { d.changed.push((id.clone(), folder.clone(), read_group_folder(folder))) } }
+    let _ = done.send(move d)
+    waker.wake()
+}
+
+/// The next look at every group's folder, while a window wants to know.
+fn Hub.next_groups_look(mut h: Hub, now: u64) -> Option<GroupJob> needs { std.sys.Fs } {
+    if h.stopping || h.groups.looking || h.groups.watching.is_empty() || now < h.groups.looked_ns + LOOK_GROUPS_NS { return .None }
+    h.groups.looking = true
+    h.groups.looked_ns = now
+    // One that was put in Gush's folder by hand has no sign yet.
+    let known = [(p.0.clone(), p.1.clone(), if h.groups.at(p.0) is .Some(at) { h.groups.all[at].sign.clone() } else { "" }) for p in h.groups.places(h.data)]
+    for x in h.groups.all { if !known.any({ k => k.0 == x.kept.group.id }) { known.push((x.kept.group.id.clone(), x.kept.folder.clone(), x.sign.clone())) } }
+    .Some(GroupJob { known, data: h.data.clone(), writes: h.groups.writes })
+}
+
+fn Hub.groups_looked(mut h: Hub, d: GroupDone) needs { std.sys.Fs, std.sys.Clock } {
+    h.groups.looking = false
+    // Something was saved meanwhile, so this may be from before it.
+    if d.writes != h.groups.writes { h.groups.looked_ns = 0; return }
+    for (id, folder, on) in d.changed {
+        h.groups.take_in(id, folder, on, h.data)
+        h.group_changed(id)
+    }
+}

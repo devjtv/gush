@@ -192,9 +192,9 @@ pub struct Settings {
 
 /// A page of the settings, which can be put back to normal on its own.
 @derive(Copy, Eq, std.Show)
-pub enum SettingsPage { General, Projects, Agents, Subagents, Code, Sites, Alerts, Shortcuts }
+pub enum SettingsPage { General, Projects, Agents, Subagents, Code, Groups, Alerts, Shortcuts }
 
-pub const PAGES: [SettingsPage; 8] = [.General, .Projects, .Agents, .Subagents, .Code, .Sites, .Alerts, .Shortcuts]
+pub const PAGES: [SettingsPage; 8] = [.General, .Projects, .Agents, .Subagents, .Code, .Groups, .Alerts, .Shortcuts]
 
 pub fn SettingsPage.title(p: SettingsPage) -> str {
     match p {
@@ -203,7 +203,7 @@ pub fn SettingsPage.title(p: SettingsPage) -> str {
         .Agents => "Agents"
         .Subagents => "Subagents"
         .Code => "Code"
-        .Sites => "Sites"
+        .Groups => "Workflows"
         .Alerts => "Alerts"
         .Shortcuts => "Shortcuts"
     }
@@ -345,7 +345,7 @@ pub fn Settings.reset(mut s: Settings, page: SettingsPage) {
         .Agents => { s.agent = was.agent; s.permission = was.permission.clone(); s.agents = []; s.usage = was.usage; s.usage_folded = was.usage_folded }
         .Subagents => s.subagents = was.subagents
         .Code => { s.own_copy = was.own_copy; s.branch_start = was.branch_start.clone(); s.push_after_commit = was.push_after_commit }
-        .Sites => s.keep_copies = was.keep_copies
+        .Groups => s.keep_copies = was.keep_copies
         .Alerts => { s.tell_needs = was.tell_needs; s.tell_finished = was.tell_finished; s.tell_failed = was.tell_failed; s.tell_system = was.tell_system; s.sound = was.sound }
         .Shortcuts => s.shortcuts = []
     }

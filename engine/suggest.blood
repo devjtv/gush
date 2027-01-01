@@ -1,0 +1,92 @@
+/// Looks for what could go in a field, only when someone is at it: names of servers, branches, and a project's own commands.
+namespace gush.engine
+
+struct SuggestJob { conn: u64, group: str, field: gush.core.Field, typed: str, folder: str, used: Vec<str>, env: Vec<str> }
+
+struct SuggestDone { conn: u64, group: str, field: str, typed: str, all: Vec<gush.core.Suggestion> }
+
+const MOST_SUGGESTED: u64 = 12
+priv const MOST_SSH_FILES: u64 = 40
+priv const MOST_SSH_BYTES: u64 = 1_048_576
+
+fn suggest_task(jobs: std.sync.Channel<SuggestJob>, done: std.sync.Channel<SuggestDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let all = [gush.core.Suggestion { text: u.clone(), about: "Used before" } for u in j.used]
+    let more: Vec<gush.core.Suggestion> = match j.field.kind {
+        .Server => [gush.core.Suggestion { text: n.clone(), about: "From your ssh settings" } for n in ssh_servers(env_value(j.env, if on_windows() { "USERPROFILE" } else { "HOME" }))]
+        .Branch => [gush.core.Suggestion { text: n.clone(), about: "Branch" } for n in branches_in(j.folder, j.env)]
+        .Command => commands_in(j.folder)
+        _ => []
+    }
+    for m in more { if j.field.problem_with_value(m.text) is .None { all.push(m.clone()) } }
+    let _ = done.send(SuggestDone { conn: j.conn, group: j.group.clone(), field: j.field.id.clone(), typed: j.typed.clone(), all: gush.core.fitting(all, j.typed, MOST_SUGGESTED) })
+    waker.wake()
+}
+
+/// The names in `~/.ssh/config` and in what that includes.
+fn ssh_servers(home: str) -> Vec<str> needs { std.sys.Fs } {
+    if home.is_empty() { return [] }
+    let own = gush.link.join(home, ".ssh")
+    let names: Vec<str> = []
+    let files: Vec<str> = [gush.link.join(own, "config")]
+    let at: u64 = 0
+    while at < files.len() && at < MOST_SSH_FILES {
+        let bytes = std.sys.Fs.read_regular_bounded(files[at], MOST_SSH_BYTES) catch { std.sys.IoError { .. } => { at += 1; continue } }
+        at += 1
+        let (found, more) = gush.core.ssh_names(std.text.from_utf8_lossy(bytes.view_of()))
+        for n in found { if !names.contains(n) { names.push(n.clone()) } }
+        for m in more {
+            let path = if m.starts_with("~/") { gush.link.join(home, m[2..].clone()) } else if std.path.is_abs_in(std.path.host_flavor(), m) { m.clone() } else { gush.link.join(own, m) }
+            for f in files_like(path) { if !files.contains(f) { files.push(f.clone()) } }
+        }
+    }
+    names
+}
+
+/// The files a path with * in its last part stands for.
+priv fn files_like(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let plain = if on_windows() { path.replace("\\", "/") } else { path.clone() }
+    let name = gush.core.folder_name(plain)
+    if !name.contains("*") { return [path.clone()] }
+    let folder = gush.link.parent(path)
+    let out = [gush.link.join(folder, e.name) for e in std.sys.Fs.list(folder) ?? [] if !e.name.starts_with(".") && gush.core.fits_pattern(name, e.name)]
+    out.sort()
+    out
+}
+
+priv fn branches_in(folder: str, env: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    if folder.is_empty() { return [] }
+    let j = RepoJob { thread: 0, folder: folder.clone(), ask: .Look, env: env.clone(), data: "", number: 0 }
+    gush.core.branch_names(git(j, ["for-each-ref", "--sort=-committerdate", "--count=500", "--format=%(refname)", "refs/heads", "refs/remotes"], LOOK_NS).out)
+}
+
+priv fn commands_in(folder: str) -> Vec<gush.core.Suggestion> needs { std.sys.Fs } {
+    if folder.is_empty() { return [] }
+    let bytes = std.sys.Fs.read_regular_bounded(gush.link.join(folder, "package.json"), MOST_SSH_BYTES) catch { std.sys.IoError { .. } => return [] }
+    let runner = "npm"
+    for (file, name) in [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun")] { if std.sys.Fs.exists(gush.link.join(folder, file)) ?? false { runner = name.clone(); break } }
+    gush.core.package_commands(std.text.from_utf8_lossy(bytes.view_of()), runner)
+}
+
+fn Hub.want_suggestions(mut h: Hub, conn: u64, ask: gush.core.GroupAsk) -> str {
+    let .Suggest { id, field, typed, folder, .. } = ask else { return "" }
+    let at = h.groups.at(id) ?? return NO_GROUP
+    let f = h.groups.all[at].kept.group.field(field) ?? return "The field “$field” isn't there any more."
+    let used = gush.core.used_before(h.groups.groups(), h.groups.book.uses, f, typed, MOST_SUGGESTED)
+    // While someone types, only the last thing counts.
+    h.groups.suggests = [SuggestJob { conn: s.conn, group: s.group.clone(), field: s.field.clone(), typed: s.typed.clone(), folder: s.folder.clone(), used: s.used.clone(), env: s.env.clone() } for s in h.groups.suggests if s.conn != conn]
+    h.groups.suggests.push(SuggestJob { conn, group: id.clone(), field: f, typed: typed.clone(), folder: folder.clone(), used, env: h.env.clone() })
+    ""
+}
+
+fn Hub.next_suggest(mut h: Hub) -> Option<SuggestJob> {
+    if h.stopping || h.groups.suggesting >= 2 || h.groups.suggests.is_empty() { return .None }
+    let j = h.groups.suggests.remove(0) ?? return .None
+    h.groups.suggesting += 1
+    .Some(j)
+}
+
+fn Hub.suggested(mut h: Hub, d: SuggestDone) {
+    h.groups.suggesting -= 1
+    if h.conns[d.conn].is_open() { h.say(d.conn, .Groups { says: .Suggested { id: d.group.clone(), field: d.field.clone(), typed: d.typed.clone(), all: d.all.clone() } }) }
+}

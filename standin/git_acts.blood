@@ -1,0 +1,536 @@
+/// The rest of the check in `standin/git.blood`: everything that changes something.
+namespace gush.standin
+
+/// Everything that could change: commits, names, what's staged, every file's bytes and the stashes.
+priv fn Yard.all(y: Yard) -> str needs { Everything } fails { Wrong } {
+    let out = ""
+    for args in ["for-each-ref", "ls-files -s", "status --porcelain=v2 --branch --untracked-files=all", "stash list --format=%H_%gs"] { out.push(y.git(args.split(" "))?); out.push("\n") }
+    for f in y.git(["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others"])?.split("\0") {
+        if f.is_empty() { continue }
+        out.push("$f ${gush.core.git_mark((std.sys.Fs.read(gush.link.join(y.p.work, f)) ?? std.bytes.of_str("gone")).view_of())}\n")
+    }
+    out
+}
+
+/// What's staged of a file, or what a commit has.
+priv fn Yard.blob(y: Yard, name: str) -> str needs { std.sys.Process } { let (good, text) = run_in(y.p.work, ["cat-file", "blob", name.clone()]); if good { text } else { "(nothing)" } }
+
+priv fn Yard.said(mut y: Yard, act: gush.core.GitAct, sure: bool) -> gush.core.GitSays needs { Everything } fails { Wrong } { y.ask(.Do { act: act.clone(), sure })? }
+
+/// Does something that needs no yes, and that works. Gives back what it can be undone with.
+priv fn Yard.does(mut y: Yard, act: gush.core.GitAct) -> str needs { Everything } fails { Wrong } {
+    let says = y.said(act, false)?
+    let .Done { problem, undo, .. } = says else { fail Wrong { what: "$act asked first: $says" } }
+    make_sure(problem.is_empty(), "$act said: $problem")?
+    undo.clone()
+}
+
+/// It doesn't work, says why in these words, and changes nothing.
+priv fn Yard.refuses(mut y: Yard, act: gush.core.GitAct, words: str) needs { Everything } fails { Wrong } {
+    let before = y.all()?
+    for sure in [false, true] {
+        let says = y.said(act, sure)?
+        if says is .Sure { .. } { continue }
+        make_sure(says is .Done { problem, .. } && problem.contains(words), "$act should have said \"$words\" and said $says")?
+        make_sure(y.all()? == before, "$act didn't work and still changed something")?
+    }
+}
+
+/// It asks first and names what would be lost, and nothing has changed by asking.
+priv fn Yard.asks(mut y: Yard, act: gush.core.GitAct, lost: Vec<str>) needs { Everything } fails { Wrong } {
+    let before = y.all()?
+    let says = y.said(act, false)?
+    make_sure(says is .Sure { warn, .. } && warn.lost == lost && !warn.says.is_empty(), "$act should have asked about $lost and said $says")?
+    make_sure(y.all()? == before, "asking about $act changed something")?
+}
+
+/// Asks, and then a person says yes.
+priv fn Yard.agrees(mut y: Yard, act: gush.core.GitAct, lost: Vec<str>) -> str needs { Everything } fails { Wrong } {
+    y.asks(act, lost)?
+    let says = y.said(act, true)?
+    let .Done { problem, undo, .. } = says else { fail Wrong { what: "$act asked twice" } }
+    make_sure(problem.is_empty(), "$act said: $problem")?
+    undo.clone()
+}
+
+/// It stops in the middle because both sides changed something.
+priv fn Yard.stops(mut y: Yard, act: gush.core.GitAct, half: gush.core.GitHalf) needs { Everything } fails { Wrong } {
+    let says = y.said(act, false)?
+    make_sure(says is .Done { problem, undo, .. } && problem.contains("Both sides changed") && undo.is_empty(), "$act should have stopped and said $says")?
+    let l = y.look()?
+    make_sure(l.halfway is .Some(h) && h.what == half && !h.with.is_empty() && l.files.any({ f => f.conflict }), "after $act the look was ${l.halfway} ${l.files}")?
+}
+
+priv fn Yard.is_clean(y: Yard) needs { Everything } fails { Wrong } { let s = y.git(["status", "--porcelain"])?; make_sure(s.is_empty(), "something is left over: $s")? }
+
+fn files_and_lines(mut y: Yard) needs { Everything } fails { Wrong } {
+    let names = ["a b.txt", "it's \u{e5}.txt", "[a].txt", "-x", "#1.txt"]
+    for n in names { y.write(n, "one\n")? }
+    let _ = y.does(.Stage { paths: names.to_vec() })?
+    make_sure(y.git(["diff", "--cached", "--name-only", "-z"])?.split("\0").len() == 6, "not all odd names were staged")?
+    let _ = y.does(.Unstage { paths: ["a b.txt", "-x"] })?
+    make_sure(y.blob(":a b.txt") == "(nothing)" && y.blob(":it's \u{e5}.txt") == "one\n" && y.read("-x") == "one\n", "unstaging went wrong")?
+    // "[a].txt" is only that file, and never "a.txt".
+    y.write("a.txt", "other\n")?
+    let _ = y.does(.Unstage { paths: ["[a].txt"] })?
+    let _ = y.does(.Stage { paths: ["[a].txt"] })?
+    make_sure(y.blob(":a.txt") == "(nothing)", "a name was taken for a pattern")?
+    let _ = y.agrees(.Discard { paths: ["a b.txt", "a.txt", "-x", "../data/private/engine.json"] }, ["-x", "a b.txt", "a.txt"])?
+    make_sure(y.read("a.txt") == "(nothing)" && y.read("a b.txt") == "(nothing)" && y.read("-x") == "(nothing)", "new files weren't thrown away")?
+    let _ = y.does(.Unstage { paths: names.to_vec() })?
+    let _ = y.agrees(.Discard { paths: names.to_vec() }, ["#1.txt", "[a].txt", "it's \u{e5}.txt"])?
+    y.is_clean()?
+    // A renamed and a deleted file, staged and back.
+    let _ = y.git(["mv", "old name.txt", "new name.txt"])?
+    let _ = y.does(.Unstage { paths: ["new name.txt"] })?
+    make_sure(y.git(["diff", "--cached", "--name-only"])?.is_empty(), "half of the new name was still staged")?
+    let _ = y.does(.Stage { paths: ["new name.txt", "old name.txt"] })?
+    make_sure(y.look()?.files.len() == 1, "the new name wasn't seen")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+
+    // Blocks: a file with both kinds of line breaks and none at its end. Every byte has to be right, staged and not.
+    let old = "a1\r\na2\na3\r\n${rows(12)}b1\r\nb2\r\nb3\n${rows(12)}c1\nc2"
+    let new = "a1\r\nA2\r\nmore\na3\r\n${rows(12)}b1\r\nb3\n${rows(12)}c1\nc2 end"
+    let _ = y.git(["config", "core.autocrlf", "false"])?
+    let _ = y.commit("Mixed", [("mixed.txt", old)])?
+    y.write("mixed.txt", new)?
+    let l = y.lines(.Work, "mixed.txt")?
+    make_sure(l.blocks.len() == 3, "there were ${l.blocks.len()} blocks")?
+    y.refuses(.StageBlocks { path: "mixed.txt", mark: "another", blocks: [1] }, "changed meanwhile")?
+    y.refuses(.StageBlocks { path: "mixed.txt", mark: l.mark.clone(), blocks: [3] }, "changed meanwhile")?
+    let _ = y.does(.StageBlocks { path: "mixed.txt", mark: l.mark.clone(), blocks: [1, 2] })?
+    make_sure(y.blob(":mixed.txt") == "a1\r\na2\na3\r\n${rows(12)}b1\r\nb3\n${rows(12)}c1\nc2 end" && y.read("mixed.txt") == new, "two blocks were staged wrong")?
+    y.refuses(.StageBlocks { path: "mixed.txt", mark: l.mark.clone(), blocks: [0] }, "changed meanwhile")?
+    let st = y.lines(.Staged, "mixed.txt")?
+    let _ = y.does(.UnstageBlocks { path: "mixed.txt", mark: st.mark.clone(), blocks: [1] })?
+    make_sure(y.blob(":mixed.txt") == "a1\r\na2\na3\r\n${rows(12)}b1\r\nb3\n${rows(12)}c1\nc2", "a block was unstaged wrong")?
+    l = y.lines(.Work, "mixed.txt")?
+    let _ = y.agrees(.DiscardBlocks { path: "mixed.txt", mark: l.mark.clone(), blocks: [0] }, ["mixed.txt"])?
+    make_sure(y.read("mixed.txt") == "a1\r\na2\na3\r\n${rows(12)}b1\r\nb3\n${rows(12)}c1\nc2 end", "a block was thrown away wrong")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+    // The same where git turns line breaks around: a few lines here have the other kind, and keep it.
+    let _ = y.git(["config", "core.autocrlf", "true"])?
+    let _ = y.commit("Windows", [("win.txt", "a\r\nb\r\n${rows(12).replace("\n", "\r\n")}z\r\n")])?
+    make_sure(!y.blob("HEAD:win.txt").contains("\r"), "git kept the line breaks")?
+    y.write("win.txt", "a\r\nB\r\n${rows(12).replace("\n", "\r\n").replace("row 6\r\n", "row 6\n")}z\r\nend\r\n")?
+    l = y.lines(.Work, "win.txt")?
+    make_sure(l.blocks.len() == 2, "line breaks were taken for changes: $l")?
+    let _ = y.agrees(.DiscardBlocks { path: "win.txt", mark: l.mark.clone(), blocks: [0] }, ["win.txt"])?
+    make_sure(y.read("win.txt") == "a\r\nb\r\n${rows(12).replace("\n", "\r\n").replace("row 6\r\n", "row 6\n")}z\r\nend\r\n", "line breaks changed: ${y.read("win.txt").replace("\r", "~")}")?
+    l = y.lines(.Work, "win.txt")?
+    let _ = y.does(.StageBlocks { path: "win.txt", mark: l.mark.clone(), blocks: [0] })?
+    make_sure(y.blob(":win.txt") == "a\nb\n${rows(12)}z\nend\n", "the staged line breaks were wrong")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+    let _ = y.git(["config", "core.autocrlf", "false"])?
+    // Blocks of a file with a new name, a new file and a deleted one.
+    let _ = y.git(["mv", "seats.ts", "my \u{e5} \"seats\".ts".replace("\"", if std.os.target() is .Windows { "'" } else { "\"" })])?
+    let moved = y.look()?.files[0].path.clone()
+    y.write(moved, "${y.read(moved).replace("row 5\n", "row five\n").replace("row 33\n", "row x\n")}")?
+    let _ = y.does(.Stage { paths: [moved.clone()] })?
+    st = y.lines(.Staged, moved)?
+    make_sure(st.blocks.len() == 2, "the renamed file gave $st")?
+    let _ = y.does(.UnstageBlocks { path: moved.clone(), mark: st.mark.clone(), blocks: [0] })?
+    make_sure(y.blob(":$moved").contains("row 5\n") && y.blob(":$moved").contains("row x\n"), "a renamed file's block was unstaged wrong")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+    y.write("fresh.txt", "a\nb")?
+    l = y.lines(.Work, "fresh.txt")?
+    let _ = y.does(.StageBlocks { path: "fresh.txt", mark: l.mark.clone(), blocks: [0] })?
+    make_sure(y.blob(":fresh.txt") == "a\nb", "a new file's block was staged wrong")?
+    st = y.lines(.Staged, "fresh.txt")?
+    let _ = y.does(.UnstageBlocks { path: "fresh.txt", mark: st.mark.clone(), blocks: [0] })?
+    make_sure(y.blob(":fresh.txt") == "(nothing)" && y.read("fresh.txt") == "a\nb", "a new file's block was unstaged wrong")?
+    l = y.lines(.Work, "fresh.txt")?
+    let _ = y.agrees(.DiscardBlocks { path: "fresh.txt", mark: l.mark.clone(), blocks: [0] }, ["fresh.txt"])?
+    std.sys.Fs.remove(gush.link.join(y.p.work, "gone.txt")) ?? ()
+    l = y.lines(.Work, "gone.txt")?
+    let _ = y.does(.StageBlocks { path: "gone.txt", mark: l.mark.clone(), blocks: [0] })?
+    make_sure(y.blob(":gone.txt") == "(nothing)", "a deleted file's block was staged wrong")?
+    st = y.lines(.Staged, "gone.txt")?
+    let _ = y.does(.UnstageBlocks { path: "gone.txt", mark: st.mark.clone(), blocks: [0] })?
+    let _ = y.agrees(.Discard { paths: ["gone.txt"] }, ["gone.txt"])?
+    make_sure(y.read("gone.txt") == "x\n", "a deleted file didn't come back")?
+    // Letters that aren't UTF-8 stay as they are too.
+    let odd = b"gr\xfc\xdfe\n".to_vec()
+    make_sure((try std.sys.Fs.write(gush.link.join(y.p.work, "latin.txt"), std.bytes.of_str("x\n"))).is_ok(), "couldn't write")?
+    let _ = y.git(["add", "latin.txt"])?
+    make_sure((try std.sys.Fs.write(gush.link.join(y.p.work, "latin.txt"), odd)).is_ok(), "couldn't write")?
+    l = y.lines(.Work, "latin.txt")?
+    let _ = y.does(.StageBlocks { path: "latin.txt", mark: l.mark.clone(), blocks: [0] })?
+    make_sure(y.git(["rev-parse", ":latin.txt"])? == y.git(["hash-object", "--no-filters", "latin.txt"])?, "other letters were changed")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+    y.is_clean()?
+}
+
+fn commits(mut y: Yard) needs { Everything } fails { Wrong } {
+    y.refuses(.Commit { title: "Nothing", text: "", amend: false }, "Nothing is staged")?
+    y.write("note.txt", "1\n")?
+    y.write("later.txt", "1\n")?
+    let _ = y.does(.Stage { paths: ["note.txt"] })?
+    y.refuses(.Commit { title: " ", text: "", amend: false }, "Write in a few words")?
+    let _ = y.does(.Commit { title: "-m \"quoted\"", text: "# a line\n\nand more", amend: false })?
+    make_sure(y.git(["log", "-1", "--format=%B"])?.trim() == "-m \"quoted\"\n\n# a line\n\nand more" && y.git(["status", "--porcelain"])? == "?? later.txt", "the commit came out wrong")?
+    // The project's own check says no, in its own words.
+    let hook = gush.link.join(y.p.work, ".git/hooks/pre-commit")
+    make_sure((try std.sys.write_text(hook, "#!/bin/sh\necho 'permission denied: the tests failed' >&2\nexit 1\n")).is_ok(), "couldn't write the hook")?
+    if !(std.os.target() is .Windows) { let c = std.sys.command("chmod"); c.args = ["+x", hook.clone()]; let _ = (try std.sys.Process.run_status(c)).is_ok() }
+    let _ = y.does(.Stage { paths: ["later.txt"] })?
+    y.refuses(.Commit { title: "No", text: "", amend: false }, "the tests failed")?
+    std.sys.Fs.remove(hook) ?? ()
+    // Changing the last commit, and back: what it took in is staged again.
+    let before = y.all()?
+    let head = y.git(["rev-parse", "HEAD"])?
+    let undo = y.does(.Commit { title: "", text: "", amend: true })?
+    make_sure(y.git(["rev-parse", "HEAD~1"])? == y.git(["rev-parse", "$head~1"])? && y.git(["log", "-1", "--format=%s"])? == "-m \"quoted\"" && y.blob("HEAD:later.txt") == "1\n", "the commit was changed wrong")?
+    let _ = y.does(.PutBack { undo: undo.clone() })?
+    make_sure(y.all()? == before, "the changed commit didn't go back")?
+    y.refuses(.PutBack { undo }, "put back already")?
+    for odd in ["", "../x", "1-2"] { y.refuses(.PutBack { undo: odd.clone() }, "put back")? }
+    let _ = y.does(.Commit { title: "Later", text: "", amend: false })?
+    y.is_clean()?
+}
+
+fn branches(mut y: Yard) needs { Everything } fails { Wrong } {
+    let main = y.git(["rev-parse", "main"])?
+    for bad in ["-f", "a b", "a..b", "x.lock", "", "HEAD"] { y.refuses(.Branch { name: bad.clone(), at: "", go: false }, "name")? }
+    let _ = y.does(.Branch { name: "seats/new", at: "side", go: false })?
+    make_sure(y.git(["rev-parse", "seats/new"])? == y.git(["rev-parse", "side"])? && y.git(["branch", "--show-current"])? == "main", "the branch was made wrong")?
+    y.refuses(.Branch { name: "seats/new", at: "", go: true }, "already one called")?
+    y.refuses(.Branch { name: "seats", at: "", go: false }, "can't be used next to")?
+    y.refuses(.Branch { name: "x", at: "--orphan", go: false }, "isn't here")?
+    let _ = y.does(.RenameBranch { name: "seats/new", to: "seats/newer" })?
+    y.refuses(.RenameBranch { name: "seats/newer", to: "side" }, "already one called")?
+    // Changes go along when they can, and otherwise nothing happens.
+    y.write("note.txt", "mine\n")?
+    y.refuses(.Switch { to: "side" }, "Your changes to note.txt would be overwritten")?
+    let _ = y.git(["checkout", "-q", "--", "note.txt"])?
+    y.write("pic.bin", "mine")?
+    let before = y.all()?
+    let undo = y.does(.Switch { to: "seats/newer" })?
+    make_sure(y.git(["branch", "--show-current"])? == "seats/newer" && y.read("pic.bin") == "mine", "switching went wrong")?
+    let _ = y.does(.PutBack { undo })?
+    make_sure(y.all()? == before, "switching back went wrong")?
+    let _ = y.git(["checkout", "-q", "--", "pic.bin"])?
+    // On no branch, at a tag and at a commit.
+    let _ = y.does(.Tag { name: "v2", at: "side" })?
+    let _ = y.does(.Switch { to: "v2" })?
+    let l = y.look()?
+    make_sure(l.branch.is_empty() && l.head == y.git(["rev-parse", "side"])?, "at a tag the look was $l")?
+    let loose = y.commit("On nothing", [("loose.txt", "1\n")])?
+    make_sure(y.history(0, 1, gush.core.GitFind {})?.commits[0].id == loose, "a commit on no branch wasn't in the history")?
+    y.refuses(.Push { branch: "", over: false }, "no server")?
+    let _ = y.does(.Branch { name: "kept", at: "", go: false })?
+    let _ = y.does(.Switch { to: main.clone() })?
+    let _ = y.does(.Switch { to: "main" })?
+    // Deleting: only commits that are nowhere else count.
+    y.refuses(.DeleteBranch { name: "main" }, "You're on main")?
+    let _ = y.does(.DeleteBranch { name: "seats/newer" })?
+    let _ = y.git(["config", "branch.kept.description", "two\nlines"])?
+    let all = y.all()?
+    let gone = y.agrees(.DeleteBranch { name: "kept" }, ["On nothing"])?
+    make_sure(!y.git(["branch"])?.contains("kept"), "the branch is still there")?
+    let _ = y.does(.PutBack { undo: gone })?
+    make_sure(y.all()? == all && y.git(["config", "branch.kept.description"])? == "two\nlines", "the branch didn't come back")?
+    let _ = y.agrees(.DeleteTag { name: "v2" }, ["v2"])?
+    make_sure(!y.git(["tag"])?.contains("v2"), "the tag is still there")?
+    // A branch that's open in another folder.
+    let beside = gush.link.join(y.p.data, "beside")
+    let _ = y.git(["worktree", "add", "-q", beside.clone(), "side"])?
+    make_sure(y.look()?.refs.any({ r => r.name == "side" && r.folder.replace("\\", "/").ends_with("beside") }), "the other folder wasn't seen")?
+    y.refuses(.Switch { to: "side" }, "open in another folder")?
+    y.refuses(.DeleteBranch { name: "side" }, "open in another folder")?
+    let _ = y.git(["worktree", "remove", "--force", beside])?
+    y.is_clean()?
+}
+
+fn stashes(mut y: Yard) needs { Everything } fails { Wrong } {
+    y.refuses(.Stash { says: "" }, "nothing to stash")?
+    for (n, text) in [("first", "1st\n"), ("-second", "2nd\n")] {
+        y.write("note.txt", text)?
+        y.write("new $n.txt", "new\n")?
+        let _ = y.git(["add", "note.txt"])?
+        let _ = y.does(.Stash { says: n.clone() })?
+        y.is_clean()?
+    }
+    let l = y.look()?
+    make_sure([s.says.clone() for s in l.stashes] == ["-second", "first"] && l.stashes[0].on == "main", "the stashes were ${l.stashes}")?
+    make_sure(!y.history(0, 5, gush.core.GitFind {})?.commits.any({ c => c.id == l.stashes[0].id }), "a stash was in the history")?
+    let .Detail { detail: d } = y.ask(.Detail { id: l.stashes[0].id.clone() })? else { fail Wrong { what: "no detail" } }
+    make_sure([f.path.clone() for f in d.files] == ["note.txt", "new -second.txt"] && d.files[1].fresh, "the stash held ${d.files}")?
+    make_sure(y.lines(.Commit { id: l.stashes[0].id.clone() }, "new -second.txt")?.blocks.len() == 1, "a stashed new file had no lines")?
+    // An older one is thrown away and comes back, on top.
+    let drop = y.agrees(.DropStash { id: l.stashes[1].id.clone() }, ["first"])?
+    let later = y.look()?
+    make_sure(later.stashes.len() == 1 && later.history_mark != l.history_mark, "the stash is still there")?
+    let _ = y.does(.PutBack { undo: drop })?
+    make_sure([s.id.clone() for s in y.look()?.stashes] == [l.stashes[1].id.clone(), l.stashes[0].id.clone()] && y.look()?.stashes[0].says == "first", "the stash didn't come back")?
+    // The newest one comes back to exactly where it was.
+    let all = y.all()?
+    drop = y.agrees(.DropStash { id: l.stashes[1].id.clone() }, ["first"])?
+    let _ = y.does(.PutBack { undo: drop })?
+    make_sure(y.all()? == all, "the newest stash didn't come back the same")?
+    y.write("note.txt", "in the way\n")?
+    y.refuses(.Unstash { id: l.stashes[0].id.clone(), drop: true }, "would be overwritten")?
+    let _ = y.git(["checkout", "-q", "--", "note.txt"])?
+    y.write("new -second.txt", "mine\n")?
+    y.refuses(.Unstash { id: l.stashes[0].id.clone(), drop: true }, "here already")?
+    std.sys.Fs.remove(gush.link.join(y.p.work, "new -second.txt")) ?? ()
+    // Something else that's staged stays staged.
+    y.write("win.txt", "staged\n")?
+    let _ = y.git(["add", "win.txt"])?
+    let _ = y.does(.Unstash { id: l.stashes[0].id.clone(), drop: false })?
+    make_sure(y.blob(":win.txt") == "staged\n" && y.read("note.txt") == "2nd\n", "the stash unstaged something")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+    let _ = y.git(["clean", "-fdq"])?
+    let _ = y.does(.Unstash { id: l.stashes[0].id.clone(), drop: true })?
+    make_sure(y.blob(":note.txt") == "2nd\n" && y.read("new -second.txt") == "new\n" && y.look()?.stashes.len() == 1, "the stash came back wrong")?
+    let _ = y.git(["add", "-A"])?
+    let _ = y.git(["commit", "-q", "-m", "Second"])?
+    // Both changed it: it's back with marks, and still in the list.
+    let says = y.said(.Unstash { id: l.stashes[1].id.clone(), drop: true }, false)?
+    make_sure(says is .Done { problem, .. } && problem.contains("still in the list") && y.look()?.stashes.len() == 1 && y.look()?.files.any({ f => f.conflict }), "a stash with a conflict said $says")?
+    y.refuses(.Stash { says: "" }, "Decide about note.txt")?
+    let _ = y.does(.Take { path: "note.txt", whose: .Theirs })?
+    make_sure(y.read("note.txt") == "1st\n", "taking the stash's side gave ${y.read("note.txt")}")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+    let _ = y.git(["clean", "-fdq"])?
+    let _ = y.git(["stash", "clear"])?
+}
+
+/// Someone else commits and pushes.
+priv fn Yard.other_pushes(y: Yard, title: str, file: str, text: str) needs { Everything } fails { Wrong } {
+    let _ = git_in(y.other, ["pull", "-q"])?
+    make_sure((try std.sys.write_text(gush.link.join(y.other, file), text)).is_ok(), "couldn't write")?
+    let _ = git_in(y.other, ["add", "-A"])?
+    let _ = git_in(y.other, ["commit", "-q", "-m", title.clone()])?
+    let _ = git_in(y.other, ["push", "-q"])?
+}
+
+fn servers(mut y: Yard) needs { Everything } fails { Wrong } {
+    y.refuses(.Fetch, "no server")?
+    y.refuses(.Pull, "no server")?
+    y.refuses(.Push { branch: "main", over: false }, "no server")?
+    let _ = y.git(["remote", "add", "origin", y.far.clone()])?
+    y.refuses(.Pull, "Push it first")?
+    let _ = y.does(.Push { branch: "", over: false })?
+    let _ = y.does(.Push { branch: "kept", over: false })?
+    let l = y.look()?
+    make_sure(l.remotes == ["origin"] && l.refs.any({ r => r.name == "main" && r.far == "origin/main" && r.ahead == 0 }) && git_in(y.far, ["rev-parse", "main"])? == l.head, "after the push: ${l.refs}")?
+    let .Detail { detail: d } = y.ask(.Detail { id: l.head.clone() })? else { fail Wrong { what: "no detail" } }
+    make_sure(d.pushed, "a pushed commit wasn't")?
+    let _ = y.git(["clone", "-q", y.far.clone(), y.other.clone()])?
+    y.other_pushes("From Anna", "anna.txt", "1\n")?
+    let _ = y.commit("Mine", [("mine.txt", "1\n")])?
+    y.refuses(.Push { branch: "main", over: false }, "commits you don't have yet")?
+    let _ = y.does(.Fetch)?
+    l = y.look()?
+    make_sure(l.refs.any({ r => r.name == "main" && r.ahead == 1 && r.behind == 1 }), "after fetching: ${l.refs}")?
+    // Both have something new: a merge, unless git is told otherwise.
+    let before = y.all()?
+    let undo = y.does(.Pull)?
+    make_sure(y.git(["rev-list", "--merges", "--count", "origin/main..main"])? == "1" && y.read("anna.txt") == "1\n", "pulling didn't merge")?
+    let _ = y.does(.PutBack { undo })?
+    make_sure(y.all()? == before, "the pull didn't go back")?
+    let _ = y.git(["config", "pull.ff", "only"])?
+    y.refuses(.Pull, "both have new commits")?
+    let _ = y.git(["config", "--unset", "pull.ff"])?
+    let _ = y.git(["config", "pull.rebase", "true"])?
+    let _ = y.does(.Pull)?
+    make_sure(y.git(["rev-list", "--count", "origin/main..main"])? == "1" && y.git(["rev-list", "--merges", "--count", "origin/main..main"])? == "0", "pulling didn't rebase")?
+    let _ = y.git(["config", "--unset", "pull.rebase"])?
+    let _ = y.does(.Push { branch: "main", over: false })?
+    // A commit that's on the server is asked about before it's changed, and then the push has to go over the old one.
+    let _ = y.agrees(.Commit { title: "Mine, better", text: "", amend: true }, ["Mine"])?
+    y.refuses(.Push { branch: "main", over: false }, "commits you don't have yet")?
+    y.asks(.Push { branch: "main", over: true }, ["Mine"])?
+    // Someone pushes before the answer, and someone else fetches: the yes wasn't about that.
+    y.other_pushes("Meanwhile", "anna.txt", "2\n")?
+    let _ = y.git(["fetch", "-q"])?
+    let far = git_in(y.far, ["rev-parse", "main"])?
+    let says = y.said(.Push { branch: "main", over: true }, true)?
+    make_sure(says is .Done { problem, .. } && problem.contains("Someone pushed") && git_in(y.far, ["rev-parse", "main"])? == far, "a push went over someone else's: $says")?
+    let _ = y.agrees(.Push { branch: "main", over: true }, ["Meanwhile", "Mine"])?
+    make_sure(git_in(y.far, ["rev-parse", "main"])? == y.git(["rev-parse", "main"])?, "the push didn't go over")?
+    // A branch of the server becomes one here, and goes again when that's put back.
+    let _ = git_in(y.other, ["push", "-q", "origin", "HEAD:refs/heads/anna/seats"])?
+    let _ = y.does(.Fetch)?
+    before = y.all()?
+    let went = y.does(.Switch { to: "origin/anna/seats" })?
+    l = y.look()?
+    make_sure(l.branch == "anna/seats" && l.refs.any({ r => r.name == "anna/seats" && r.far == "origin/anna/seats" }), "the server's branch gave ${l.branch}")?
+    let _ = y.does(.PutBack { undo: went })?
+    make_sure(y.all()? == before, "the server's branch is still here")?
+    // A pull request was merged and its branch deleted there.
+    let _ = git_in(y.other, ["push", "-q", "origin", ":refs/heads/kept"])?
+    let _ = y.does(.Fetch)?
+    make_sure(y.look()?.refs.any({ r => r.name == "kept" && r.far_gone }), "a deleted branch of the server wasn't noticed")?
+    // The server says no, and then it's gone.
+    let hook = gush.link.join(y.far, "hooks/pre-receive")
+    make_sure((try std.sys.write_text(hook, "#!/bin/sh\necho 'Only Anna may push here' >&2\nexit 1\n")).is_ok(), "couldn't write the hook")?
+    if !(std.os.target() is .Windows) { let c = std.sys.command("chmod"); c.args = ["+x", hook.clone()]; let _ = (try std.sys.Process.run_status(c)).is_ok() }
+    let _ = y.commit("More", [("mine.txt", "2\n")])?
+    y.refuses(.Push { branch: "main", over: false }, "Only Anna may push here")?
+    std.sys.Fs.remove(hook) ?? ()
+    let _ = y.git(["remote", "set-url", "origin", gush.link.join(y.p.data, "nowhere.git")])?
+    y.refuses(.Push { branch: "main", over: false }, "doesn't have this repository")?
+    y.refuses(.Fetch, "doesn't have this repository")?
+    let _ = y.git(["remote", "set-url", "origin", y.far.clone()])?
+    let _ = y.does(.Push { branch: "main", over: false })?
+}
+
+/// Two branches that changed the same line: "ours" on main and "theirs" on `name`, which has `more` commits after that.
+priv fn Yard.clash(y: Yard, name: str) needs { Everything } fails { Wrong } {
+    let _ = y.commit("Before $name", [("$name.txt", "top\nmiddle\nend\n")])?
+    let _ = y.git(["switch", "-q", "-c", name.clone()])?
+    let _ = y.commit("Theirs $name", [("$name.txt", "top\ntheirs\nend\n")])?
+    let _ = y.commit("More $name", [("more $name.txt", "1\n")])?
+    let _ = y.git(["switch", "-q", "main"])?
+    let _ = y.commit("Ours $name", [("$name.txt", "top\nours\nend\n")])?
+}
+
+fn halfway(mut y: Yard) needs { Everything } fails { Wrong } {
+    y.clash("m")?
+    let before = y.all()?
+    y.stops(.Merge { with: "m" }, .Merge)?
+    make_sure(y.look()?.halfway is .Some(h) && h.with == "m", "the merge didn't say with what")?
+    let l = y.lines(.Work, "m.txt")?
+    make_sure(l.mark.is_empty() && l.note.contains("Both sides") && l.blocks.len() == 1 && l.blocks[0].lines.any({ x => x.text == "theirs" }), "the conflict's lines were $l")?
+    y.refuses(.GoOn, "Decide about m.txt")?
+    y.refuses(.Commit { title: "x", text: "", amend: false }, "Decide about m.txt")?
+    y.refuses(.Switch { to: "side" }, "halfway")?
+    y.refuses(.SkipOne, "nothing to skip")?
+    y.asks(.Stage { paths: ["m.txt"] }, ["m.txt"])?
+    let _ = y.agrees(.GiveUp, [])?
+    make_sure(y.all()? == before, "giving up didn't bring everything back")?
+    // Each side, and both.
+    for (whose, text) in [(gush.core.GitWhose.Mine, "top\nours\nend\n"), (.Theirs, "top\ntheirs\nend\n"), (.Both, "top\nours\ntheirs\nend\n")] {
+        y.stops(.Merge { with: "m" }, .Merge)?
+        let _ = y.does(.Take { path: "m.txt", whose })?
+        make_sure(y.read("m.txt") == text && y.blob(":m.txt") == text, "taking $whose gave ${y.read("m.txt")}")?
+        let undo = y.does(.GoOn)?
+        make_sure(y.git(["log", "-1", "--format=%B"])?.trim() == "Merge branch 'm'" && y.git(["rev-list", "--parents", "-1", "HEAD"])?.split(" ").len() == 3, "the merge was finished wrong: ${y.git(["log", "-1", "--format=%B"])?}")?
+        let _ = y.does(.PutBack { undo })?
+        make_sure(y.all()? == before, "the finished merge didn't go back")?
+    }
+    // By hand: someone's own words aren't thrown away without asking.
+    y.stops(.Merge { with: "m" }, .Merge)?
+    y.write("m.txt", "top\nboth of us\nend\n")?
+    y.asks(.Take { path: "m.txt", whose: .Mine }, ["m.txt"])?
+    let _ = y.does(.Stage { paths: ["m.txt"] })?
+    let _ = y.does(.Commit { title: "Together", text: "", amend: false })?
+    make_sure(y.git(["log", "-1", "--format=%s"])? == "Together" && y.look()?.halfway is .None, "the merge wasn't finished by a commit")?
+    y.refuses(.Merge { with: "m" }, "nothing to merge")?
+    // One side deleted it.
+    let _ = y.git(["switch", "-q", "-c", "del"])?
+    let _ = y.git(["rm", "-q", "m.txt"])?
+    let _ = y.commit("Without m", [])?
+    let _ = y.git(["switch", "-q", "main"])?
+    let _ = y.commit("Changed m", [("m.txt", "other\n")])?
+    y.stops(.Merge { with: "del" }, .Merge)?
+    make_sure(y.lines(.Work, "m.txt")?.note.contains("the other side deleted"), "the note was ${y.lines(.Work, "m.txt")?.note}")?
+    y.refuses(.Take { path: "m.txt", whose: .Both }, "deleted this file")?
+    let _ = y.does(.Take { path: "m.txt", whose: .Theirs })?
+    make_sure(y.read("m.txt") == "(nothing)", "the deleted file is still there")?
+    let _ = y.does(.GoOn)?
+    y.is_clean()?
+
+    // A rebase, where "mine" is what I committed, and not what git calls ours.
+    y.clash("r")?
+    let _ = y.git(["switch", "-q", "r"])?
+    before = y.all()?
+    y.stops(.Rebase { onto: "main" }, .Rebase)?
+    l = y.lines(.Work, "r.txt")?
+    let now = y.look()?
+    make_sure(now.halfway is .Some(h) && h.with == "main" && h.step == 1 && h.steps == 2 && now.branch.is_empty(), "the rebase was ${now.halfway}")?
+    let _ = y.agrees(.GiveUp, [])?
+    make_sure(y.all()? == before, "giving the rebase up didn't bring everything back")?
+    y.stops(.Rebase { onto: "main" }, .Rebase)?
+    let _ = y.does(.Take { path: "r.txt", whose: .Mine })?
+    make_sure(y.read("r.txt") == "top\ntheirs\nend\n", "mine in a rebase was ${y.read("r.txt")}")?
+    let undo = y.does(.GoOn)?
+    make_sure(y.git(["branch", "--show-current"])? == "r" && y.git(["log", "--format=%s", "main..r"])? == "More r\nTheirs r" && y.look()?.halfway is .None, "the rebase came out wrong")?
+    let _ = y.does(.PutBack { undo })?
+    make_sure(y.all()? == before, "the rebase didn't go back")?
+    y.stops(.Rebase { onto: "main" }, .Rebase)?
+    let _ = y.agrees(.SkipOne, ["Theirs r"])?
+    make_sure(y.git(["log", "--format=%s", "main..r"])? == "More r", "skipping went wrong")?
+    // Ones that are on the server are asked about.
+    let _ = y.does(.Push { branch: "", over: false })?
+    let _ = y.git(["switch", "-q", "main"])?
+    let _ = y.commit("Newer", [("newer.txt", "1\n")])?
+    let _ = y.git(["switch", "-q", "r"])?
+    let _ = y.agrees(.Rebase { onto: "main" }, ["More r"])?
+    let _ = y.git(["switch", "-q", "main"])?
+
+    // One commit more, and one undone.
+    let _ = y.does(.Pick { id: y.git(["rev-parse", "r"])? })?
+    make_sure(y.git(["log", "-1", "--format=%s"])? == "More r" && y.read("more r.txt") == "1\n", "the copied commit came out wrong")?
+    y.refuses(.Pick { id: y.git(["rev-parse", "r"])? }, "already here")?
+    let _ = y.does(.Revert { id: y.git(["rev-parse", "HEAD"])? })?
+    make_sure(y.git(["log", "-1", "--format=%s"])? == "Revert \"More r\"" && y.read("more r.txt") == "(nothing)", "undoing a commit came out wrong")?
+    y.clash("p")?
+    before = y.all()?
+    y.stops(.Pick { id: y.git(["rev-parse", "p~1"])? }, .Pick)?
+    let _ = y.does(.Take { path: "p.txt", whose: .Theirs })?
+    undo = y.does(.GoOn)?
+    make_sure(y.git(["log", "-1", "--format=%s"])? == "Theirs p", "the copied commit wasn't finished")?
+    let _ = y.does(.PutBack { undo })?
+    make_sure(y.all()? == before, "the copied commit didn't go back")?
+    y.stops(.Revert { id: y.git(["rev-parse", "main~1"])? }, .Revert)?
+    let _ = y.agrees(.GiveUp, [])?
+    // A merge is undone as a whole.
+    let _ = y.git(["merge", "-q", "--no-edit", "-X", "ours", "p"])?
+    let _ = y.does(.Revert { id: y.git(["rev-parse", "HEAD"])? })?
+    make_sure(y.read("more p.txt") == "(nothing)", "the merge wasn't undone")?
+    y.is_clean()?
+}
+
+fn put_backs(mut y: Yard) needs { Everything } fails { Wrong } {
+    // Files that aren't in the way stay changed, staged and not.
+    let _ = y.git(["branch", "ahead"])?
+    let _ = y.git(["switch", "-q", "ahead"])?
+    let _ = y.commit("Ahead", [("ahead.txt", "1\n"), ("note.txt", "ahead\n")])?
+    let _ = y.git(["switch", "-q", "main"])?
+    y.write("win.txt", "changed\n")?
+    y.write("mine.txt", "staged\n")?
+    let _ = y.git(["add", "mine.txt"])?
+    y.write("brand new.txt", "x")?
+    let before = y.all()?
+    let undo = y.does(.Merge { with: "ahead" })?
+    make_sure(y.read("ahead.txt") == "1\n", "the merge did nothing")?
+    let _ = y.does(.PutBack { undo })?
+    make_sure(y.all()? == before, "the merge didn't go back exactly")?
+    // Work done since on a file it would have to touch: nothing happens.
+    undo = y.does(.Merge { with: "ahead" })?
+    y.write("note.txt", "my own\n")?
+    y.refuses(.PutBack { undo: undo.clone() }, "Your changes to note.txt would be overwritten")?
+    let _ = y.git(["checkout", "-q", "--", "note.txt"])?
+    // A commit since: it's too late.
+    let _ = y.git(["commit", "-q", "-m", "Since"])?
+    y.refuses(.PutBack { undo }, "Something else happened")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+    let _ = y.git(["clean", "-fdq"])?
+    // An agent works here: whatever changes its files is asked about first, and plain things aren't.
+    y.w.say("t1", "m1", "count 1500 20")
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while !y.w.entries.any({ e => e.what is .Sent { .. } }) && std.sys.Clock.now() < until { y.w.look(SECOND / 20) }
+    let says = y.said(.Switch { to: "side" }, false)?
+    make_sure(says is .Sure { warn, .. } && warn.says.contains("agent is working"), "with an agent at work: $says")?
+    let _ = y.does(.Branch { name: "plain", at: "", go: false })?
+    y.w.client.order(.Stop { thread: "t1" })
+    y.is_clean()?
+    // And an agent can't use this itself: it has git.
+    let .Some(contact) = gush.link.read_contact(y.p.data) else { fail Wrong { what: "the engine left no contact file" } }
+    let c = gush.link.Client.new(y.p.data) catch { std.sys.IoError { .. } => fail Wrong { what: "no poller" } }
+    defer c.close()
+    c.comes_from("t1.${std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(contact.key), std.bytes.of_str("t1")))}")
+    until = std.sys.Clock.now() + 10 * SECOND
+    while c.engine_level() == 0 && std.sys.Clock.now() < until { let _ = c.wait(SECOND / 50) }
+    c.ask(.Git { thread: "t1", ask: .Look { had: "" } })
+    while std.sys.Clock.now() < until {
+        for m in c.wait(SECOND / 50) {
+            make_sure(!(m is .Git { .. }), "an agent got an answer")?
+            if m is .Problem { text, .. } && text.contains("Only a person") { return }
+        }
+    }
+    fail Wrong { what: "an agent wasn't told that this isn't for it" }
+}

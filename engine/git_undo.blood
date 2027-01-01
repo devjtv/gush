@@ -1,0 +1,209 @@
+/// How things were before something big, so it can be put back. It's kept in Gush's own folder and never in the repository. The commits
+/// themselves stay with git, which keeps ones that hang on nothing for two weeks at least, unless someone tells it not to.
+namespace gush.engine
+
+@derive(Eq, std.Show, std.Json)
+struct KeptRef { name: str, was: str, now: str = "" }
+
+@derive(Copy, Eq, std.Show, std.Json)
+enum KeptKind { Moved, Amended, Switched, Deleted, Dropped }
+
+/// `heads` are branches: all of them before, and only those that changed once it's kept. An empty `was` is for one that was made.
+@derive(Eq, std.Show, std.Json)
+struct GitKept {
+    kind: KeptKind = .Moved
+    dir: str = ""
+    branch: str = ""
+    head: str = ""
+    branch_now: str = ""
+    head_now: str = ""
+    heads: Vec<KeptRef> = []
+    /// A deleted branch's own settings, such as where it's pushed to.
+    settings: Vec<KeptRef> = []
+    stashes: Vec<gush.core.GitStash> = []
+}
+
+/// How many are kept.
+const MOST_KEPT: u64 = 50
+const MOVED_ON: str = "Something else happened here since, so this can't be put back any more."
+
+fn can_go_back(act: gush.core.GitAct) -> bool {
+    match act { .Merge { .. } | .Rebase { .. } | .Pick { .. } | .Revert { .. } | .Pull | .Switch { .. } | .DeleteBranch { .. } | .DropStash { .. } => true, .Commit { amend, .. } => amend, _ => false }
+}
+
+priv fn GitPlace.heads(g: GitPlace) -> Vec<KeptRef> needs { std.sys.Process, std.sys.Fs } { [KeptRef { name: r.name.clone(), was: r.id.clone() } for r in g.names().names.refs if r.kind is .Branch] }
+
+fn GitPlace.standing(g: GitPlace) -> GitKept needs { std.sys.Process, std.sys.Fs } {
+    let k = GitKept { dir: g.dir.clone(), branch: g.branch(), head: g.head.clone(), heads: g.heads() }
+    if g.job.ask is .Do { act: .DeleteBranch { name }, .. } {
+        k.kind = .Deleted
+        for part in g.ask(["config", "--local", "-z", "--get-regexp", "^branch\\."]).out.split("\u{0}") {
+            let at = part.find("\n") ?? continue
+            if part.starts_with("branch.$name.") { k.settings.push(KeptRef { name: part[0..at].clone(), was: part[at + 1..].clone() }) }
+        }
+    }
+    if g.job.ask is .Do { act: .DropStash { .. }, .. } { k.kind = .Dropped; k.stashes = g.stashes() }
+    if g.job.ask is .Do { act: .Switch { .. }, .. } { k.kind = .Switched }
+    if g.job.ask is .Do { act: .Commit { .. }, .. } { k.kind = .Amended }
+    k
+}
+
+priv fn GitPlace.shelf(g: GitPlace) -> str { gush.link.join(gush.link.private_folder(g.job.data), "git-undo") }
+
+priv fn GitPlace.halfway_file(g: GitPlace) -> str { gush.link.join(g.shelf(), "halfway-${gush.core.git_mark(std.bytes.of_str(g.dir))}.json") }
+
+priv fn GitPlace.put_down(g: GitPlace, file: str, k: GitKept) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(g.shelf()) ?? ()
+    (try std.sys.Fs.write_atomic(file, std.bytes.of_str(std.json.encode(k)))).is_ok()
+}
+
+priv fn pick_kept(file: str) -> Option<GitKept> needs { std.sys.Fs } {
+    let b = std.sys.Fs.read_regular_bounded(file, MOST_BYTES) ?? return .None
+    (try std.json.decode<GitKept>(std.text.from_utf8_lossy(b.view_of()))).ok()
+}
+
+fn GitPlace.keep_halfway(g: GitPlace, k: GitKept) needs { std.sys.Fs } { let _ = g.put_down(g.halfway_file(), k) }
+
+/// What was kept when this stopped, if it's still about the same one and not about another that someone began in a terminal.
+fn GitPlace.take_halfway(g: GitPlace) -> Option<GitKept> needs { std.sys.Fs } {
+    let .Some(k) = pick_kept(g.halfway_file()) else { return .None }
+    std.sys.Fs.remove(g.halfway_file()) ?? ()
+    let from = g.note("rebase-merge/orig-head")
+    if from.is_empty() { from = g.note("rebase-apply/orig-head") }
+    if from.is_empty() { from = g.head.clone() }
+    if k.head == from { .Some(k) } else { .None }
+}
+
+/// Keeps what was before, next to how it is now. Empty when nothing changed after all.
+fn GitPlace.keep(g: GitPlace, before: GitKept, act: gush.core.GitAct) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let k = before.clone()
+    k.branch_now = g.branch()
+    k.head_now = g.ask(["rev-parse", "--verify", "-q", "HEAD"]).out.trim().clone()
+    let now = g.heads()
+    let changed: Vec<KeptRef> = []
+    for h in before.heads {
+        let is = now.find_index({ n => n.name == h.name })
+        let id = if is is .Some(i) { now[i].was.clone() } else { "" }
+        if id != h.was { changed.push(KeptRef { name: h.name.clone(), was: h.was.clone(), now: id }) }
+    }
+    for n in now { if !before.heads.any({ h => h.name == n.name }) { changed.push(KeptRef { name: n.name.clone(), was: "", now: n.was.clone() }) } }
+    k.heads = changed
+    if act is .DropStash { id } {
+        if g.stashes().any({ s => s.id == id }) { return "" }
+        k.stashes.retain({ s => s.id == id })
+    }
+    if k.branch == k.branch_now && k.head == k.head_now && k.heads.is_empty() && k.stashes.is_empty() { return "" }
+    let id = "${(std.sys.Clock.wall().ns / 1_000_000).to_u64()}-${g.job.number}"
+    if !g.put_down(gush.link.join(g.shelf(), "$id.json"), k) { return "" }
+    g.tidy()
+    id
+}
+
+priv fn GitPlace.tidy(g: GitPlace) needs { std.sys.Fs } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(g.shelf()) ?? [] if e.name.ends_with(".json") && !e.name.starts_with("halfway-")]
+    if names.len() <= MOST_KEPT { return }
+    // They begin with the time.
+    names.sort()
+    for i in 0..names.len() - MOST_KEPT { std.sys.Fs.remove(gush.link.join(g.shelf(), names[i])) ?? () }
+}
+
+priv fn is_undo_id(id: str) -> bool { !id.is_empty() && id.len() < 40 && std.bytes.of_str(id).all({ b => b == '-' || (b >= '0' && b <= '9') }) }
+
+fn GitPlace.put_back(g: GitPlace, id: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if !is_undo_id(id) { return "This can't be put back." }
+    let file = gush.link.join(g.shelf(), "$id.json")
+    let .Some(k) = pick_kept(file) else { return "This was put back already, or it was too long ago." }
+    if !gush.core.same_folder(k.dir, g.dir) { return "That was in another folder." }
+    let why = match k.kind {
+        .Dropped => g.back_stash(k),
+        .Deleted => g.back_branch(k),
+        .Switched => g.back_switch(k),
+        .Moved | .Amended => g.back_moved(k),
+    }
+    if why.is_empty() { std.sys.Fs.remove(file) ?? () }
+    why
+}
+
+/// Commits can be gone when someone cleaned up by hand.
+priv fn GitPlace.has_commit(g: GitPlace, id: str) -> bool needs { std.sys.Process, std.sys.Fs } { gush.core.is_commit_id(id) && g.ask(["cat-file", "-e", "$id^{commit}"]).ok }
+
+const COMMITS_GONE: str = "Git has thrown those commits away since, so this can't be put back any more."
+
+priv fn GitPlace.back_stash(g: GitPlace, k: GitKept) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if k.stashes.is_empty() { return MOVED_ON }
+    let s = k.stashes[0].clone()
+    if g.stashes().any({ o => o.id == s.id }) { return "This stash is in the list already." }
+    if !g.has_commit(s.id) { return COMMITS_GONE }
+    // Git's own words for it, so it looks the same again.
+    let says = if s.says.is_empty() { g.ask(["log", "-1", "--no-walk", "--format=%s", "--end-of-options", s.id.clone()]).out.trim().clone() } else { "On ${if s.on.is_empty() { "(no branch)" } else { s.on.clone() }}: ${s.says}" }
+    let done = g.act(["stash", "store", "--message=$says", s.id], WORK_NS)
+    if done.ok { "" } else { gush.core.git_words(done.err, done.out) }
+}
+
+priv fn GitPlace.back_branch(g: GitPlace, k: GitKept) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if k.heads.is_empty() { return MOVED_ON }
+    let h = k.heads[0].clone()
+    if g.heads().any({ o => o.name == h.name }) { return "There's a new branch called ${h.name}, so the old one can't come back." }
+    if !g.has_commit(h.was) { return COMMITS_GONE }
+    let done = g.act(["branch", "-q", "--no-track", "--end-of-options", h.name, h.was], WORK_NS)
+    if !done.ok { return gush.core.git_words(done.err, done.out) }
+    for s in k.settings { let _ = g.act(["config", "--local", "--add", s.name.clone(), s.was.clone()], WORK_NS) }
+    ""
+}
+
+/// Whether everything is still as it was right after.
+priv fn GitPlace.moved_on(g: GitPlace, k: GitKept) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if g.halfway() is .Some(_) || g.head != k.head_now || g.branch() != k.branch_now { return true }
+    let now = g.heads()
+    k.heads.any({ h => !now.any({ n => n.name == h.name && n.was == h.now }) })
+}
+
+priv fn GitPlace.back_switch(g: GitPlace, k: GitKept) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if g.moved_on(k) || (!k.branch.is_empty() && !g.heads().any({ h => h.name == k.branch && h.was == k.head })) { return MOVED_ON }
+    let args: Vec<str> = ["switch", "-q"]
+    for a in if k.branch.is_empty() { ["--detach", "--end-of-options", k.head.clone()] } else { ["--no-guess", "--end-of-options", k.branch.clone()] } { args.push(a.clone()) }
+    let done = in_words(run_git(g.root, g.job.env, args, COMMIT_NS, MOST_BYTES, true))
+    if !done.ok { return gush.core.git_words(done.err, done.out) }
+    // A server's branch got one here when it was switched to. It has nothing of its own yet.
+    for h in k.heads { if h.was.is_empty() && !h.now.is_empty() { let _ = g.act(["branch", "-q", "-D", "--end-of-options", h.name.clone()], WORK_NS) } }
+    ""
+}
+
+/// Goes back to the commit from before. Files that someone changed stay that way, and when that can't be, nothing happens.
+priv fn GitPlace.back_moved(g: GitPlace, k: GitKept) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if g.moved_on(k) { return MOVED_ON }
+    if !g.has_commit(k.head) || k.heads.any({ h => !h.was.is_empty() && !g.has_commit(h.was) }) { return COMMITS_GONE }
+    // After a changed commit everything that's in it is staged again, so no file has to move.
+    let files = !(k.kind is .Amended) && k.head != k.head_now
+    if files {
+        // Git compares with when it last looked, and would take a file that was only touched for a changed one.
+        let _ = g.act(["update-index", "-q", "--refresh"], WORK_NS)
+        let done = g.act(["read-tree", "-m", "-u", k.head_now.clone(), k.head.clone()], WORK_NS)
+        if !done.ok { return gush.core.git_words(done.err, done.out) }
+    }
+    if k.head != k.head_now {
+        let done = g.act(["update-ref", "-m", "gush: put back", "HEAD", k.head.clone(), k.head_now.clone()], WORK_NS)
+        if !done.ok {
+            if files { let _ = g.act(["read-tree", "-m", "-u", k.head.clone(), k.head_now.clone()], WORK_NS) }
+            return MOVED_ON
+        }
+    }
+    for h in k.heads { if h.name != k.branch && !h.was.is_empty() && !h.now.is_empty() { let _ = g.act(["update-ref", "-m", "gush: put back", "refs/heads/${h.name}", h.was.clone(), h.now.clone()], WORK_NS) } }
+    ""
+}
+
+// What a yes to pushing over others was about
+
+priv fn GitPlace.push_file(g: GitPlace, t: PushTarget) -> str { gush.link.join(g.shelf(), "push-${gush.core.git_mark(std.bytes.of_str("${g.common}\n${t.remote}\n${t.there}"))}") }
+
+fn GitPlace.remember_push(g: GitPlace, t: PushTarget) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(g.shelf()) ?? ()
+    std.sys.Fs.write_atomic(g.push_file(t), std.bytes.of_str(t.known)) ?? ()
+}
+
+fn GitPlace.take_push(g: GitPlace, t: PushTarget) -> Option<str> needs { std.sys.Fs } {
+    let b = std.sys.Fs.read_regular_bounded(g.push_file(t), 200) ?? return .None
+    std.sys.Fs.remove(g.push_file(t)) ?? ()
+    let id = std.text.from_utf8_lossy(b.view_of())
+    if gush.core.is_commit_id(id) { .Some(id) } else { .None }
+}

@@ -1,0 +1,366 @@
+/// What the Git screen asks the engine and does with the answers. Nothing here draws, so it's tested without git. Nothing is asked for
+/// that isn't on screen.
+namespace gush
+
+/// Engines from before this only know `Repo`, and then the older, smaller tab is there.
+pub const GIT_FROM: u64 = 25
+
+/// How long after something changed before looking, how often to look by itself, and when an answer isn't coming any more.
+priv const GIT_SETTLE_MS: u64 = 500
+priv const GIT_EACH_MS: u64 = 4_000
+priv const GIT_LOST_MS: u64 = 40_000
+/// How long after the last letter a search begins.
+priv const GIT_TYPE_MS: u64 = 250
+const GIT_PAGE: u64 = 300
+/// The small tab shows as many commits.
+priv const OWN_MOST: u64 = 8
+
+/// Whether the engine that has this thread knows all of git.
+pub fn State.knows_git(s: State, thread: u64) -> bool {
+    let on = s.threads[thread].computer
+    s.live && !s.threads[thread].id.is_empty() && (if on == 0 { !s.engine_old } else { s.far[on - 1].ready && s.far[on - 1].level >= GIT_FROM })
+}
+
+fn State.git_in(mut s: State, thread: u64) -> u64 {
+    s.git_of(thread) ?? { s.gits.push(GitView { thread, graph: gush.core.Graph.new("", [], false), own_graph: gush.core.Graph.new("", [], false) }); s.gits.len() - 1 }
+}
+
+/// The whole screen of a thread's folder, or the small tab.
+pub fn State.shows_git(s: State, thread: u64) -> bool {
+    if s.page != .Threads || s.panes.is_empty() { return false }
+    s.panes.contains(gush.core.part_of(thread, .Git)) || s.panes.contains(gush.core.part_of(thread, .Changes)) || s.side_open && s.tab == .Changes && s.shown() == thread
+}
+
+priv fn State.ask_git(mut s: State, thread: u64, move ask: gush.core.GitAsk) { s.ask_on(s.threads[thread].computer, .Git { thread: s.threads[thread].id.clone(), ask }) }
+
+priv fn since(now: u64, then: u64) -> u64 { now - std.num.min(now, then) }
+
+/// Asks for what's on screen and may be out of date.
+pub fn State.look_at_git(mut s: State) {
+    if s.page != .Threads { return }
+    for at in s.threads_on() {
+        if !s.knows_git(at) { continue }
+        let i = s.git_in(at)
+        let seen = s.shows_git(at)
+        let waited = since(s.now_ms, s.gits[i].asked_ms)
+        if s.gits[i].looking && waited > GIT_LOST_MS { s.gits[i].looking = false }
+        let due = !s.gits[i].known || s.threads[at].repo.stale && waited > GIT_SETTLE_MS || seen && waited > std.num.max(GIT_EACH_MS, s.gits[i].took_ms * 8)
+        if !s.gits[i].looking && s.gits[i].doing.is_empty() && due {
+            s.gits[i].looking = true
+            s.gits[i].asked_ms = s.now_ms
+            s.threads[at].repo.stale = false
+            s.ask_git(at, .Look { had: s.gits[i].look.mark.clone() })
+        }
+        if seen && s.gits[i].known && s.gits[i].look.git { s.look_at_history(at, i) }
+    }
+}
+
+/// The first page when commits came or went, and the next when someone is near the end of what's there.
+priv fn State.look_at_history(mut s: State, at: u64, i: u64) {
+    let g = s.gits[i]
+    if g.paging && since(s.now_ms, g.paged_ms) < GIT_LOST_MS { return }
+    let typed = g.find != g.found.words
+    if typed && since(s.now_ms, g.typed_ms) < GIT_TYPE_MS { return }
+    let fresh = typed || g.look.history_mark != g.page_mark
+    if !fresh && !(g.more && s.near_git_end(g)) { return }
+    let find = gush.core.GitFind { words: g.find.trim().clone() }
+    let from = if fresh { 0 } else { g.commits.len() }
+    // What someone had already scrolled to stays there.
+    let most = if fresh && !typed { std.num.min(3000, std.num.max(GIT_PAGE, g.commits.len())) } else { GIT_PAGE }
+    s.gits[i].paging = true
+    s.gits[i].paged_ms = s.now_ms
+    s.gits[i].asked_mark = s.gits[i].look.history_mark.clone()
+    s.ask_git(at, .History { from, most, find })
+}
+
+/// How soon to listen for git, when someone waits for it.
+pub fn State.git_soon(s: State) -> Option<u64> {
+    let soon: Option<u64> = .None
+    for g in s.gits {
+        if !s.shows_git(g.thread) { continue }
+        if g.find != g.found.words || g.paging || !g.doing.is_empty() || !g.waits.is_empty() { return .Some(30) }
+        if g.looking { soon = .Some(if g.known { 150 } else { 30 }) }
+    }
+    soon
+}
+
+pub fn State.hear_git(mut s: State, at: u64, says: gush.core.GitSays) {
+    let i = s.git_in(at)
+    match says {
+        .Looked { look } => {
+            // The engine sends one by itself after it did something. That says nothing about how long a look takes.
+            if s.gits[i].looking { s.gits[i].took_ms = since(s.now_ms, s.gits[i].asked_ms) }
+            s.gits[i].looking = false
+            s.gits[i].known = true
+            if !look.same { s.take_git(at, i, look) }
+        }
+        .Page { page, find } => s.take_page(i, page, find)
+        .Detail { detail } => if s.gits[i].wants(detail.id) { s.gits[i].detail = .Some(detail.clone()) }
+        .Lines { of, path, lines } => {
+            let key = git_key(of, path)
+            s.gits[i].waits.retain({ k => k != key })
+            // Another commit may have been picked since.
+            if of is .Commit { id } && !s.gits[i].wants(id) { return }
+            let new = git_shown(of, path, lines)
+            if s.gits[i].shown.find_index({ x => x.of == of && x.path == path }) is .Some(n) { s.gits[i].shown[n] = new } else { s.gits[i].shown.push(new) }
+        }
+        .Sure { act, warn } => { s.gits[i].doing = ""; s.gits[i].sure = .Some((act.clone(), warn.clone())) }
+        .Done { act, problem, undo } => s.git_done(at, i, act, problem, undo)
+    }
+    s.changed = true
+}
+
+priv fn GitView.wants(g: GitView, id: str) -> bool { g.pick is .Commit { id: picked } && (picked.starts_with(id) || id.starts_with(picked)) }
+
+priv fn State.take_git(mut s: State, at: u64, i: u64, look: gush.core.GitLook) {
+    let had = s.gits[i].look.clone()
+    s.gits[i].look = look.clone()
+    // The counts beside a chat's name and the marks in its files come from here too.
+    let files: Vec<gush.core.Changed> = []
+    for f in look.files {
+        let one = (if f.work is .Some(w) { w.clone() } else if f.staged is .Some(x) { x.clone() } else { continue })
+        if f.work is .Some(_) && f.staged is .Some(x) { one.added += x.added; one.removed += x.removed; if x.kind is .New { one.kind = .New } }
+        files.push(one)
+    }
+    let ahead = if look.refs.find_index({ r => r.kind is .Branch && r.name == look.branch }) is .Some(n) { look.refs[n].ahead } else { 0 }
+    let was = s.threads[at].repo.stale
+    s.hear_repo(at, .Looked { look: gush.core.RepoLook { git: look.git, why: look.why.clone(), branch: if look.branch.is_empty() { "No branch" } else { look.branch.clone() }, files, more: look.more, unpushed: ahead, can_push: !look.remotes.is_empty() } })
+    s.threads[at].repo.stale = was
+    if had.head != look.head || had.files.is_empty() != look.files.is_empty() || had.refs != look.refs { s.gits[i].draw_graph() }
+    // It can have stopped in a terminal too, and then what to decide shows all the same. Once: who closes it wants it closed.
+    if had.halfway is .None && look.halfway is .Some(_) && s.gits[i].pick is .Nothing { s.gits[i].wants_work = true }
+    if s.gits[i].wants_work && look.files.any({ f => f.conflict }) { s.gits[i].pick = .Work; s.gits[i].wants_work = false }
+    if s.gits[i].pick is .Work && look.files.is_empty() { s.gits[i].pick = .Nothing }
+    // What's open shows the files as they are now. Those that aren't changed any more go.
+    s.gits[i].shown.retain({ x => x.of is .Commit { .. } || look.files.any({ f => f.path == x.path && (if x.of is .Staged { f.staged is .Some(_) } else { f.work is .Some(_) }) }) })
+    for f in look.files {
+        for (of, now) in [(gush.core.GitOf.Work, f.work.clone()), (.Staged, f.staged.clone())] {
+            if now is .None || !s.gits[i].open.contains(git_key(of, f.path)) { continue }
+            s.ask_git_lines(i, of, f.path)
+        }
+    }
+}
+
+fn State.ask_git_lines(mut s: State, i: u64, of: gush.core.GitOf, path: str) {
+    let key = git_key(of, path)
+    if s.gits[i].waits.contains(key) || !s.live { return }
+    s.gits[i].waits.push(key)
+    s.ask_git(s.gits[i].thread, .Lines { of: of.clone(), path: path.clone() })
+}
+
+priv fn State.take_page(mut s: State, i: u64, page: gush.core.GitPage, find: gush.core.GitFind) {
+    s.gits[i].paging = false
+    // Something else was typed since.
+    if find.words != s.gits[i].find.trim() { return }
+    if page.from > 0 && (page.mark != s.gits[i].page_mark || page.from != s.gits[i].commits.len()) { s.gits[i].page_mark = ""; return }
+    s.gits[i].found = gush.core.GitFind { words: s.gits[i].find.clone() }
+    s.gits[i].more = page.more
+    s.gits[i].page_mark = if page.mark.is_empty() { s.gits[i].asked_mark.clone() } else { page.mark.clone() }
+    if page.from == 0 {
+        s.gits[i].commits = page.commits.clone()
+        s.gits[i].draw_graph()
+        return
+    }
+    for c in page.commits { s.gits[i].commits.push(c.clone()) }
+    let more = if s.gits[i].found.words.trim().is_empty() { page.commits.clone() } else { alone(page.commits) }
+    s.gits[i].graph.add(more)
+    if s.gits[i].found.words.trim().is_empty() { s.gits[i].know_refs() } else { for r in mut s.gits[i].graph.rows { r.color = PLAIN_LINE } }
+}
+
+fn GitView.know_refs(mut g: GitView) {
+    let skip = g.graph.rows.len() - std.num.min(g.graph.rows.len(), g.commits.len())
+    let named = std.Set.new<str>()
+    for r in g.look.refs { named.insert(r.id.clone()) }
+    g.ref_lines = [(g.commits[i].id.clone(), g.graph.rows[i + skip].color, g.graph.rows[i + skip].line) for i in 0..g.graph.rows.len() - skip if named.contains(g.commits[i].id)]
+}
+
+/// Commits that were found have nothing between them, so they get no lines.
+priv fn alone(all: Vec<gush.core.GitCommit>) -> Vec<gush.core.GitCommit> {
+    let out = all.clone()
+    for c in mut out { c.parents = [] }
+    out
+}
+
+/// Draws the lines anew, for the whole graph and for the branch that's checked out.
+fn GitView.draw_graph(mut g: GitView) {
+    let searching = !g.found.words.trim().is_empty()
+    g.graph = gush.core.Graph.new(if searching { "" } else { g.look.head.clone() }, if searching { [] } else { g.look.refs.clone() }, !searching && !g.look.files.is_empty())
+    g.graph.add(if searching { alone(g.commits) } else { g.commits.clone() })
+    if searching { for r in mut g.graph.rows { r.color = PLAIN_LINE }; return }
+    g.know_refs()
+    g.own = []
+    let next = g.look.head.clone()
+    for c in g.commits {
+        if g.own.len() >= OWN_MOST { break }
+        if c.id != next { continue }
+        let mine = c.clone()
+        mine.parents.truncate(1)
+        next = if mine.parents.is_empty() { "" } else { mine.parents[0].clone() }
+        g.own.push(mine)
+    }
+    g.own_graph = gush.core.Graph.new(g.look.head, g.look.refs, false)
+    g.own_graph.add(g.own.clone())
+}
+
+// What people do
+
+pub fn State.git_pick(mut s: State, thread: u64, pick: GitPick) {
+    let i = s.git_in(thread)
+    if s.gits[i].pick == pick { s.gits[i].pick = .Nothing; return }
+    s.gits[i].pick = pick.clone()
+    if pick is .Commit { id } && s.live {
+        s.gits[i].detail = .None
+        s.gits[i].shown.retain({ x => !(x.of is .Commit { .. }) })
+        s.gits[i].open.retain({ k => !k.starts_with("c/") })
+        s.ask_git(thread, .Detail { id: id.clone() })
+    }
+}
+
+pub fn State.git_open(mut s: State, thread: u64, of: gush.core.GitOf, path: str) {
+    let i = s.git_in(thread)
+    let key = git_key(of, path)
+    s.gits[i].open = flipped(s.gits[i].open, key)
+    if s.gits[i].open.contains(key) && !s.gits[i].shown.any({ x => x.of == of && x.path == path }) { s.ask_git_lines(i, of, path) }
+}
+
+/// Starts something. Only one thing goes on at a time, since git itself allows no more.
+pub fn State.git_do(mut s: State, thread: u64, act: gush.core.GitAct, sure: bool) {
+    let i = s.git_in(thread)
+    if !s.gits[i].doing.is_empty() || !s.live { return }
+    s.gits[i].sure = .None
+    s.gits[i].problem = ""
+    s.gits[i].doing = doing_said(act)
+    // What the last one said is old now, and it could be over the button for the next.
+    s.close_toast("git-$thread")
+    s.ask_git(thread, .Do { act: act.clone(), sure })
+}
+
+pub fn State.git_commit_now(mut s: State, thread: u64) {
+    let i = s.git_in(thread)
+    let g = s.gits[i].clone()
+    let title = g.title.trim().clone()
+    if title.is_empty() && !g.amend { s.gits[i].problem = "Say in a few words what changed."; return }
+    if !g.look.files.any({ f => f.staged is .Some(_) }) && !g.amend {
+        // Nothing was staged, so the button says "Commit all": stage everything first, and commit when that's done.
+        s.gits[i].then_commit = true
+        s.git_do(thread, .Stage { paths: [f.path.clone() for f in g.look.files] }, false)
+        return
+    }
+    s.git_do(thread, .Commit { title, text: g.text.trim().clone(), amend: g.amend }, false)
+}
+
+priv fn State.git_done(mut s: State, at: u64, i: u64, act: gush.core.GitAct, problem: str, undo: str) {
+    s.gits[i].doing = ""
+    s.gits[i].problem = problem.clone()
+    s.threads[at].repo.stale = true
+    let then = s.gits[i].then_commit && act is .Stage { .. }
+    s.gits[i].then_commit = false
+    // It may have stopped halfway, and then what to decide is among the changed files.
+    if !problem.is_empty() { if act is .Merge { .. } | .Rebase { .. } | .Pick { .. } | .Revert { .. } | .Pull | .Unstash { .. } { s.gits[i].wants_work = true }; return }
+    if then { s.git_do(at, .Commit { title: s.gits[i].title.trim().clone(), text: s.gits[i].text.trim().clone(), amend: s.gits[i].amend }, false); return }
+    if act is .Commit { .. } {
+        s.gits[i].title = ""
+        s.gits[i].text = ""
+        s.gits[i].amend = false
+        if s.settings.push_after_commit && !s.gits[i].look.remotes.is_empty() { s.git_do(at, .Push { branch: s.gits[i].look.branch.clone(), over: false }, false) }
+    }
+    let says = done_said(act)
+    if says.is_empty() { return }
+    let back: Vec<ToastButton> = if undo.is_empty() { [] } else { [ToastButton { says: "Put it back", does: .GitDo { thread: at, act: .PutBack { undo: undo.clone() } } }] }
+    s.toast(Toast { key: "git-$at", title: says, about: s.projects[s.threads[at].project].name.clone(), stays_ms: if undo.is_empty() { 4_000 } else { 12_000 }, buttons: back })
+}
+
+/// What's going on, for the button that started it.
+fn doing_said(act: gush.core.GitAct) -> str {
+    match act {
+        .Stage { .. } | .StageBlocks { .. } => "Staging", .Unstage { .. } | .UnstageBlocks { .. } => "Unstaging", .Discard { .. } | .DiscardBlocks { .. } => "Throwing away"
+        .Commit { .. } => "Committing", .Branch { .. } => "Making the branch", .RenameBranch { .. } => "Renaming", .DeleteBranch { .. } | .DeleteTag { .. } | .DropStash { .. } => "Deleting"
+        .Switch { .. } => "Switching", .Tag { .. } => "Making the tag", .Stash { .. } => "Stashing", .Unstash { .. } => "Bringing back", .Fetch => "Fetching", .Pull => "Pulling", .Push { .. } => "Pushing"
+        .Merge { .. } => "Merging", .Rebase { .. } => "Rebasing", .Pick { .. } => "Copying the commit", .Revert { .. } => "Reverting", .Take { .. } => "Solving"
+        .GoOn => "Going on", .SkipOne => "Skipping", .GiveUp => "Stopping", .PutBack { .. } => "Putting it back"
+    }
+}
+
+/// What to say when it worked, or nothing when it can be seen anyway.
+fn done_said(act: gush.core.GitAct) -> str {
+    match act {
+        .Merge { with } => "Merged $with", .Rebase { onto } => "Moved onto $onto", .Switch { to } => "Now on $to", .DeleteBranch { name } => "Deleted $name", .DeleteTag { name } => "Deleted $name"
+        .Pick { .. } => "Copied the commit here", .Revert { .. } => "Reverted the commit", .Stash { .. } => "Stashed your changes", .DropStash { .. } => "Deleted the stash"
+        .Push { branch, .. } => "Pushed $branch", .Pull => "Pulled", .PutBack { .. } => "It's as it was", _ => ""
+    }
+}
+
+/// The engine there is back. Whatever was asked before is lost.
+fn State.git_anew(mut s: State, computer: u64) {
+    let there = [t.computer == computer for t in s.threads]
+    for g in mut s.gits {
+        if g.thread >= there.len() || !there[g.thread] { continue }
+        g.looking = false
+        g.asked_ms = 0
+        g.paging = false
+        g.waits = []
+        if !g.doing.is_empty() { g.problem = "Gush lost touch with its engine before this was done. Look at the graph, then try again." }
+        g.doing = ""
+    }
+}
+
+// On screen
+
+/// The whole screen has its place to itself.
+fn State.git_alone(s: State) -> bool { s.page == .Threads && s.panes.len() == 1 && gush.core.kind_of(s.panes[0]) == .Git }
+
+/// Whether the right side is out. Its Git tab would say the same again beside the whole screen.
+pub fn State.side_is_out(s: State) -> bool { s.side_open && !(s.git_alone() && s.tab == .Changes) }
+
+/// The whole screen, in a tab of its own, or the one it's in already.
+pub fn State.git_whole(mut s: State, thread: u64) {
+    let part = gush.core.part_of(thread, .Git)
+    s.keep_board()
+    let key = s.projects[s.threads[thread].project].key()
+    let here = if s.board_at(s.board) is .Some(i) { s.boards[i].tab_with(part) is .Some(_) } else { false }
+    if !here { s.board = key }
+    let i = s.board_at(s.board) ?? { s.boards.push(gush.core.Board { project: s.board.clone() }); s.boards.len() - 1 }
+    if s.boards[i].tab_with(part) is .None { s.boards[i].new_tab(part) } else { s.boards[i].open(part) }
+    s.page = .Threads
+    s.fresh_tab = false
+    s.over = .None
+    s.show_board()
+}
+
+/// When something was committed: how long ago at first, then the day, and the month once that's a year back.
+fn git_when(now_ms: u64, at_ms: u64) -> str {
+    let gone = now_ms - std.num.min(now_ms, at_ms)
+    if gone < 7 * 86_400_000 { return gush.core.ago(gone) }
+    // Anyone can give a commit any date.
+    let d = std.time.utc(std.time.Timestamp { ns: std.num.min(at_ms, 9_000_000_000_000).to_i64() * 1_000_000 }).date
+    let day: u8 = d.day
+    if gone < 330 * 86_400_000 { "$day ${std.time.month_short(d.month)}" } else { "${std.time.month_short(d.month)} ${d.year}" }
+}
+
+/// What scrolls the graph.
+fn State.git_rows_id(s: State, g: GitView) -> Option<ui.Id> {
+    let at = s.beside_of(g.thread, .Git) ?? return .None
+    .Some(ui.Id.root().child("window").child("parts").child("panes").child("pane$at").child("body").child("git").child("graph").child("rows"))
+}
+
+/// The search field above the graph, when it's there in the part someone is in.
+fn State.git_field(s: State) -> Option<ui.Id> {
+    if s.focus >= s.panes.len() || gush.core.kind_of(s.panes[s.focus]) != .Git { return .None }
+    let i = s.git_of(s.thread_on(s.focus)) ?? return .None
+    if !s.gits[i].finding { return .None }
+    .Some(ui.Id.root().child("window").child("parts").child("panes").child("pane${s.focus}").child("body").child("git").child("graph").child("find").child("b").child("f"))
+}
+
+/// The first and last row that are near enough to the view to be drawn.
+fn State.git_near(s: State, g: GitView) -> (u64, u64) {
+    let (from, upto) = s.git_view(g)
+    let n = g.graph.rows.len()
+    (std.num.min(n, (std.num.max(0.0, from) / GIT_ROW).to_u64()), std.num.min(n, (std.num.max(0.0, upto) / GIT_ROW).to_u64() + 1))
+}
+
+priv fn State.git_view(s: State, g: GitView) -> (f32, f32) {
+    if s.git_rows_id(g) is .Some(id) { for x in s.file_sights { if x.id == id { return (x.at - x.high, x.at + 2.0 * x.high) } } }
+    (0.0, std.num.max(900.0, s.win_h) * 1.5)
+}
+
+priv fn State.near_git_end(s: State, g: GitView) -> bool { s.git_rows_id(g) is .Some(_) && s.git_view(g).1 + 20.0 * GIT_ROW > g.graph.rows.len().to_f32() * GIT_ROW }

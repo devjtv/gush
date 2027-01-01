@@ -134,7 +134,7 @@ pub fn State.move_fresh(mut s: State, computer: u64) {
 priv fn State.is_from(s: State, at: u64, m: gush.link.FromEngine) -> bool {
     let id = match m {
         .Entry { entry } => entry.thread.clone()
-        .Problem { thread, .. } | .Repo { thread, .. } | .Term { thread, .. } | .Picture { thread, .. } | .File { thread, .. } => thread.clone()
+        .Problem { thread, .. } | .Repo { thread, .. } | .Git { thread, .. } | .Term { thread, .. } | .Picture { thread, .. } | .File { thread, .. } => thread.clone()
         _ => return true
     }
     s.thread_called(id) is .Some(t) && s.threads[t].computer == at
@@ -153,6 +153,7 @@ pub fn State.take_far(mut s: State, on: str, news: FarNews) {
             s.computers[at].old = old
             s.far[at - 1].ready = true
             s.names_anew()
+            s.look_anew(at)
             s.shots.asked = []
             s.far[at - 1].old = old
             s.far[at - 1].watched = []

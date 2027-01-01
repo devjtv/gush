@@ -1,0 +1,468 @@
+/// Runs the scripts of groups, one at a time in each project. Every step is held by `gush-agents`, so it goes on when the engine is
+/// replaced. What can't be known afterwards, because an engine broke down, is never started again.
+namespace gush.engine
+
+linear struct RunStart {
+    orders: std.sync.Channel<ToRun>
+    number: u64
+    id: str
+    job: ReadyJob
+    yes: str
+    dir: str
+    /// Gush's own program, which goes around each step.
+    program: str
+    left: Option<RunLeft>
+}
+
+@derive(Copy)
+enum ToRun { Stop, Leave }
+
+/// Only what there is to say is filled in.
+struct FromRun {
+    number: u64
+    run: Option<gush.core.ScriptRun> = .None
+    wrote: str = ""
+    from: u64 = 0
+    refused: Vec<gush.core.RunTrouble> = []
+    left: Option<RunLeft> = .None
+    /// Its task is over.
+    over: bool = false
+}
+
+/// Where a run is, for the next engine. The rest is in its folder.
+@derive(Eq, std.Json)
+pub struct RunLeft { pub folder: str, pub id: str, pub held: str = "", pub at: u64 = 0, pub stopping: Option<gush.core.RunStatus> = .None }
+
+linear struct Going { number: u64, folder: str, what: gush.core.RunWhat, id: str, orders: std.sync.Sink<ToRun>, begun: bool }
+
+@derive(Eq)
+struct RunsOf { folder: str, runs: Vec<gush.core.ScriptRun> }
+
+linear struct Runs {
+    known: Vec<RunsOf>
+    going: Vec<Going>
+    starting: Vec<RunStart>
+    asks: Vec<ReadyJob>
+    asking: u64
+    /// Connections that want to know about a project.
+    watching: Vec<(u64, str)>
+    /// How many there were since this engine started.
+    count: u64
+}
+
+fn no_runs() -> Runs { Runs { known: [], going: Vec.new_linear<Going>(), starting: Vec.new_linear<RunStart>(), asks: [], asking: 0, watching: [], count: 0 } }
+
+const MOST_RUNS: u64 = 30
+/// How often words go to windows, and how many at most each time. What's left out is in the log.
+const SAY_NS: u64 = 100_000_000
+const MOST_SAID: u64 = 32_768
+/// A line that doesn't end is shown after this long.
+const HALF_LINE_NS: u64 = 1_000_000_000
+/// How long a script gets to stop by itself.
+const POLITE_NS: u64 = 6_000_000_000
+const RUN_NEWS: u64 = 256
+
+priv fn runs_folder(data: str, folder: str) -> str { gush.link.join(gush.link.join(data, "runs"), gush.core.folder_key(folder)) }
+priv fn run_folder(data: str, folder: str, id: str) -> str { gush.link.join(runs_folder(data, folder), id) }
+
+priv fn save_run(dir: str, r: gush.core.ScriptRun) -> bool needs { std.sys.Fs } { (try std.sys.Fs.write_atomic(gush.link.join(dir, "run.json"), std.bytes.of_str(gush.link.write_line(r)))).is_ok() }
+
+/// The values and the copies of scripts aren't needed after a run.
+priv fn tidy_run(dir: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(gush.link.join(dir, SCRIPTS)) ?? ()
+    for e in std.sys.Fs.list(dir) ?? [] { if e.name == "plan.json" || e.name.starts_with("step-") || e.name.starts_with("ended-") || e.name == "stop" { std.sys.Fs.remove(gush.link.join(dir, e.name)) ?? () } }
+}
+
+fn drop_run_start(move s: RunStart) { let RunStart { orders, .. } = move s; std.sync.Channel.release(move orders) }
+
+// Away from the main loop
+
+fn run_task(starts: std.sync.Channel<RunStart>, up: std.sync.Channel<FromRun>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } {
+    let .Ok(got) = move starts.try_recv() else { return }
+    let RunStart { orders, number, id, job, yes, dir, program, left } = move got
+    let last = FromRun { number, over: true }
+    let ready: Option<(gush.core.ScriptRun, RunPlan)> = if left is .Some(_) { taken_up(dir) } else {
+        match try begin(job, id, yes, dir) {
+            .Ok(x) => .Some(x)
+            .Err(no) => { std.sys.Fs.remove_tree(dir) ?? (); last.refused = no.troubles.clone(); .None }
+        }
+    }
+    if ready is .Some((r, plan)) {
+        let t = RunTask { number, dir: dir.clone(), data: job.data.clone(), program, folder: r.what.folder.clone(), plan: plan.clone(), run: r.clone(), log: open_log(dir), left: left.clone(), base: without_own(job.env), words: "", news: true }
+        t.run.log_end = t.log.end
+        t.tell(up, waker)
+        let now_left = t.go(orders, up, waker)
+        if now_left is .None { tidy_run(dir) }
+        // Its end and the room for the next one are the same piece of news.
+        last = t.news_now()
+        last.over = true
+        last.left = now_left
+    }
+    // What the last engine left can't be read.
+    if left is .Some(_) && last.run is .None && last.left is .None && read_run(dir) is .Some(r) {
+        let gone = r.clone()
+        gone.ended(.Unsure, GONE_MEANWHILE, wall_ms())
+        let _ = save_run(dir, gone)
+        tidy_run(dir)
+        last.run = .Some(gone)
+    }
+    std.sync.Channel.release(move orders)
+    let _ = up.send(last)
+    waker.wake()
+}
+
+struct Refused { troubles: Vec<gush.core.RunTrouble> }
+
+priv fn refuse(why: str) -> Refused { Refused { troubles: [gush.core.RunTrouble { text: why.clone() }] } }
+
+/// Looks at everything once more, with the copies that will run, and writes the run down.
+priv fn begin(job: ReadyJob, id: str, yes: str, dir: str) -> (gush.core.ScriptRun, RunPlan) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail refuse("It couldn't be written down in $dir. The disk may be full.") }
+    let p = prepare(job, dir) catch { Trouble { why } => fail refuse("$why.") }
+    if !p.ready.troubles.is_empty() { fail Refused { troubles: p.ready.troubles.clone() } }
+    if p.ready.live && yes.is_empty() { fail refuse("This is live, so a person has to say yes to it first.") }
+    if !yes.is_empty() && yes != p.ready.mark { fail refuse("Something changed since you looked: the script, a value or the project. Look at it again first.") }
+    let r = p.run.clone()
+    r.id = id.clone()
+    r.began_ms = wall_ms()
+    let plan = p.plan.clone()
+    if !save_run(dir, r) || (try std.sys.Fs.write_atomic(gush.link.join(dir, "plan.json"), std.bytes.of_str(std.json.encode(plan)))).is_err() { fail refuse("It couldn't be written down in $dir. The disk may be full.") }
+    (r, plan)
+}
+
+priv fn read_run(dir: str) -> Option<gush.core.ScriptRun> needs { std.sys.Fs } { gush.link.read_line<gush.core.ScriptRun>(std.sys.Fs.read_text(gush.link.join(dir, "run.json")) ?? "") }
+
+priv fn taken_up(dir: str) -> Option<(gush.core.ScriptRun, RunPlan)> needs { std.sys.Fs } {
+    let r = read_run(dir) ?? return .None
+    let plan = (try std.json.decode<RunPlan>(std.sys.Fs.read_text(gush.link.join(dir, "plan.json")) ?? "")).ok() ?? return .None
+    .Some((r, plan))
+}
+
+struct RunTask {
+    number: u64
+    dir: str
+    data: str
+    program: str
+    folder: str
+    plan: RunPlan
+    run: gush.core.ScriptRun
+    log: RunLog
+    left: Option<RunLeft>
+    /// The environment around what scripts get from Gush. It's never written down, because anything can be in it.
+    base: Vec<str>
+    /// What windows weren't told yet: the newest words, and whether the run itself changed.
+    words: str
+    news: bool
+}
+
+/// What ended a step: its number, or what else happened.
+priv enum StepEnd { Code(str), Lost, Left(RunLeft) }
+
+/// Goes through the steps that are left. Gives something back when the next engine goes on.
+priv fn RunTask.go(mut t: RunTask, orders: std.sync.Channel<ToRun>, up: std.sync.Channel<FromRun>, waker: std.sys.Waker) -> Option<RunLeft> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } {
+    let stopping: Option<gush.core.RunStatus> = if t.left is .Some(l) { l.stopping } else { .None }
+    for n in 0..t.plan.steps.len() {
+        let state = t.state_of(n)
+        if !(state is .Waiting | .Running) { continue }
+        let name = t.plan.steps[n].name.clone()
+        // Between two steps nothing is running, and then it's only the next engine's to start.
+        if t.left is .None && state is .Waiting {
+            match orders.try_recv() {
+                .Ok(.Leave) => return .Some(RunLeft { folder: t.folder.clone(), id: t.run.id.clone() })
+                .Ok(.Stop) => { t.over(.Stopped, ""); return .None }
+                .Err(.Closed) => { t.over(.Stopped, "Gush's engine was stopped."); return .None }
+                .Err(_) => {}
+            }
+        }
+        let held = t.hold_step(n) catch { Trouble { why } => {
+            if t.left is .Some(l) && !l.held.is_empty() { t.over(.Unsure, GONE_MEANWHILE) } else { t.run.step_ended(n, .Failed, wall_ms()); t.over(.Failed, "“$name” couldn't start: $why.") }
+            return .None
+        } }
+        t.left = .None
+        match t.follow_step(n, move held, mut stopping, orders, up, waker) {
+            .Left(l) => return .Some(l)
+            .Lost => { t.over(.Unsure, GONE_MEANWHILE); return .None }
+            .Code(code) => {
+                let good = code == "0"
+                t.run.step_ended(n, if good { .Done } else if stopping is .Some(_) { .Stopped } else { .Failed }, wall_ms())
+                if stopping is .Some(s) { t.over(s, if s is .TimeUp { "It took longer than ${long_said(t.plan.limit_s)}, so Gush stopped it." } else { "" }); return .None }
+                if !good { t.over(.Failed, if (std.num.parse_u64(code) ?? 1000) < 1000 { "“$name” ended with code $code." } else { "“$name” $code." }); return .None }
+                t.save()
+            }
+        }
+    }
+    t.over(.Done, "")
+    .None
+}
+
+priv const GONE_MEANWHILE: str = "Something outside Gush ended it, or Gush lost sight of it. Look at what it did before you run it again."
+
+priv fn long_said(s: u64) -> str { if s % 3600 == 0 { if s == 3600 { "an hour" } else { "${s / 3600} hours" } } else if s % 60 == 0 { if s == 60 { "a minute" } else { "${s / 60} minutes" } } else { "$s seconds" } }
+
+priv fn RunTask.state_of(t: RunTask, n: u64) -> gush.core.StepStatus {
+    let own = [s.state for s in t.run.steps if !s.part]
+    if n < own.len() { own[n] } else { .Waiting }
+}
+
+priv fn RunTask.save(mut t: RunTask) needs { std.sys.Fs } { t.run.log_end = t.log.end; let _ = save_run(t.dir, t.run); t.news = true }
+
+priv fn RunTask.over(mut t: RunTask, state: gush.core.RunStatus, why: str) needs { std.sys.Fs, std.sys.Clock } { t.run.ended(state, why, wall_ms()); t.save() }
+
+priv fn RunTask.ended_path(t: RunTask, n: u64) -> str { gush.link.join(t.dir, "ended-$n") }
+priv fn RunTask.stop_path(t: RunTask) -> str { gush.link.join(t.dir, "stop") }
+
+/// Starts a step, or carries on with the one the last engine left.
+priv fn RunTask.hold_step(mut t: RunTask, n: u64) -> gush.holder.Held needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } fails { Trouble } {
+    if t.left is .Some(l) && !l.held.is_empty() { return take_program(t.data, l.held, l.at)? }
+    t.run.step_began(n, wall_ms())
+    t.save()
+    let s = t.plan.steps[n].clone()
+    let path = gush.link.join(t.dir, "step-$n.json")
+    let plan = gush.holder.StepPlan { program: s.program.clone(), args: s.args.clone(), raw: s.raw.clone(), folder: t.folder.clone(), ended: t.ended_path(n), stop: t.stop_path(), asks: s.asks.clone() }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(gush.link.write_line(plan))) catch { std.sys.IoError { .. } => fail Trouble { why: "its plan couldn't be saved" } }
+    let env = t.base.filter { e => !s.env.any({ o => sets(e, o[0..o.find("=") ?? 0]) }) }
+    for e in t.plan.env { env.push(e.clone()) }
+    for e in s.env { env.push(e.clone()) }
+    hold_program(t.program, t.data, "run-${new_held_id(t.number)}-$n", gush.holder.Program { program: t.program.clone(), args: [gush.holder.STEP.clone(), path], env, folder: t.folder.clone() })?
+}
+
+/// Listens to a step until it's over.
+priv fn RunTask.follow_step(mut t: RunTask, n: u64, move child: gush.holder.Held, mut stopping: Option<gush.core.RunStatus>, orders: std.sync.Channel<ToRun>, up: std.sync.Channel<FromRun>, waker: std.sys.Waker) -> StepEnd needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let ear = gush.core.ScriptEar.new()
+    let chunk = std.bytes.Bytes.new()
+    let said_at: u64 = 0
+    let heard_at = std.sys.Clock.now()
+    let stop_at = if stopping is .Some(_) { heard_at } else { 0 }
+    let limit_ms = if t.plan.limit_s > 0 { t.run.began_ms + t.plan.limit_s * 1000 } else { 0 }
+    loop {
+        let now = std.sys.Clock.now()
+        let wants: Option<gush.core.RunStatus> = .None
+        match orders.try_recv() {
+            .Ok(.Stop) => wants = .Some(.Stopped)
+            .Ok(.Leave) => {
+                // Half a line stays with the holder, for whoever comes next.
+                let l = RunLeft { folder: t.folder.clone(), id: t.run.id.clone(), held: child.id.clone(), at: child.given - ear.holds(), stopping }
+                t.save()
+                child.leave()
+                return .Left(l)
+            }
+            .Err(.Closed) => { child.end(2_000_000_000); stopping = .Some(stopping ?? .Stopped); return .Code("was ended") }
+            .Err(_) => {}
+        }
+        if limit_ms > 0 && wall_ms() > limit_ms && stopping is .None { wants = .Some(.TimeUp) }
+        if wants is .Some(w) && stopping is .None {
+            stopping = .Some(w)
+            stop_at = now
+            t.run.state = .Stopping
+            t.save()
+            std.sys.Fs.write_atomic(t.stop_path(), std.bytes.of_str("stop")) ?? ()
+        }
+        if stopping is .Some(_) && now > stop_at + POLITE_NS {
+            // It had its chance. Now it goes, with everything it started.
+            child.end(END_NS)
+            return .Code("didn't stop by itself")
+        }
+        chunk.clear()
+        let over = false
+        match try child.read_within(mut chunk, 50_000_000) {
+            .Ok(k) => over = k == 0
+            .Err(e) => if !(e.kind is .TimedOut) { over = true }
+        }
+        let _ = child.complaints()
+        let parts: Vec<gush.core.Heard> = if over { ear.rest() } else if !chunk.is_empty() { heard_at = now; ear.hear(chunk.view_of()) } else if ear.holds() > 0 && now > heard_at + HALF_LINE_NS { ear.rest() } else { [] }
+        for p in parts { t.hear(n, p) }
+        if !parts.is_empty() && !over { child.done(child.given - ear.holds()) }
+        if (t.news || !t.words.is_empty()) && (now > said_at + SAY_NS || over) && (up.len() < RUN_NEWS / 2 || over) { t.tell(up, waker); said_at = now }
+        if over {
+            let how = std.sys.Fs.read_text(t.ended_path(n)) ?? ""
+            child.end(END_NS)
+            return if how.is_empty() || how == "lost" { .Lost } else { .Code(how) }
+        }
+    }
+}
+
+priv fn RunTask.hear(mut t: RunTask, n: u64, what: gush.core.Heard) needs { std.sys.Fs, std.sys.Clock } {
+    match what {
+        .Part(name) => { t.run.log_end = t.log.end; t.run.part_began(n, name, wall_ms()); t.save() }
+        .Words(text) => {
+            if !t.log.add(text) { return }
+            t.words.push(text)
+            if t.words.len() > 2 * MOST_SAID { t.words = t.newest_words() }
+        }
+    }
+}
+
+/// From the start of a line, when there is one.
+priv fn RunTask.newest_words(t: RunTask) -> str {
+    if t.words.len() <= MOST_SAID { return t.words.clone() }
+    let at = t.words.floor_char_boundary(t.words.len() - MOST_SAID)
+    let line = std.bytes.find_byte(std.bytes.of_str(t.words).view_of(), at, t.words.len(), 10)
+    if line + 1 < t.words.len() { at = line + 1 }
+    t.words[at..].clone()
+}
+
+priv fn RunTask.tell(mut t: RunTask, up: std.sync.Channel<FromRun>, waker: std.sys.Waker) {
+    let _ = up.send(t.news_now())
+    waker.wake()
+}
+
+priv fn RunTask.news_now(mut t: RunTask) -> FromRun {
+    let wrote = t.newest_words()
+    t.words = ""
+    t.run.log_end = t.log.end
+    let run: Option<gush.core.ScriptRun> = if t.news { .Some(t.run.clone()) } else { .None }
+    t.news = false
+    FromRun { number: t.number, run, from: t.log.end - wrote.len(), wrote }
+}
+
+// The main loop's side
+
+fn Hub.ask_runs(mut h: Hub, conn: u64, ask: gush.core.RunAsk) needs { std.sys.Fs, std.sys.Clock } {
+    match ask {
+        .Watch { folder } => {
+            h.scripts.watching = [(w.0, w.1.clone()) for w in h.scripts.watching if !(w.0 == conn && gush.core.same_folder(w.1, folder)) && h.conns[w.0].is_open()]
+            h.scripts.watching.push((conn, folder.clone()))
+            let at = h.runs_in(folder)
+            h.say(conn, .Runs { says: .Runs { folder: folder.clone(), whole: true, runs: h.scripts.known[at].runs.clone() } })
+        }
+        .Unwatch { folder } => h.scripts.watching = [(w.0, w.1.clone()) for w in h.scripts.watching if !(w.0 == conn && gush.core.same_folder(w.1, folder))]
+        .Ready { what } => {
+            let j = h.ready_job(conn, what) catch { Trouble { why } => { h.say(conn, .Runs { says: .Ready { ready: gush.core.RunReady { what: what.clone(), troubles: [gush.core.RunTrouble { text: why }] } } }); return } }
+            // Only the last thing a window asked is still of use.
+            h.scripts.asks.retain({ a => a.conn != conn })
+            h.scripts.asks.push(j)
+        }
+        .Start { id, what, yes } => {
+            let why = h.start_run(conn, id, what, yes)
+            if !why.is_empty() { h.say(conn, .Runs { says: .Refused { id: id.clone(), what: what.clone(), troubles: [gush.core.RunTrouble { text: why }] } }) }
+        }
+        .Stop { folder, id } => for i in 0..h.scripts.going.len_linear() { if h.scripts.going[i].id == id && gush.core.same_folder(h.scripts.going[i].folder, folder) { let _ = h.scripts.going[i].orders.try_send(.Stop) } }
+        .Log { folder, id, from } => {
+            let at = h.runs_in(folder)
+            // Only one that's in the list, so an id can't lead to another folder.
+            if !h.scripts.known[at].runs.any({ r => r.id == id }) { return }
+            let log = open_log(run_folder(h.data, folder, id))
+            let (start, text) = log.read(from)
+            h.say(conn, .Runs { says: .Log { folder: folder.clone(), id: id.clone(), from: start, text, end: log.end } })
+        }
+    }
+}
+
+priv fn Hub.ready_job(h: Hub, conn: u64, what: gush.core.RunWhat) -> ReadyJob fails { Trouble } {
+    let at = h.groups.at(what.group) ?? fail Trouble { why: NO_GROUP }
+    let b = h.groups.book
+    let used: Option<gush.core.GroupUse> = if b.use_at(what.folder, what.group) is .Some(i) { .Some(b.uses[i].clone()) } else { .None }
+    let project = if h.lists.list.project_at(what.folder) is .Some(i) { h.lists.list.projects[i].name.clone() } else { gush.core.folder_name(what.folder) }
+    ReadyJob { conn, what: what.clone(), group_folder: h.groups.all[at].kept.folder.clone(), used, shared: b.shared_of(what.group), project, env: h.env.clone(), data: h.data.clone() }
+}
+
+fn Hub.next_ready(mut h: Hub) -> Option<ReadyJob> {
+    if h.stopping || h.scripts.asking >= 2 || h.scripts.asks.is_empty() { return .None }
+    let j = h.scripts.asks.remove(0) ?? return .None
+    h.scripts.asking += 1
+    .Some(j)
+}
+
+fn Hub.ready_done(mut h: Hub, d: ReadyDone) { h.scripts.asking -= 1; if h.conns[d.conn].is_open() { h.say(d.conn, .Runs { says: .Ready { ready: d.ready.clone() } }) } }
+
+/// Why it doesn't even begin, or nothing.
+priv fn Hub.start_run(mut h: Hub, conn: u64, id: str, what: gush.core.RunWhat, yes: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if !gush.core.is_group_id(id) { return "The engine didn't understand that." }
+    let at = h.runs_in(what.folder)
+    // A window may say it twice when its connection was lost.
+    if h.scripts.known[at].runs.any({ r => r.id == id }) { return "" }
+    if h.stopping || h.is_handing() { return "Gush's engine is being replaced. Try again in a moment." }
+    for i in 0..h.scripts.going.len_linear() {
+        if !gush.core.same_folder(h.scripts.going[i].folder, what.folder) { continue }
+        if h.scripts.going[i].id == id { return "" }
+        let now = h.scripts.known[at].runs.find_index({ r => r.id == h.scripts.going[i].id })
+        let name = if now is .Some(k) { "“${h.scripts.known[at].runs[k].script_name}”" } else { "Another script" }
+        return "$name is running in this project. Only one can at a time."
+    }
+    let job = h.ready_job(conn, what) catch { Trouble { why } => return why }
+    h.put_run(job, id, yes, .None)
+    ""
+}
+
+priv fn Hub.put_run(mut h: Hub, job: ReadyJob, id: str, yes: str, left: Option<RunLeft>) {
+    h.scripts.count += 1
+    let orders = std.sync.Channel.new<ToRun>(0)
+    h.scripts.going.push_linear(Going { number: h.scripts.count, folder: job.what.folder.clone(), what: job.what.clone(), id: id.clone(), orders: orders.sink(), begun: left is .Some(_) })
+    h.scripts.starting.push_linear(RunStart { orders: move orders, number: h.scripts.count, id: id.clone(), yes: yes.clone(), dir: run_folder(h.data, job.what.folder, id), program: h.program.clone(), left: left.clone(), job: job.clone() })
+}
+
+priv fn Hub.going_at(h: Hub, number: u64) -> Option<u64> { for i in 0..h.scripts.going.len_linear() { if h.scripts.going[i].number == number { return .Some(i) } }; .None }
+
+/// The runs of a project, read from disk the first time.
+priv fn Hub.runs_in(mut h: Hub, folder: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    if h.scripts.known.find_index({ k => gush.core.same_folder(k.folder, folder) }) is .Some(at) { return at }
+    let all: Vec<gush.core.ScriptRun> = []
+    for e in std.sys.Fs.list(runs_folder(h.data, folder)) ?? [] {
+        if !(e.kind is .Dir) || !gush.core.is_group_id(e.name) { continue }
+        let dir = run_folder(h.data, folder, e.name)
+        let goes_on = false
+        for i in 0..h.scripts.going.len_linear() { if h.scripts.going[i].id == e.name { goes_on = true } }
+        // It never got as far as running.
+        if !goes_on && !(std.sys.Fs.exists(gush.link.join(dir, "run.json")) ?? true) { std.sys.Fs.remove_tree(dir) ?? (); continue }
+        let r = read_run(dir) ?? continue
+        if r.id != e.name { continue }
+        if !r.state.is_over() && !goes_on {
+            r.ended(.Unsure, "Gush's engine stopped while this was going on. Look at what it did before you run it again.", wall_ms())
+            r.log_end = open_log(dir).end
+            let _ = save_run(dir, r)
+            tidy_run(dir)
+        }
+        all.push(r)
+    }
+    all.sort_by({ a, b => b.began_ms.cmp(a.began_ms) })
+    h.scripts.known.push(RunsOf { folder: folder.clone(), runs: all })
+    h.scripts.known.len() - 1
+}
+
+fn Hub.take_run(mut h: Hub, r: FromRun) needs { std.sys.Fs, std.sys.Clock } {
+    let i = h.going_at(r.number) ?? return
+    let (folder, id) = (h.scripts.going[i].folder.clone(), h.scripts.going[i].id.clone())
+    if !r.wrote.is_empty() { h.say_runs(folder, .Wrote { folder: folder.clone(), id: id.clone(), from: r.from, text: r.wrote.clone() }) }
+    if r.run is .Some(now) {
+        h.scripts.going[i].begun = true
+        let at = h.runs_in(folder)
+        gush.core.put_runs(mut h.scripts.known[at].runs, [now.clone()])
+        while h.scripts.known[at].runs.len() > MOST_RUNS { let gone = h.scripts.known[at].runs.pop() ?? break; std.sys.Fs.remove_tree(run_folder(h.data, folder, gone.id)) ?? () }
+        h.say_runs(folder, .Runs { folder: folder.clone(), whole: false, runs: [now.clone()] })
+        // It may have changed anything in the project.
+        if now.state.is_over() { h.something_changed(folder, false) }
+    }
+    if !r.refused.is_empty() { let what = h.scripts.going[i].what.clone(); h.say_runs(folder, .Refused { id: id.clone(), what, troubles: r.refused.clone() }) }
+    if !r.over { return }
+    if r.left is .Some(l) { h.run_left(l) }
+    if (try h.scripts.going.swap_remove(i)) is .Ok(gone) { drop_going(move gone) }
+}
+
+/// Everyone who watches this project hears it. One that reads slowly misses some words, and asks for them when it wants them.
+priv fn Hub.say_runs(mut h: Hub, folder: str, says: gush.core.RunSays) {
+    for (conn, theirs) in h.scripts.watching.clone() {
+        if !gush.core.same_folder(theirs, folder) || !h.conns[conn].is_open() || says is .Wrote { .. } && h.conns[conn].out.waiting() > ROOM { continue }
+        h.say(conn, .Runs { says: says.clone() })
+    }
+}
+
+fn drop_going(move g: Going) { let Going { orders, .. } = move g; std.sync.Sink.close(orders); std.sync.Sink.release(move orders) }
+
+/// How many runs have begun and aren't over.
+fn Hub.begun_runs(h: Hub) -> u64 { let n: u64 = 0; for i in 0..h.scripts.going.len_linear() { if h.scripts.going[i].begun { n += 1 } }; n }
+
+fn Hub.tell_all_runs(h: Hub, leave: bool) { for i in 0..h.scripts.going.len_linear() { let _ = h.scripts.going[i].orders.try_send(if leave { .Leave } else { .Stop }) } }
+
+/// A run an earlier engine left goes on.
+fn Hub.pick_up_run(mut h: Hub, l: RunLeft) {
+    let what = gush.core.RunWhat { folder: l.folder.clone(), group: "", script: "" }
+    h.put_run(ReadyJob { conn: 0, what, group_folder: "", used: .None, shared: [], project: "", env: h.env.clone(), data: h.data.clone() }, l.id, "", .Some(l.clone()))
+}
+
+fn Hub.drop_runs(mut h: Hub) { while (try h.scripts.going.pop_linear()) is .Ok(g) { drop_going(move g) } }
+
+fn close_runs(move r: Runs) {
+    let Runs { going, starting, .. } = move r
+    for g in move going { drop_going(move g) }
+    for s in move starting { drop_run_start(move s) }
+}

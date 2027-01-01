@@ -1,0 +1,100 @@
+namespace gush.core
+
+test "names that git refuses are refused, and so are ones that look like options" {
+    for good in ["main", "seats/new-times", "v1.2", "fähre", "a@b", "x.lockers"] { assert is_ref_name(good) }
+    for bad in ["", "-f", "--force", "a..b", "a b", "a~1", "a^", "x:y", "a*", "a?", "a[b", "a\\b", "/a", "a/", "a//b", ".a", "a/.b", "a.lock", "a.lock/b", "a.", "@", "a@{1}", "HEAD", "a\tb"] { assert !is_ref_name(bad) }
+    assert is_commit_id("1a2b") && is_commit_id("ABCDEF12") && !is_commit_id("1a2") && !is_commit_id("-1a2b") && !is_commit_id("main")
+    for good in ["a", "src/a b.txt", "-x", "..a/b", ".github/x"] { assert is_git_path(good) }
+    for bad in ["", "/a", "../a", "a/../../b", ".git/config", "a/.GIT/x", "a//b", "./a", "a/"] { assert !is_git_path(bad) }
+}
+
+test "git's status is read: staged, changed again, renamed, new, and in conflict" {
+    let s = read_git_status("# branch.oid abc123\u{0}# branch.head seats\u{0}# branch.ab +1 -0\u{0}1 MM N... 100644 100644 100644 aa bb my file.txt\u{0}2 R. N... 100644 100644 100644 aa aa R100 new name.txt\u{0}old name.txt\u{0}1 .D N... 100644 100644 000000 aa aa gone.txt\u{0}u DU N... 100644 000000 100644 100644 aa 00 bb both ways.txt\u{0}? två.txt\u{0}")
+    assert s.head == "abc123" && s.branch == "seats" && s.files.len() == 5
+    assert s.files[0] == GitFile { path: "my file.txt", staged: .Some(Changed { path: "my file.txt" }), work: .Some(Changed { path: "my file.txt" }) }
+    assert s.files[1].was == "old name.txt" && s.files[1].path == "new name.txt" && s.files[1].work is .None && s.files[1].staged is .Some(_)
+    assert s.files[2].staged is .None && s.files[2].work == .Some(Changed { path: "gone.txt", kind: .Deleted })
+    assert s.files[3].conflict && s.clashes == [GitClash { path: "both ways.txt", how: "DU" }]
+    assert s.files[4].work == .Some(Changed { path: "två.txt", kind: .New, fresh: true })
+    let none = read_git_status("# branch.oid (initial)\u{0}# branch.head (detached)\u{0}")
+    assert none.head.is_empty() && none.branch.is_empty()
+}
+
+test "numbers of lines are read, also for files with a new name and ones without text" {
+    let all = read_git_changes(":100644 100644 422c2b7 de98044 R066\u{0}a b.txt\u{0}nåm.txt\u{0}:000000 100644 0000000 ba077a4 A\u{0}q\u{0}1\t2\t\u{0}a b.txt\u{0}nåm.txt\u{0}-\t-\tq\u{0}")
+    assert all == [Changed { path: "nåm.txt", was: "a b.txt", added: 1, removed: 2 }, Changed { path: "q", kind: .New, note: "Not a text file" }]
+    let files: Vec<GitFile> = [GitFile { path: "q", staged: .Some(Changed { path: "q", kind: .New }), work: .Some(Changed { path: "q" }) }]
+    count_git_lines(mut files, [Changed { path: "q", added: 4 }], read_git_changes("3\t1\tq\u{0}"))
+    assert files[0].staged == .Some(Changed { path: "q", kind: .New, added: 4 }) && files[0].work == .Some(Changed { path: "q", added: 3, removed: 1 })
+}
+
+test "branches, servers' branches, tags and a stash are told apart" {
+    let n = read_git_refs("refs/heads/main\u{1f}aa\u{1f}\u{1f}100\u{1f}refs/remotes/origin/main\u{1f}*\u{1f}/home/anna/ferry\u{1f}\nrefs/heads/side\u{1f}bb\u{1f}\u{1f}90\u{1f}\u{1f} \u{1f}/home/anna/side\u{1f}\nrefs/remotes/origin/HEAD\u{1f}aa\u{1f}\u{1f}1\u{1f}\u{1f} \u{1f}\u{1f}refs/remotes/origin/main\nrefs/remotes/origin/main\u{1f}aa\u{1f}\u{1f}1\u{1f}\u{1f} \u{1f}\u{1f}\nrefs/stash\u{1f}cc\u{1f}\u{1f}1\u{1f}\u{1f} \u{1f}\u{1f}\nrefs/tags/v1\u{1f}dd\u{1f}ee\u{1f}5\u{1f}\u{1f} \u{1f}\u{1f}\n", "/home/anna/ferry")
+    assert [r.name.clone() for r in n.refs] == ["main", "side", "origin/main", "v1"] && n.current == "main" && n.stash == "cc"
+    assert n.refs[0].far == "origin/main" && n.refs[0].folder.is_empty() && n.refs[1].folder == "/home/anna/side"
+    assert n.refs[3].id == "ee" && n.refs[3].kind is .Tag && n.refs[0].at_ms == 100_000
+    read_git_tracks("refs/heads/main\u{1f}ahead 2, behind 13\nrefs/heads/side\u{1f}gone\n", mut n.refs)
+    assert n.refs[0].ahead == 2 && n.refs[0].behind == 13 && n.refs[1].far_gone
+    assert name_for(n.refs, "bb") == "side" && name_for(n.refs, "1234567890") == "1234567"
+}
+
+test "stashes and commits are read" {
+    let s = read_git_stashes("aa\u{1f}7\u{1f}On main: seats: later\u{0}bb\u{1f}8\u{1f}WIP on side: 1a2b3c4 A title\u{0}cc\u{1f}8\u{1f}On (no branch): x\u{0}")
+    assert s[0] == GitStash { id: "aa", says: "seats: later", at_ms: 7000, on: "main" } && s[1] == GitStash { id: "bb", says: "", at_ms: 8000, on: "side" } && s[2].on.is_empty()
+    let c = read_git_commits("a1\u{1f}b1 b2\u{1f}100\u{1f}Anna\u{1f}Merge it\u{0}b1\u{1f}\u{1f}50\u{1f}Anna\u{1f}\u{0}")
+    assert c.len() == 2 && c[0].parents == ["b1", "b2"] && c[0].title == "Merge it" && c[1].parents.is_empty() && c[1].title.is_empty()
+    let .Some(d) = read_git_detail("a1\u{1f}\u{1f}100\u{1f}Anna\u{1f}Title\u{1f}One\n\nTwo\n\u{0}") else { assert false; return }
+    assert d.title == "Title" && d.text == "One\n\nTwo"
+    assert path_search("seats [1]*.ts") == ":(icase)*seats \\[1]\\*.ts*"
+}
+
+priv const TWO_BLOCKS: str = "diff --git a/x.txt b/x.txt\nindex 1..2 100644\n--- a/x.txt\n+++ b/x.txt\n@@ -1,3 +1,4 @@\n a\n+new\n b\n c\n@@ -10,3 +11,2 @@ fn words\n i\n--- j\n k\n"
+
+test "a patch is read by counting lines, so a line can look like git's own" {
+    let d = std.bytes.of_str(TWO_BLOCKS)
+    let p = read_git_patch(d)
+    assert p.hunks.len() == 2 && p.parts == 1 && !p.binary
+    let (b, cut) = blocks_of(d, p)
+    assert !cut && b[1].head == "fn words" && b[0].head.is_empty()
+    assert [l.kind for l in b[1].lines] == [.Same, .Removed, .Same] && [l.at for l in b[1].lines] == [11, 11, 12] && b[1].lines[1].text == "-- j"
+}
+
+test "one block of a patch says exactly where it goes" {
+    let d = std.bytes.of_str(TWO_BLOCKS)
+    let p = read_git_patch(d)
+    let second = std.text.from_utf8_lossy(some_blocks(d, p, [1], false))
+    assert second == "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -10,3 +10,2 @@\n i\n--- j\n k\n"
+    // Undone, it's the new side that's there.
+    assert std.text.from_utf8_lossy(some_blocks(d, p, [1], true)).contains("@@ -11,3 +11,2 @@")
+    assert std.text.from_utf8_lossy(some_blocks(d, p, [0, 1], false)).contains("@@ -10,3 +11,2 @@")
+}
+
+test "blocks are taken out of a file and every other byte stays" {
+    let d = std.bytes.of_str(TWO_BLOCKS)
+    let p = read_git_patch(d)
+    let work = std.bytes.of_str("a\r\nnew\nb\nc\r\n4\n5\n6\n7\n8\n9\ni\nk")
+    let old = std.bytes.of_str("a\nb\nc\n4\n5\n6\n7\n8\n9\ni\n-- j\r\nk\n")
+    assert without_blocks(work, old, d, p, [0]) == .Some(std.bytes.of_str("a\r\nb\nc\r\n4\n5\n6\n7\n8\n9\ni\nk"))
+    assert without_blocks(work, old, d, p, [1]) == .Some(std.bytes.of_str("a\r\nnew\nb\nc\r\n4\n5\n6\n7\n8\n9\ni\n-- j\r\nk"))
+    assert without_blocks(std.bytes.of_str("something else\n"), old, d, p, [0]) is .None
+}
+
+test "only different line breaks are noticed" {
+    let same = std.bytes.of_str("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n-b\n+a\r\n+b\r\n")
+    assert only_line_ends(same, read_git_patch(same)) && !only_line_ends(std.bytes.of_str(TWO_BLOCKS), read_git_patch(std.bytes.of_str(TWO_BLOCKS)))
+}
+
+test "the marks of a conflict are found" {
+    assert has_clash_marks(std.bytes.of_str("a\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> side\n")) && !has_clash_marks(std.bytes.of_str("a\n=======\n"))
+    assert clash_words("DU", false).starts_with("You deleted") && clash_words("DU", true).starts_with("You changed")
+}
+
+test "git's reasons become plain words" {
+    assert git_words("error: Your local changes to the following files would be overwritten by merge:\n\tsrc/seats.ts\nPlease commit your changes or stash them before you merge.\nAborting\n", "") == "Your changes to seats.ts would be overwritten. Commit or stash them first."
+    assert git_words("error: The following untracked working tree files would be overwritten by checkout:\n\ta\n\tb\n\tc\n", "").starts_with("a, b and 1 other would be overwritten, and git doesn't know them yet.")
+    assert git_words("error: Entry 'src/a.txt' not uptodate. Cannot merge.", "").starts_with("Your changes to a.txt")
+    assert git_words("fatal: 'x' is already used by worktree at 'C:/ferry/side'", "") == "That branch is open in another folder: C:/ferry/side."
+    assert git_words("remote: No, not today\nTo x\n ! [remote rejected] main -> main (pre-receive hook declined)", "") == "The server didn't accept this: No, not today"
+    assert git_words("warning: a\nfatal: odd thing\n", "") == "odd thing"
+    assert git_words("", "").starts_with("Git stopped")
+}

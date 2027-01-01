@@ -109,6 +109,20 @@ Things that cost time already:
   `--old ENGINE` it starts with an older engine running. Its pictures of the list are compared, so a list that's stale fails.
 - Projects are awake once opened, until their last thread is closed or they're put to sleep.
 
+## The Git screen
+
+- `core/git.blood` has the words, `core/git_read.blood` reads git's own, `engine/git.blood` looks, `engine/git_do.blood` does things and
+  `engine/git_undo.blood` keeps how things were. Asked by thread and only by people: a connection with a thread's key gets no answer.
+- Looking never starts a program a project names, and needs no lock. A look is three short runs of git when nothing changed. Of what changes
+  files there's one at a time in a folder, and the same for what talks to a server.
+- Blocks go by their mark, which is made from git's own bytes. Staging uses `git apply` with exact places. Throwing blocks away changes the file
+  itself, because git would write all its line breaks again.
+- **`git log -1 ID -- FILE` walks on to an older commit when that one didn't touch the file.** Always add `--no-walk`.
+- **`git stash apply` changes things before it fails**, so the engine looks for what's in the way first. With `--index` it also unstages.
+- Whatever can lose work answers `Sure` first and has done nothing. What's put back is refused when anything else happened since.
+- Checks: `git files`, `git branches` and `git halfway`, with a folder as the server. `GUSH_BIG_REPO=FOLDER` with one of them only measures
+  looking, in a repository that's there already.
+
 ## Files
 
 - `engine/files.blood` lists a project's files (also for naming one in a message), and `engine/reading.blood` reads one: by thread, never by
@@ -376,6 +390,20 @@ keychain on a Mac, locked for the account on Windows, and in a file only the use
 - On a Mac only the app may start it. macOS gives nothing to what was started over ssh.
 - It isn't a wall: an agent with full access runs as the user, and could ask as well.
 - `python tools/keys_check.py out/gush.exe` tries it all with made-up passwords.
+
+## Groups of fields and scripts
+
+- **The rules** are in `core`: `group.blood` (fields, values, environments), `script.blood` (scripts, what's wrong with one, and the file), `groups.blood`
+  (what's asked and told, and who has the newest), `run.blood` and `suggest.blood`. A window keeps a `GroupsSeen` and gives it all the news.
+- **Where things are:** `groups/<id>/group.json` with `scripts/` beside it, or a folder someone opened. Values, which projects use a group and its
+  history are in `values.json`. A removed group lies in `removed-groups` for a while. Runs are in `runs/<project>/<run>`, 30 for each project.
+- **Saving keeps what a newer Gush put in the file** (`write_group`). Between computers the file goes letter for letter, for the same reason.
+- **Two computers** compare what a group was before (`GroupPast.been`), not clocks. `to_carry` says what goes where, and a window carries it.
+- **A run** reads everything from disk once more, copies the scripts beside itself and runs the copies. The mark someone said yes to is made from those.
+- **Each step** is `gush run-step FILE` in `gush-agents`, with the script under it (`holder/step.blood`). It makes one stream of what's said, writes
+  down how it ended, and asks the script to stop: SIGTERM, or Ctrl+C on Windows. Bash from Git for Windows doesn't hear that, so its own `kill` does it.
+- On Windows `sh` and `bash` are those of Git for Windows, never the one in System32. Only PowerShell goes through `cmd`, to set the letters to UTF-8.
+- Checks: `groups`, `running scripts`, `a script goes on`, `groups on two computers`, `suggestions`.
 
 ## Messages in the corner
 

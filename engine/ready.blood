@@ -1,0 +1,240 @@
+/// Whether a script can run, and everything that's needed for it: its files, its programs, its values, and what someone says yes to.
+namespace gush.engine
+
+@derive(Eq)
+struct ReadyJob {
+    conn: u64
+    what: gush.core.RunWhat
+    /// Where the group's files are, and what was filled in.
+    group_folder: str
+    used: Option<gush.core.GroupUse>
+    shared: Vec<gush.core.FieldValue>
+    project: str
+    env: Vec<str>
+    data: str
+}
+
+struct ReadyDone { conn: u64, ready: gush.core.RunReady }
+
+/// A step, ready to start.
+@derive(Eq, std.Json)
+struct StepReady { name: str, program: str, args: Vec<str>, raw: Option<str> = .None, env: Vec<str> = [], asks: Vec<str> = [] }
+
+/// What a run still needs after it began. It's a file beside the run, for the next engine, and goes when the run is over.
+@derive(Eq, std.Json)
+struct RunPlan {
+    steps: Vec<StepReady>
+    /// Only what Gush adds.
+    env: Vec<str>
+    limit_s: u64 = 0
+}
+
+struct Prepared { ready: gush.core.RunReady, plan: RunPlan, run: gush.core.ScriptRun }
+
+/// How many changed files are looked at one by one.
+priv const MOST_LOOKED: u64 = 5000
+
+fn ready_task(jobs: std.sync.Channel<ReadyJob>, done: std.sync.Channel<ReadyDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs } {
+    let .Ok(j) = jobs.try_recv() else { return }
+    let p = prepare(j, "") catch { Trouble { why } => Prepared { ready: gush.core.RunReady { what: j.what.clone(), troubles: [trouble("$why.")] }, plan: RunPlan { steps: [], env: [] }, run: gush.core.ScriptRun { id: "", what: j.what.clone() } } }
+    let _ = done.send(ReadyDone { conn: j.conn, ready: p.ready.clone() })
+    waker.wake()
+}
+
+priv fn trouble(text: str) -> gush.core.RunTrouble { gush.core.RunTrouble { text: text.clone() } }
+
+/// With `into`, the group's files are copied there as well. That copy is what runs, so nobody can change a script after someone said yes.
+fn prepare(j: ReadyJob, into: str) -> Prepared needs { std.sys.Process, std.sys.Fs } fails { Trouble } {
+    let w = j.what
+    let out = Prepared { ready: gush.core.RunReady { what: w.clone() }, plan: RunPlan { steps: [], env: [] }, run: gush.core.ScriptRun { id: "", what: w.clone() } }
+    let d = read_group_folder(j.group_folder)
+    let g = d.group.clone() ?? { out.ready.troubles.push(trouble(d.trouble)); return out }
+    g.id = w.group.clone()
+    let used = j.used.clone() ?? gush.core.GroupUse { group: w.group.clone(), folder: w.folder.clone(), off: true }
+    if used.off { out.ready.troubles.push(trouble("This project doesn't use “${g.name}”.")); return out }
+    let s = g.script(w.script) ?? { out.ready.troubles.push(trouble("That script isn't there any more.")); return out }
+    let names = [f.name.clone() for f in d.files]
+    if !d.trouble.is_empty() { out.ready.troubles.push(trouble(d.trouble)) } else if g.problem_with_script(s, names) is .Some(why) { out.ready.troubles.push(trouble(why)) }
+    if !((try std.sys.Fs.stat(std.sys.Fs.resolve(w.folder) ?? "")) is .Ok(it) && it.kind is .Dir) { out.ready.troubles.push(trouble("The folder ${w.folder} isn't there.")); return out }
+    let place: Option<u64> = if s.of is .Environment { used.places.find_index({ p => p.id == w.place }) } else { .None }
+    if s.of is .Environment && place is .None { out.ready.troubles.push(trouble("Choose an environment first.")); return out }
+    let x = gush.core.Filled { group: g.clone(), shared: j.shared.clone(), used: used.clone(), place }
+    for (field, text) in x.troubles([]) { out.ready.troubles.push(gush.core.RunTrouble { text: text.clone(), field: field.clone() }) }
+    if w.trial && !s.can_try { out.ready.troubles.push(trouble("“${s.name}” can't be tried without changing anything.")) }
+    if s.steps.any({ p => p.at is .Server }) { out.ready.troubles.push(trouble("“${s.name}” has a step on a server. Gush can't do that yet.")) }
+    out.ready.live = x.is_live()
+    let place_name = if place is .Some(at) { used.places[at].name.clone() } else { "" }
+
+    // Its programs
+    let scripts = if into.is_empty() { "scripts" } else { gush.link.join(into, SCRIPTS) }
+    let base = if into.is_empty() { "." } else { into.clone() }
+    let missing: Vec<str> = []
+    for i in 0..s.steps.len() {
+        let p = s.steps[i].clone()
+        let file = if p.file.is_empty() { gush.link.join(base, "step-${i + 1}${end_for(p.runner())}") } else { gush.link.join(scripts, p.file) }
+        match try find_runner(p.runner(), file, j.env) {
+            .Ok(r) => { r.name = if p.name.is_empty() { s.name.clone() } else { p.name.clone() }; out.plan.steps.push(r) }
+            .Err(e) => if !missing.contains(e.why) { missing.push(e.why.clone()) },
+        }
+    }
+    let git = if on_windows() && s.steps.any({ p => is_shell(p.runner()) }) { git_for_windows(j.env) } else { "" }
+    for name in s.programs {
+        let there = (if std.path.is_abs(name) { std.sys.Fs.exists(name) ?? false } else { (try find_program(gush.harness.Launch { program: name.clone() }, j.env)) is .Ok(_) })
+            || !git.is_empty() && ["usr\\bin", "mingw64\\bin"].any({ b => std.sys.Fs.exists(gush.link.join(gush.link.join(git, b), "$name.exe")) ?? false })
+        if !there { missing.push("“$name” isn't installed, or Gush can't find it") }
+    }
+    for why in missing { out.ready.troubles.push(trouble("$why.")) }
+
+    // The project as it is now
+    let now = standing_of(w.folder, j.env)
+    out.ready.commit = now.commit.clone()
+    out.ready.subject = now.subject.clone()
+    out.ready.changed = now.changed
+    if s.committed {
+        if !now.git { out.ready.troubles.push(trouble("“${s.name}” only runs with everything committed, and this project isn't in git.")) }
+        else if now.changed > 0 { out.ready.troubles.push(trouble("“${s.name}” only runs with everything committed. ${if now.changed == 1 { "One file isn't" } else { "${now.changed} files aren't" }}.")) }
+        else if now.commit.is_empty() { out.ready.troubles.push(trouble("There's no commit in this project yet.")) }
+    }
+
+    let values = x.variables()
+    let all: Vec<(str, str)> = [("script", std.json.encode(s)), ("group", g.id.clone()), ("folder", w.folder.clone()), ("place", if place is .Some(_) { "${w.place}\n$place_name\n${x.place_mark()}" } else { "" }), ("live", "${out.ready.live}"), ("trial", "${w.trial}"), ("now", now.exactly.clone())]
+    for (name, text) in values { all.push((name.clone(), text.clone())) }
+    for f in d.files { all.push(("file ${f.name}", f.text.clone())) }
+    out.ready.mark = gush.core.seal_of(all)
+
+    let env: Vec<str> = []
+    for (name, text) in values { env.push("$name=$text") }
+    for (name, text) in [("GUSH_PROJECT", w.folder.clone()), ("GUSH_PROJECT_NAME", j.project.clone()), ("GUSH_ENVIRONMENT", place_name.clone()), ("GUSH_TRIAL", if w.trial { "1" } else { "" }), ("GUSH_SCRIPTS", scripts.clone())] { env.push("$name=$text") }
+    // Only words come out of this, and right away. And bash on Windows would make a Windows path of a value such as /var/www.
+    for e in ["NO_COLOR=1", "TERM=dumb", "PYTHONUTF8=1", "PYTHONUNBUFFERED=1", "MSYS2_ENV_CONV_EXCL=FIELD_;GUSH_"] { env.push(e.clone()) }
+    out.plan.env = env
+    out.plan.limit_s = s.limit_s
+    out.run.group_name = g.name.clone()
+    out.run.script_name = s.name.clone()
+    out.run.place_name = place_name
+    out.run.live = out.ready.live
+    out.run.commit = now.commit.clone()
+    out.run.steps = [gush.core.RunPart { name: p.name.clone() } for p in out.plan.steps]
+    if !into.is_empty() && out.ready.troubles.is_empty() { copy_scripts(s, d.files, into)? }
+    out
+}
+
+/// An environment without anything scripts get from Gush, so nothing is left over from somewhere else.
+fn without_own(env: Vec<str>) -> Vec<str> {
+    env.filter { e => !e.upper().starts_with("FIELD_") && !["GUSH_PROJECT", "GUSH_PROJECT_NAME", "GUSH_ENVIRONMENT", "GUSH_TRIAL", "GUSH_SCRIPTS", "NO_COLOR", "FORCE_COLOR", "TERM", "PYTHONUTF8", "PYTHONUNBUFFERED", "MSYS2_ENV_CONV_EXCL"].any({ n => sets(e, n) }) }
+}
+
+/// The group's files as they were read, and each step's own text in a file.
+priv fn copy_scripts(s: gush.core.Script, files: Vec<gush.core.GroupFile>, into: str) needs { std.sys.Fs } fails { Trouble } {
+    for f in files {
+        let text = f.clone()
+        let low = f.name.lower()
+        if !f.packed { text.text = made_for(if low.ends_with(".ps1") { "powershell" } else if low.ends_with(".sh") || low.ends_with(".bash") || f.text.starts_with("#!") { "sh" } else { "" }, f.text) }
+        put_script(gush.link.join(gush.link.join(into, SCRIPTS), f.name), bytes_of_file(text)?)?
+    }
+    for i in 0..s.steps.len() {
+        let p = s.steps[i].clone()
+        if p.file.is_empty() { put_script(gush.link.join(into, "step-${i + 1}${end_for(p.runner())}"), std.bytes.of_str(made_for(p.runner(), p.text)))? }
+    }
+}
+
+priv fn put_script(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Trouble } {
+    try {
+        std.sys.Fs.make_dir_all(gush.link.parent(path))?
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        if !on_windows() {
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 448)?
+        }
+    } catch { std.sys.IoError { .. } => fail Trouble { why: "The script couldn't be copied to $path. The disk may be full" } }
+}
+
+/// Line ends from Windows stop a shell, and without a mark at the start Windows' own PowerShell misreads other alphabets.
+priv fn made_for(runner: str, text: str) -> str {
+    if is_shell(runner) { return text.replace("\r\n", "\n") }
+    if is_powershell(runner) && !text.starts_with("\u{feff}") { return "\u{feff}$text" }
+    text.clone()
+}
+
+priv fn is_shell(runner: str) -> bool { let r = runner.lower(); r == "sh" || r == "bash" }
+priv fn is_powershell(runner: str) -> bool { let r = runner.lower(); r == "powershell" || r == "pwsh" }
+
+priv fn end_for(runner: str) -> str {
+    if is_shell(runner) { return ".sh" }
+    if is_powershell(runner) { return ".ps1" }
+    match runner.lower() { "python" | "python3" => ".py", "node" => ".js", "php" => ".php", "ruby" => ".rb", _ => ".txt" }
+}
+
+/// Git for Windows, which brings a real bash. Never the one in System32: that starts a whole other system.
+fn git_for_windows(env: Vec<str>) -> str needs { std.sys.Fs } {
+    let places: Vec<str> = []
+    if (try find_program(gush.harness.Launch { program: "git" }, env)) is .Ok(g) { let at = gush.link.parent(g.program); for _ in 0..3 { at = gush.link.parent(at); if !at.is_empty() { places.push(at.clone()) } } }
+    for (name, rest) in [("ProgramFiles", "Git"), ("ProgramW6432", "Git"), ("LOCALAPPDATA", "Programs\\Git")] { let base = env_value(env, name); if !base.is_empty() { places.push(gush.link.join(base, rest)) } }
+    for p in places { if std.sys.Fs.exists(gush.link.join(p, "usr\\bin\\bash.exe")) ?? false { return p.clone() } }
+    ""
+}
+
+/// Programs from Git for Windows know each other by numbers of their own, so one of them has to pass on that it's time to stop.
+priv const ASK_BASH: str = "ps | while read -r a b c d e rest; do case $$a in [SIO]) p=$$d w=$$e;; *) p=$$c w=$$d;; esac; [ \"$$w\" = \"$$1\" ] && kill -TERM -- \"-$$p\"; done"
+
+/// What runs a step that's in `file`.
+fn find_runner(runner: str, file: str, env: Vec<str>) -> StepReady needs { std.sys.Fs } fails { Trouble } {
+    if on_windows() && is_shell(runner) {
+        let git = git_for_windows(env)
+        if git.is_empty() { fail Trouble { why: "$runner isn't here. It comes with Git for Windows" } }
+        let bin = gush.link.join(git, "usr\\bin")
+        let bash = gush.link.join(bin, "bash.exe")
+        return StepReady { name: "", program: gush.link.join(bin, "${runner.lower()}.exe"), args: [file.clone()], env: ["PATH=${gush.link.join(git, "mingw64\\bin")};$bin;${env_value(env, "PATH")}", "MSYSTEM=MINGW64"], asks: [bash, "-c", ASK_BASH.clone(), "gush"] }
+    }
+    if is_powershell(runner) {
+        let args: Vec<str> = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file.clone()]
+        let found = find_program(gush.harness.Launch { program: "pwsh", args: args.clone() }, env) catch { Trouble { .. } => {
+            if !on_windows() { fail Trouble { why: "PowerShell isn't installed, or Gush can't find it" } }
+            find_program(gush.harness.Launch { program: "powershell", args: args.clone() }, env)?
+        } }
+        if !on_windows() { return step_of(found) }
+        // It says things the way its window would show them, and there's no window to ask about letters. So that's set first.
+        let system = env_value(env, "SystemRoot")
+        return StepReady { name: "", program: if system.is_empty() { "cmd.exe" } else { gush.link.join(system, "System32\\cmd.exe") }, args: [], raw: .Some("/d /s /c \"chcp 65001 >nul & ${cmd_line(found.program, args)?}\"") }
+    }
+    if std.path.is_abs(runner) {
+        if !(std.sys.Fs.exists(runner) ?? false) { fail Trouble { why: "$runner isn't there" } }
+        return StepReady { name: "", program: runner.clone(), args: [file.clone()] }
+    }
+    if runner.lower() == "python" {
+        // Windows has a `python` that only opens its shop. Anything else comes first.
+        let real = [if sets(e, "PATH") { "PATH=${std.text.join([d.clone() for d in env_value(env, "PATH").split(";") if !d.lower().contains("\\windowsapps")], ";")}" } else { e.clone() } for e in env]
+        for name in ["python3", "python", "py"] {
+            if on_windows() && name == "python3" || !on_windows() && name == "py" { continue }
+            if (try find_program(gush.harness.Launch { program: name.clone(), args: [file.clone()] }, if on_windows() { real } else { env })) is .Ok(f) { return step_of(f) }
+        }
+    }
+    step_of(find_program(gush.harness.Launch { program: runner.clone(), args: [file.clone()] }, env)?)
+}
+
+priv fn step_of(f: Found) -> StepReady { StepReady { name: "", program: f.program.clone(), args: f.args.clone(), raw: f.raw.clone() } }
+
+struct Standing { git: bool = false, commit: str = "", subject: str = "", changed: u64 = 0, exactly: str = "" }
+
+/// Which commit is there, and what's different from it. `exactly` changes with every file that does.
+priv fn standing_of(folder: str, env: Vec<str>) -> Standing needs { std.sys.Process, std.sys.Fs } {
+    let j = RepoJob { thread: 0, folder: folder.clone(), ask: .Look, env: env.clone(), data: "", number: 0 }
+    let top = git(j, ["rev-parse", "--show-toplevel"], LOOK_NS)
+    if !top.ok { return Standing {} }
+    let out = Standing { git: true }
+    let last = git(j, ["log", "-1", "--format=%h%n%H%n%s"], LOOK_NS)
+    if last.ok { let l = last.out.lines(); if l.len() > 1 { out.commit = l[0].clone(); out.exactly = l[1].clone(); if l.len() > 2 { out.subject = l[2].clone() } } }
+    let now = git(j, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--", "."], LOOK_NS)
+    let root = top.out.trim().clone()
+    for e in now.out.split("\0") {
+        if e.len() < 4 { continue }
+        out.changed += 1
+        if out.changed > MOST_LOOKED { continue }
+        let path = gush.link.join(root, e[3..].clone())
+        out.exactly.push(if (try std.sys.Fs.lstat(path)) is .Ok(it) { "\n$e ${it.len} ${it.modified.ns}" } else { "\n$e" })
+    }
+    // Not being able to tell isn't the same as nothing.
+    if !now.ok { out.changed = std.num.max(out.changed, 1); out.exactly.push("\n?") }
+    out
+}

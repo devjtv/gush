@@ -1,0 +1,222 @@
+namespace gush
+
+/// A real project with a thread whose Git tab is on the right side.
+priv fn at_work() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry" }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.win_w = 1440.0
+    s.win_h = 900.0
+    s.page = .New
+    s.fresh.draft = "Fix the timetable"
+    s.obey()
+    update(mut s, .Send(0))
+    update(mut s, .OpenTab(.Changes))
+    s.asks = []
+    s.settle()
+    s
+}
+
+/// What was asked of git since the last time, in short.
+priv fn asked_git(mut s: State) -> str {
+    let out: Vec<str> = []
+    for a in s.asks {
+        if a is .Git { ask, .. } {
+            out.push(match ask {
+                .Look { had } => "look $had", .History { from, most, find } => "history $from $most ${find.words}", .Detail { id } => "detail $id", .Lines { path, .. } => "lines $path"
+                .Do { act, sure } => "${doing_said(act)}${if sure { " for sure" } else { "" }}"
+            }.trim().clone())
+        }
+    }
+    s.asks = []
+    std.text.join(out, ", ")
+}
+
+priv fn passes(mut s: State, ms: u64) { s.now_ms += ms; s.settle() }
+
+priv fn one(id: str, parent: str) -> gush.core.GitCommit { gush.core.GitCommit { id: id.clone(), parents: if parent.is_empty() { [] } else { [parent.clone()] }, title: "Commit $id", author: "Anna", at_ms: 1000 } }
+
+priv fn looked(mark: str, files: Vec<gush.core.GitFile>) -> gush.core.GitLook {
+    gush.core.GitLook { git: true, head: "b", branch: "main", files: files.clone(), mark: mark.clone(), history_mark: "h$mark", remotes: ["origin"], refs: [gush.core.GitRef { kind: .Branch, name: "main", id: "b", ahead: 2 }] }
+}
+
+priv fn work_in(path: str) -> gush.core.GitFile { gush.core.GitFile { path: path.clone(), work: .Some(gush.core.Changed { path: path.clone(), kind: .Changed, added: 3, removed: 1 }) } }
+priv fn staged_in(path: str) -> gush.core.GitFile { gush.core.GitFile { path: path.clone(), staged: .Some(gush.core.Changed { path: path.clone(), kind: .Changed, added: 2, removed: 0 }) } }
+
+priv fn told(mut s: State, says: gush.core.GitSays) { s.hear_git(0, says) }
+
+test "git is looked at while it's on screen, and its history only when that changed" {
+    let s = at_work()
+    assert asked_git(mut s) == "look"
+    passes(mut s, 2_000)
+    // The first answer hasn't come yet.
+    assert asked_git(mut s) == ""
+    told(mut s, .Looked { look: looked("1", []) })
+    passes(mut s, 10)
+    assert asked_git(mut s) == "history 0 300"
+    told(mut s, .Page { page: gush.core.GitPage { from: 0, commits: [one("b", "a"), one("a", "")], more: false }, find: gush.core.GitFind {} })
+    assert s.gits[0].graph.rows.len() == 2 && s.gits[0].own.len() == 2
+    passes(mut s, 1_000)
+    assert asked_git(mut s) == ""
+    passes(mut s, 20_000)
+    assert asked_git(mut s) == "look 1"
+    told(mut s, .Looked { look: gush.core.GitLook { same: true } })
+    passes(mut s, 10)
+    assert asked_git(mut s) == "" && s.gits[0].look.branch == "main"
+}
+
+test "an older engine gets no questions it doesn't know" {
+    let s = at_work()
+    s.asks = []
+    s.gits = []
+    s.engine_old = true
+    passes(mut s, 60_000)
+    assert asked_git(mut s) == "" && s.git_of(0) is .None
+}
+
+test "the counts beside a chat come from the same look" {
+    let s = at_work()
+    told(mut s, .Looked { look: looked("1", [work_in("src/boat.ts"), staged_in("readme.md")]) })
+    assert s.threads[0].changes.len() == 2 && s.threads[0].branch == "main" && s.threads[0].repo.unpushed == 2
+    // The line for work that isn't committed is there before any commit came.
+    assert s.gits[0].look.files.len() == 2
+}
+
+test "committing with nothing staged stages everything first" {
+    let s = at_work()
+    told(mut s, .Looked { look: looked("1", [work_in("src/boat.ts")]) })
+    let _ = asked_git(mut s)
+    update(mut s, .GitCommit(0))
+    assert asked_git(mut s) == "" && !s.gits[0].problem.is_empty()
+    update(mut s, .GitTitle { thread: 0, text: "Leave on time" })
+    update(mut s, .GitCommit(0))
+    assert asked_git(mut s) == "Staging"
+    told(mut s, .Done { act: .Stage { paths: ["src/boat.ts"] }, problem: "", undo: "" })
+    assert asked_git(mut s) == "Committing" && s.gits[0].title == "Leave on time"
+    told(mut s, .Done { act: .Commit { title: "Leave on time", text: "", amend: false }, problem: "", undo: "" })
+    assert s.gits[0].title.is_empty() && s.gits[0].doing.is_empty()
+}
+
+test "a commit that failed keeps what was written" {
+    let s = at_work()
+    told(mut s, .Looked { look: looked("1", [staged_in("src/boat.ts")]) })
+    update(mut s, .GitTitle { thread: 0, text: "Leave on time" })
+    update(mut s, .GitCommit(0))
+    told(mut s, .Done { act: .Commit { title: "Leave on time", text: "", amend: false }, problem: "A check said no.", undo: "" })
+    assert s.gits[0].title == "Leave on time" && s.gits[0].problem == "A check said no."
+}
+
+test "what can lose work waits for a yes, and no does nothing" {
+    let s = at_work()
+    told(mut s, .Looked { look: looked("1", [work_in("src/boat.ts")]) })
+    let _ = asked_git(mut s)
+    let act: gush.core.GitAct = .Discard { paths: ["src/boat.ts"] }
+    update(mut s, .GitDo { thread: 0, act: act.clone() })
+    assert asked_git(mut s) == "Throwing away"
+    told(mut s, .Sure { act: act.clone(), warn: gush.core.GitWarn { says: "This can't be brought back.", lost: ["src/boat.ts"] } })
+    update(mut s, .GitNo(0))
+    assert asked_git(mut s) == "" && s.gits[0].sure is .None
+    told(mut s, .Sure { act, warn: gush.core.GitWarn { says: "This can't be brought back.", lost: ["src/boat.ts"] } })
+    update(mut s, .GitYes(0))
+    assert asked_git(mut s) == "Throwing away for sure"
+    // Only one thing at a time.
+    update(mut s, .GitDo { thread: 0, act: .Fetch })
+    assert asked_git(mut s) == ""
+}
+
+test "an answer for a commit that was left since changes nothing" {
+    let s = at_work()
+    told(mut s, .Looked { look: looked("1", []) })
+    let _ = asked_git(mut s)
+    update(mut s, .GitPick { thread: 0, pick: .Commit { id: "b" } })
+    assert asked_git(mut s) == "detail b"
+    update(mut s, .GitPick { thread: 0, pick: .Commit { id: "a" } })
+    told(mut s, .Detail { detail: gush.core.GitDetail { id: "b" } })
+    assert s.gits[0].detail is .None
+    told(mut s, .Detail { detail: gush.core.GitDetail { id: "a" } })
+    assert s.gits[0].detail is .Some(_)
+}
+
+test "a merge can be put back from the message that says it's done" {
+    let s = at_work()
+    told(mut s, .Looked { look: looked("1", []) })
+    told(mut s, .Done { act: .Merge { with: "timetable" }, problem: "", undo: "u1" })
+    assert s.toasts.len() == 1 && s.toasts[0].title == "Merged timetable" && s.toasts[0].buttons.len() == 1
+}
+
+priv fn says_in(s: State) -> str { if s.menu.git is .Some(m) { std.text.join([l.says.clone() for l in s.git_lines(m)], ", ") } else { "" } }
+
+test "a right-click offers what makes sense there" {
+    let s = at_work()
+    let look = looked("1", [work_in("src/boat.ts")])
+    look.refs.push(gush.core.GitRef { kind: .Branch, name: "timetable", id: "t" })
+    told(mut s, .Looked { look })
+    let _ = asked_git(mut s)
+    update(mut s, .GitMenu { thread: 0, spot: .Ref { kind: .Branch, name: "main" } })
+    assert says_in(s) == "Push it, New branch from it, Rename, Copy its name"
+    update(mut s, .GitMenu { thread: 0, spot: .Ref { kind: .Branch, name: "timetable" } })
+    assert says_in(s) == "Switch to it, Merge into main, Rebase onto it, Push it, New branch from it, Rename, Copy its name, Delete"
+    update(mut s, .GitMenu { thread: 0, spot: .Commit { id: "b" } })
+    assert says_in(s) == "New branch here, New tag here, Undo it with a new commit, Copy its id"
+    update(mut s, .GitNaming(.Branch { at: "b" }))
+    update(mut s, .GitNamed)
+    // Without a name nothing happens.
+    assert asked_git(mut s) == "" && s.over == .Project
+    update(mut s, .ProjectCalled("tides"))
+    update(mut s, .GitNamed)
+    assert asked_git(mut s) == "Making the branch" && s.over == .None
+}
+
+test "a longer message takes lines, and leaves the chat alone" {
+    let s = at_work()
+    told(mut s, .Looked { look: looked("1", [staged_in("src/boat.ts")]) })
+    let side = NOTE_FROM
+    update(mut s, .Write { side, first: 0, ask: .Put("One @src/boat.ts") })
+    update(mut s, .Write { side, first: 0, ask: .Put("\n") })
+    update(mut s, .Write { side, first: 0, ask: .Put("Two") })
+    assert s.gits[0].text == "One @src/boat.ts\nTwo" && s.threads[0].draft.is_empty() && s.focus == 0 && s.offer is .None
+}
+
+/// The line that lights up with the pointer on branch `name` in the list.
+priv fn lit_by(s: State, name: str) -> u32 {
+    let scene = ui.Scene.open<Msg>(8000, 1440.0, 900.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    let found: u32 = 0
+    for _ in 0..2 { let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    let id = ui.Id.root().child("window").child("parts").child("panes").child("pane0").child("body").child("git").child("side").child("list").child("r-$name")
+    if scene.rect_of(id) is .None { return 999 }
+    scene.eph.hover = id
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v); found = s.gits[0].under_pointer(mut v, ui.Id.root().child("window").child("parts").child("panes").child("pane0").child("body").child("git")) })
+    found
+}
+
+test "pointing at a branch lights up its own line" {
+    let s = sample(Look.graphite())
+    s.sample_git_whole(false)
+    let g = s.gits[0]
+    let (main, timetable) = (lit_by(s, "main"), lit_by(s, "faster-timetable"))
+    assert main < 900 && timetable < 900 && main != timetable
+    assert g.graph.rows[1].line == timetable
+}
+
+test "found commits come without lines, and the branches keep their colors" {
+    let s = at_work()
+    told(mut s, .Looked { look: looked("1", []) })
+    passes(mut s, 10)
+    let _ = asked_git(mut s)
+    told(mut s, .Page { page: gush.core.GitPage { from: 0, commits: [one("b", "a"), one("a", "")] }, find: gush.core.GitFind {} })
+    let before = s.gits[0].line_of("b")
+    update(mut s, .GitFinding(0))
+    update(mut s, .GitFind { thread: 0, text: "tide" })
+    passes(mut s, 10)
+    // Not at every letter.
+    assert asked_git(mut s) == ""
+    passes(mut s, 400)
+    assert asked_git(mut s) == "history 0 300 tide"
+    told(mut s, .Page { page: gush.core.GitPage { from: 0, commits: [one("a", "x")] }, find: gush.core.GitFind { words: "tide" } })
+    assert s.gits[0].graph.rows.len() == 1 && s.gits[0].graph.rows[0].lines.is_empty() && s.gits[0].line_of("b") == before
+    update(mut s, .GitFinding(0))
+    passes(mut s, 400)
+    assert asked_git(mut s) == "history 0 300"
+}

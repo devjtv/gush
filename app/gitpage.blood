@@ -1,0 +1,752 @@
+/// The Git screen: branches on the left, the graph in the middle, and what's picked on the right. `core/git_graph.blood` says where the
+/// lines run, and the engine does everything that git has to do.
+namespace gush
+
+const GIT_ROW: f32 = 32.0
+/// Between two lines of the graph, and from the edge to the first.
+priv const LANE: f32 = 16.0
+priv const LANE_LEFT: f32 = 20.0
+/// More lines than this get closer together instead of pushing the words away.
+priv const LANES_WIDE: f32 = 150.0
+priv const BEND: f32 = 9.0
+
+@derive(Eq)
+pub enum GitPick { Nothing, Work, Commit { id: str } }
+
+/// A file's changes, ready to be drawn.
+pub struct GitShown { pub of: gush.core.GitOf, pub path: str, pub mark: str = "", pub rows: Vec<GitDiffRow>, pub note: str = "" }
+
+/// One line of a difference. `hot` is the part of it that really changed.
+pub struct GitDiffRow { pub kind: gush.core.LineKind, pub at: u64, pub code: CodeLine, pub hot: Option<(u64, u64)> = .None, pub head: str = "" }
+
+/// What the Git screen of one thread shows.
+pub struct GitView {
+    pub thread: u64
+    pub look: gush.core.GitLook = gush.core.GitLook {}
+    pub commits: Vec<gush.core.GitCommit> = []
+    pub graph: gush.core.Graph
+    /// Only what's on the branch that's checked out, for the small one beside a chat.
+    pub own: Vec<gush.core.GitCommit> = []
+    pub own_graph: gush.core.Graph
+    /// The color and the line of every commit that has a name.
+    ref_lines: Vec<(str, u32, u32)> = []
+    pub more: bool = false
+    pub pick: GitPick = .Nothing
+    pub detail: Option<gush.core.GitDetail> = .None
+    /// The files that are open on the right, each as `git_key`.
+    pub open: Vec<str> = []
+    pub shown: Vec<GitShown> = []
+    /// What's searched for, and whether the field for it shows.
+    pub find: str = ""
+    pub finding: bool = false
+    pub title: str = ""
+    pub text: str = ""
+    pub amend: bool = false
+    /// The parts of the list on the left that are open.
+    pub folds: Vec<str> = ["here"]
+    /// The line that's lit up for a picture, where nothing hovers.
+    pub lit: Option<u32> = .None
+    /// Commits that came from a thread's agent: the commit, and the thread.
+    pub from_agents: Vec<(str, u64)> = []
+    /// What goes on, what went wrong last, and what has to be said yes to.
+    pub doing: str = ""
+    pub problem: str = ""
+    pub sure: Option<(gush.core.GitAct, gush.core.GitWarn)> = .None
+    then_commit: bool = false
+    wants_work: bool = false
+    /// Looking: whether there was an answer, whether one is on its way, since when, and how long the last one took.
+    pub known: bool = false
+    looking: bool = false
+    asked_ms: u64 = 0
+    took_ms: u64 = 0
+    /// The pages of history: the search they're for, the state of the repository they show, and the one that was asked about.
+    found: gush.core.GitFind = gush.core.GitFind {}
+    page_mark: str = ""
+    asked_mark: str = ""
+    paging: bool = false
+    paged_ms: u64 = 0
+    typed_ms: u64 = 0
+    /// Files whose lines are on their way.
+    waits: Vec<str> = []
+}
+
+pub fn State.git_of(s: State, thread: u64) -> Option<u64> { s.gits.find_index({ g => g.thread == thread }) }
+
+fn git_key(of: gush.core.GitOf, path: str) -> str { match of { .Work => "w/$path", .Staged => "s/$path", .Commit { .. } => "c/$path" } }
+
+/// Puts a name in the list, or takes it out.
+fn flipped(all: Vec<str>, name: str) -> Vec<str> {
+    let out = [x.clone() for x in all if x != name]
+    if out.len() == all.len() { out.push(name.clone()) }
+    out
+}
+
+/// The colours of the lines. The first is for the main branch, and is the theme's own.
+fn Look.branch(l: Look, n: u32) -> ui.Color {
+    if n == 0 { return l.working }
+    if n == PLAIN_LINE { return l.quiet }
+    let all: [u32; 7] = if l.dark { [0xb18cff, 0x3fd0b6, 0xf2b25c, 0xf27ab0, 0x8fd36b, 0xff8d6b, 0xd8cf5e] } else { [0x7a4fd6, 0x0d8f7c, 0xb26a00, 0xc2387a, 0x4b8a1f, 0xcf4f2a, 0x7d7400] }
+    ui.Color.mix_srgb(hex(all[((n - 1) % 7).to_u64()]), l.ink, 0.06)
+}
+
+/// Words on one line, whatever happens: what doesn't fit ends in "…".
+fn one_line(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, room: f32, color: ui.Color) {
+    let said = fit(mut v, text, font, std.num.max(0.0, room))
+    let high = std.f32.ceil(font.size_pt * 1.5)
+    v.stack(key, ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text(said, font)) }, h: .Fixed { pt: high } }) { mut v => let _ = v.paint_text(said, ui.PaintText { at: ui.Rect.new(0.0, 0.0, room + 40.0, high), color, font }) }
+}
+
+// The top
+
+fn git_head(s: State, mut v: ui.View<Msg>, thread: u64, at: u64, width: f32, corner: f32) {
+    let l = s.look
+    let branch = s.git_of(thread) ?? 0
+    let look = if branch < s.gits.len() { s.gits[branch].look.clone() } else { gush.core.GitLook {} }
+    let font = ui.Font.sized(14.0, TEXT_BOLD)
+    let wide = width - corner > 700.0
+    let here = look.refs.find_index({ r => r.kind is .Branch && r.name == look.branch })
+    v.row("git-head", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, gap: 10.0, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0 + corner, bottom: 0.0 } }) { mut v =>
+        v.on_click(.Focus(at))
+        icon(s, mut v, "b", "git-branch", .Quiet)
+        let name = if look.branch.is_empty() { "No branch" } else { look.branch.clone() }
+        one_line(mut v, "t", name, font, if wide { width - corner - 480.0 } else { width - corner - 290.0 }, l.ink)
+        if here is .Some(i) { ahead_behind(s, mut v, "apart", look.refs[i], 13.0) }
+        v.space()
+        v.row("do", ui.Box { w: .Hug, align: .Center, gap: if wide { 2.0 } else { TOOL_GAP } }) { mut v =>
+            head_button(s, mut v, thread, "refresh-cw", .Fetch, wide)
+            head_button(s, mut v, thread, "download", .Pull, wide)
+            head_button(s, mut v, thread, "upload", .Push { branch: look.branch.clone(), over: false }, wide)
+        }
+        v.row("tools", ui.Box { w: .Hug, align: .Center, gap: TOOL_GAP }) { mut v =>
+            tool(s, mut v, "find", "search", "Find a commit", s.git_of(thread) is .Some(i) && s.gits[i].finding, l.sheet, .GitFinding(thread))
+            tool(s, mut v, "close", "x", "Close", false, l.sheet, .ClosePane(at))
+        }
+    }
+}
+
+priv fn head_button(s: State, mut v: ui.View<Msg>, thread: u64, name: str, move act: gush.core.GitAct, wide: bool) {
+    let l = s.look
+    let on = s.git_of(thread) is .Some(i) && s.gits[i].doing == doing_said(act)
+    let (key, says) = match act { .Fetch => ("fetch", "Fetch"), .Pull => ("pull", "Pull"), _ => ("push", "Push") }
+    let words = if on { "${doing_said(act)}…" } else { says }
+    if !wide { tool(s, mut v, key, name, words, on, l.sheet, .GitDo { thread, act }); return }
+    let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.glass(l.sheet, 0.08)), pressed_bg: .Some(l.glass(l.sheet, 0.14)) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
+        v.on_click(.GitDo { thread, act })
+        v.describe_label(words)
+        icon(s, mut v, "i", name, .Quiet)
+        v.text_box("t", words, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
+    }
+}
+
+/// How far a branch is from the one on the server: what's there and not here, and the other way round.
+priv fn ahead_behind(s: State, mut v: ui.View<Msg>, key: str, r: gush.core.GitRef, size: f32) {
+    let l = s.look
+    if r.ahead == 0 && r.behind == 0 { return }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        if r.behind > 0 { v.text_box("b", "↓${r.behind}", .Hug, .Hug, v.style(ink(size, TEXT_MEDIUM, l.quiet))) }
+        if r.ahead > 0 { v.text_box("a", "↑${r.ahead}", .Hug, .Hug, v.style(ink(size, TEXT_MEDIUM, l.quiet))) }
+    }
+}
+
+// The page
+
+fn git_page(s: State, mut v: ui.View<Msg>, thread: u64, width: f32) {
+    let l = s.look
+    let at = s.git_of(thread) ?? return
+    let g = s.gits[at]
+    let side = if width >= 1000.0 { 212.0 } else { 0.0 }
+    // A small one shows the graph or what's picked, not half of both.
+    let small = width < ONE_THING
+    let right = if g.pick is .Nothing { 0.0 } else if small { width } else { std.f32.clamp(width * 0.36, 320.0, 540.0) }
+    let middle = if small { width } else { std.num.max(0.0, width - side - right) }
+    v.row("git", ui.Box { w: .Fill, h: .Fill, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        let lit = { let here = v.scope_id(); g.lit ?? g.under_pointer(mut v, here) }
+        if side > 0.0 { git_side(s, mut v, g, side) }
+        if !small || g.pick is .Nothing { v.col("graph", ui.Box { w: .Fixed { pt: middle }, h: .Fill }) { mut v => git_graph(s, mut v, g, middle, lit) } }
+        if right > 0.0 {
+            v.row("right", ui.Box { w: .Fixed { pt: right }, h: .Fill }) { mut v =>
+                v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(if small { l.sheet } else { l.line }) }) })
+                v.col("what", ui.Box { w: .Fixed { pt: right - 1.0 }, h: .Fill }) { mut v =>
+                    if small {
+                        v.row("back", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                            tool(s, mut v, "b", "arrow-left", "Back to the graph", false, l.sheet, .GitPick { thread: g.thread, pick: .Nothing })
+                            v.text_box("t", "All commits", .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+                        }
+                    }
+                    match g.pick { .Work => git_work(s, mut v, g, right - 1.0, false), _ => git_commit(s, mut v, g, right - 1.0) }
+                }
+            }
+        }
+    }
+}
+
+/// Narrower than this there's only room for one thing.
+priv const ONE_THING: f32 = 780.0
+
+priv const NO_LINE: u32 = 4_000_000
+
+/// The line of the branch under the pointer, in the list on the left.
+fn GitView.under_pointer(g: GitView, mut v: ui.View<Msg>, page: ui.Id) -> u32 {
+    let list = page.child("side").child("list")
+    for r in g.look.refs {
+        if r.kind is .Tag || !v.hover_within(list.child("r-${r.name}")) { continue }
+        if g.line_of(r.id) is .Some((_, line)) { return line }
+    }
+    NO_LINE
+}
+
+/// Where a commit is in the whole graph: its color and its line. Also while only found commits are on screen.
+fn GitView.line_of(g: GitView, id: str) -> Option<(u32, u32)> { for x in g.ref_lines { if x.0 == id { return .Some((x.1, x.2)) } }; .None }
+
+/// Found commits have nothing between them, so they're all the same color.
+const PLAIN_LINE: u32 = 1_000
+
+// Branches
+
+priv fn git_side(s: State, mut v: ui.View<Msg>, g: GitView, wide: f32) {
+    v.col("side", ui.Box { w: .Fixed { pt: wide }, h: .Fill }) { mut v =>
+        v.scroll("list", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 16.0 } }) { mut v =>
+            let all = g.look.refs
+            part_head(s, mut v, g, "here", "Branches", count_refs(all, .Branch))
+            if g.folds.contains("here") { for r in all { if r.kind is .Branch { ref_row(s, mut v, g, r, wide) } } }
+            part_head(s, mut v, g, "far", "On the server", count_refs(all, .Far))
+            if g.folds.contains("far") { for r in all { if r.kind is .Far { ref_row(s, mut v, g, r, wide) } } }
+            part_head(s, mut v, g, "stashes", "Stashes", g.look.stashes.len())
+            if g.folds.contains("stashes") { for x in g.look.stashes { side_row(s, mut v, "s-${x.id}", "archive", x.says, wide, .GitPick { thread: g.thread, pick: .Commit { id: x.id.clone() } }, .GitMenu { thread: g.thread, spot: .Stash { id: x.id.clone() } }) } }
+            part_head(s, mut v, g, "tags", "Tags", count_refs(all, .Tag))
+            if g.folds.contains("tags") { for r in all { if r.kind is .Tag { side_row(s, mut v, "t-${r.name}", "tag", r.name, wide, .GitPick { thread: g.thread, pick: .Commit { id: r.id.clone() } }, .GitMenu { thread: g.thread, spot: .Ref { kind: .Tag, name: r.name.clone() } }) } } }
+        }
+    }
+}
+
+priv fn count_refs(all: Vec<gush.core.GitRef>, kind: gush.core.GitRefKind) -> u64 { let n: u64 = 0; for r in all { if r.kind == kind { n += 1 } }; n }
+
+priv fn part_head(s: State, mut v: ui.View<Msg>, g: GitView, key: str, name: str, count: u64) {
+    if count == 0 { return }
+    let l = s.look
+    if key != "here" { v.spacer("gap-$key", .Fill, .Fixed { pt: 10.0 }) }
+    v.row("h-$key", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+        v.on_click(.GitFold { thread: g.thread, part: key.clone() })
+        v.text_box("t", name, .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.faint)))
+        v.space()
+        if !g.folds.contains(key) { v.text_box("n", "$count", .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+        arrow(s, mut v, "o", g.folds.contains(key))
+    }
+}
+
+priv fn ref_row(s: State, mut v: ui.View<Msg>, g: GitView, r: gush.core.GitRef, wide: f32) {
+    let l = s.look
+    let here = r.kind is .Branch && r.name == g.look.branch
+    let color = if g.line_of(r.id) is .Some((c, _)) { l.branch(c) } else { l.faint }
+    let st = v.style(ui.Style { radius: 7.0, bg: .Some(l.tint(l.sheet, if here { 0.09 } else { 0.0 })), hover_bg: .Some(l.tint(l.sheet, if here { 0.09 } else { 0.05 })) })
+    v.row("r-${r.name}", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: st }) { mut v =>
+        v.on_click(.GitPick { thread: g.thread, pick: .Commit { id: r.id.clone() } })
+        v.on_right_click(.GitMenu { thread: g.thread, spot: .Ref { kind: r.kind, name: r.name.clone() } })
+        v.describe_label(r.name)
+        v.stack("dot", ui.Box.fixed(8.0, 8.0)) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 8.0, 8.0), fill: color, radius: 4.0 }) }
+        let font = ui.Font.sized(13.0, if here { TEXT_MEDIUM } else { TEXT })
+        let side = (if r.ahead > 0 { 26.0 } else { 0.0 }) + (if r.behind > 0 { 26.0 } else { 0.0 }) + (if r.folder.is_empty() { 0.0 } else { 24.0 })
+        one_line(mut v, "t", r.name, font, wide - 64.0 - side, if here { l.ink } else { l.quiet })
+        v.space()
+        if !r.folder.is_empty() { icon(s, mut v, "f", "bot", .Faint) }
+        ahead_behind(s, mut v, "apart", r, 12.0)
+    }
+}
+
+priv fn side_row(s: State, mut v: ui.View<Msg>, key: str, name: str, says: str, wide: f32, move msg: Msg, move menu: Msg) {
+    let l = s.look
+    v.row(key, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(ROW_PAD, 0.0), style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+        v.on_click(msg.clone())
+        v.on_right_click(menu.clone())
+        v.describe_label(says)
+        icon(s, mut v, "i", name, .Faint)
+        one_line(mut v, "t", says, ui.Font.sized(13.0, TEXT), wide - 62.0, l.quiet)
+    }
+}
+
+// The graph
+
+/// What needs an answer, what went wrong, or what stopped halfway. Only one of them, and nothing when all is well.
+priv fn git_bar(s: State, mut v: ui.View<Msg>, g: GitView, wide: f32) {
+    let l = s.look
+    let thread = g.thread
+    let (title, more, buttons): (str, str, Vec<(str, Msg)>) = if g.sure is .Some((act, warn)) {
+        (warn.says.clone(), some_of(warn.lost), [("Cancel", .GitNo(thread)), (yes_said(act), .GitYes(thread))])
+    } else if !g.problem.is_empty() && g.look.halfway is .None { (g.problem.clone(), "", [("OK", .GitNo(thread))]) }
+    else if g.look.halfway is .Some(h) {
+        let what = match h.what { .Merge => "The merge", .Rebase => "The rebase", .Pick => "Copying the commit", .Revert => "The revert" }
+        let left: u64 = 0
+        for f in g.look.files { if f.conflict { left += 1 } }
+        let all: Vec<(str, Msg)> = [("Stop", .GitDo { thread, act: .GiveUp })]
+        if h.what is .Rebase { all.push(("Skip this one", .GitDo { thread, act: .SkipOne })) }
+        if left == 0 { all.push(("Go on", .GitDo { thread, act: .GoOn })) }
+        ("$what stopped halfway${if h.steps > 0 { ", at ${h.step} of ${h.steps}" } else { "" }}", if left > 0 { "${gush.core.counted(left, "file")} changed on both sides. Choose what to keep in each." } else if !g.problem.is_empty() { g.problem.clone() } else { "Everything is solved, so it can go on." }, all)
+    } else { return }
+    v.col("bar", ui.Box { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        let box = ui.Box { gap: 10.0, pad: ui.Insets.xy(14.0, 12.0), style: v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.06)), radius: 10.0 }) }
+        // With room to spare the buttons go beside the words.
+        if wide >= 720.0 {
+            box.align = .Center
+            v.row("b", box) { mut v =>
+                bar_words(l, mut v, title, more, wide - 400.0)
+                v.space()
+                bar_buttons(l, mut v, buttons)
+            }
+        } else {
+            v.col("b", box) { mut v =>
+                bar_words(l, mut v, title, more, wide - 48.0)
+                v.row("do", ui.Box { h: .Fixed { pt: 32.0 } }) { mut v => v.space(); bar_buttons(l, mut v, buttons) }
+            }
+        }
+    }
+}
+
+priv fn bar_words(l: Look, mut v: ui.View<Msg>, title: str, more: str, room: f32) {
+    v.col("w", ui.Box { w: .Fixed { pt: room }, gap: 3.0 }) { mut v =>
+        paragraph(l, mut v, "t", title, room, 13.0, 19.0, TEXT_MEDIUM, l.ink)
+        if !more.is_empty() { paragraph(l, mut v, "m", more, room, 12.5, 18.0, TEXT, l.quiet) }
+    }
+}
+
+priv fn bar_buttons(l: Look, mut v: ui.View<Msg>, buttons: Vec<(str, Msg)>) {
+    v.row("do", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, gap: BUTTON_GAP }) { mut v =>
+        // Skipping loses a commit, so it never looks like the thing to do.
+        for i in 0..buttons.len() { button(l, mut v, "b$i", buttons[i].0, i > 0 && i + 1 == buttons.len() && buttons[i].0 != "Skip this one", l.tint(l.sheet, 0.06), buttons[i].1.clone()) }
+    }
+}
+
+/// The first few of them, and how many more there are.
+fn some_of(all: Vec<str>) -> str {
+    let out = ""
+    for i in 0..std.num.min(3, all.len()) { if i > 0 { out.push(", ") }; out.push(all[i]) }
+    if all.len() > 3 { out.push(" and ${all.len() - 3} more") }
+    out
+}
+
+/// The word on the button that says yes. It names what will happen.
+fn yes_said(act: gush.core.GitAct) -> str {
+    match act {
+        .Discard { .. } | .DiscardBlocks { .. } => "Throw away", .DeleteBranch { .. } | .DeleteTag { .. } | .DropStash { .. } => "Delete", .Push { .. } => "Replace it"
+        .Commit { .. } => "Change it anyway", .Switch { .. } => "Switch", .Merge { .. } => "Merge", .Rebase { .. } => "Rebase", .Pull => "Pull", .GiveUp => "Stop it", .SkipOne => "Skip it", _ => "Go on"
+    }
+}
+
+priv fn git_graph(s: State, mut v: ui.View<Msg>, g: GitView, wide: f32, lit: u32) {
+    let l = s.look
+    let lanes = std.num.max(1.0, g.graph.wide.to_f32())
+    let step = std.num.min(LANE, LANES_WIDE / lanes)
+    let room = LANE_LEFT + (lanes - 1.0) * step + 16.0
+    let skip = g.graph.rows.len() - std.num.min(g.graph.rows.len(), g.commits.len())
+    git_bar(s, mut v, g, wide)
+    if g.finding {
+        v.row("find", ui.Box { h: .Fixed { pt: 46.0 }, pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+            let under = l.tint(l.sheet, 0.05)
+            v.row("b", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(under), radius: 8.0 }) }) { mut v =>
+                icon(s, mut v, "i", "search", .Faint)
+                v.field("f", "Words, a name, a commit's id or a file", g.find, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if g.find.is_empty() { l.faint } else { l.ink }), bg: .Some(under), pad: ui.Insets.xy(1.0, 0.0) }) }) { move typed => .GitFind { thread: g.thread, text: move typed } }
+                v.on_key(.Escape, ui.Mods {}, .GitFinding(g.thread))
+            }
+        }
+    }
+    v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 16.0 } }) { mut v =>
+        let (from, upto) = s.git_near(g)
+        if from > 0 { v.spacer("above", .Fill, .Fixed { pt: from.to_f32() * GIT_ROW }) }
+        for i in from..upto {
+            if i < skip { work_row(s, mut v, g, i, wide - 16.0, step, room, lit) } else { commit_row(s, mut v, g, g.graph, i, g.commits[i - skip], wide - 16.0, step, room, lit) }
+        }
+        if upto < g.graph.rows.len() { v.spacer("below", .Fill, .Fixed { pt: (g.graph.rows.len() - upto).to_f32() * GIT_ROW }) }
+        if g.graph.rows.is_empty() && g.known && !g.paging {
+            v.col("none", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                if g.find.trim().is_empty() { nothing_here(l, mut v, "No commits yet", "The first one shows up here.", wide - 40.0) } else { nothing_here(l, mut v, "No commit matches “${g.find}”", "Try fewer letters, a name, or a file.", wide - 40.0) }
+            }
+        }
+    }
+}
+
+priv fn row_look(l: Look, mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
+    v.style(ui.Style { radius: 8.0, bg: .Some(l.tint(l.sheet, if on { 0.10 } else { 0.0 })), hover_bg: .Some(l.tint(l.sheet, if on { 0.10 } else { 0.045 })) })
+}
+
+priv fn work_row(s: State, mut v: ui.View<Msg>, g: GitView, i: u64, wide: f32, step: f32, room: f32, lit: u32) {
+    let l = s.look
+    let on = g.pick is .Work
+    v.row("work", ui.Box { h: .Fixed { pt: GIT_ROW }, align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 }, style: row_look(l, mut v, on) }) { mut v =>
+        v.on_click(.GitPick { thread: g.thread, pick: .Work })
+        v.on_right_click(.GitMenu { thread: g.thread, spot: .Work })
+        rails(s, mut v, g.graph, i, step, room, lit, true, l.tint(l.sheet, if on { 0.10 } else { 0.0 }))
+        let n = g.look.files.len() + g.look.more
+        v.text_box("t", if n == 0 { "Nothing changed" } else { gush.core.counted(n, "changed file") }, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, if n == 0 { l.faint } else { l.ink })))
+        v.space()
+        counts(l, mut v, g.look.files)
+    }
+}
+
+priv fn counts(l: Look, mut v: ui.View<Msg>, files: Vec<gush.core.GitFile>) {
+    let (more, less): (u64, u64) = (0, 0)
+    for f in files { for c in [f.staged.clone(), f.work.clone()] { if c is .Some(x) { more += x.added; less += x.removed } } }
+    plus_minus(l, mut v, more, less)
+}
+
+priv fn plus_minus(l: Look, mut v: ui.View<Msg>, more: u64, less: u64) {
+    if more > 0 { v.text_box("a", "+$more", .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.finished))) }
+    if less > 0 { v.text_box("r", "−$less", .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.failed))) }
+}
+
+priv fn commit_row(s: State, mut v: ui.View<Msg>, g: GitView, graph: gush.core.Graph, i: u64, c: gush.core.GitCommit, wide: f32, step: f32, room: f32, lit: u32) {
+    let l = s.look
+    let row = graph.rows[i]
+    let on = g.pick is .Commit { id } && id == c.id
+    let dim = lit != NO_LINE && lit != row.line
+    v.row("c-${c.id}", ui.Box { h: .Fixed { pt: GIT_ROW }, align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 }, style: row_look(l, mut v, on) }) { mut v =>
+        v.on_click(.GitPick { thread: g.thread, pick: .Commit { id: c.id.clone() } })
+        v.on_right_click(.GitMenu { thread: g.thread, spot: .Commit { id: c.id.clone() } })
+        v.describe_label(c.title)
+        rails(s, mut v, graph, i, step, room, lit, false, l.tint(l.sheet, if on { 0.10 } else { 0.0 }))
+        let (who, when) = (wide > 560.0, wide > 380.0)
+        let left = wide - room - 36.0 - (if who { 112.0 } else { 0.0 }) - (if when { 68.0 } else { 0.0 })
+        left = labels(s, mut v, g, c.id, l.branch(if g.line_of(c.id) is .Some((own, _)) { own } else { row.color }), left, dim)
+        let font = ui.Font.sized(13.0, if on { TEXT_MEDIUM } else { TEXT })
+        let agent = g.from_agents.find_index({ x => x.0 == c.id })
+        if agent is .Some(_) { left -= 24.0 }
+        one_line(mut v, "t", c.title, font, std.num.max(40.0, left), if dim { l.faint } else if row.merge { l.quiet } else { l.ink })
+        if agent is .Some(n) { s.art.icon(mut v, "agent", agent_icon(s.threads[g.from_agents[n].1].agent), .Faint, 14.0) }
+        v.space()
+        let small = v.style(ink(12.5, TEXT, l.faint))
+        if who { v.row("who", ui.Box { w: .Fixed { pt: 104.0 } }) { mut v => v.text_box("t", fit(mut v, c.author, ui.Font.sized(12.5, TEXT), 100.0), .Hug, .Hug, small) } }
+        if when { v.row("when", ui.Box { w: .Fixed { pt: 60.0 }, justify: .End }) { mut v => v.text_box("t", git_when(s.now_ms, c.at_ms), .Hug, .Hug, small) } }
+    }
+}
+
+/// The branches and tags at a commit. Answers how much room is left for the words.
+priv fn labels(s: State, mut v: ui.View<Msg>, g: GitView, id: str, color: ui.Color, room: f32, dim: bool) -> f32 {
+    let l = s.look
+    let left = room
+    for r in g.look.refs {
+        if r.id != id { continue }
+        // One on the server that's at the same commit as its branch here is only a cloud on that one.
+        if r.kind is .Far && g.look.refs.any({ x => x.kind is .Branch && x.id == id && x.far == r.name }) { continue }
+        let here = r.kind is .Branch && r.name == g.look.branch
+        let cloud = r.kind is .Far || r.kind is .Branch && !r.far.is_empty() && g.look.refs.any({ x => x.kind is .Far && x.name == r.far && x.id == id })
+        let font = ui.Font.sized(12.0, TEXT_MEDIUM)
+        let said = fit(mut v, if r.kind is .Far { gush.core.short_far(r.name) } else { r.name.clone() }, font, std.num.min(190.0, std.num.max(64.0, room * 0.36)))
+        let w = v.measure_text(said, font) + 16.0 + (if cloud || r.kind is .Tag { 18.0 } else { 0.0 })
+        if left - w < 60.0 { break }
+        left -= w + 8.0
+        let tone = if r.kind is .Tag { l.quiet } else { color }
+        let under = l.soft(tone, if dim { 0.08 } else if here { 1.0 } else if l.dark { 0.20 } else { 0.14 })
+        let words = if dim { l.faint } else if here { l.sheet } else { ui.Color.mix_srgb(tone, l.ink, 0.35) }
+        v.row("l-${r.name}", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(under) }) }) { mut v =>
+            if r.kind is .Tag { s.art.icon(mut v, "g", "tag", .Quiet, 12.0) }
+            v.text_box("t", said, .Hug, .Hug, v.style(ui.Style { font, color: .Some(words) }))
+            if cloud { s.art.icon(mut v, "c", "cloud", if dim { .Faint } else if here { .OnInk } else { .Quiet }, 12.0) }
+        }
+    }
+    left
+}
+
+priv fn lane_x(n: u32, step: f32) -> f32 { LANE_LEFT + n.to_f32() * step }
+
+priv fn rail_style(l: Look, c: u32, line: u32, soft: bool, lit: u32) -> ui.canvas.StrokeStyle {
+    let faint = lit != NO_LINE && lit != line
+    if soft { return ui.canvas.StrokeStyle { width: 2.0, ink: l.faint, dash_period: 5.0, dash_duty: 0.5, caps: ui.CAP_DASH } }
+    ui.canvas.StrokeStyle { width: if lit == line { 2.6 } else { 2.0 }, ink: if faint { l.soft(l.branch(c), 0.34) } else { l.branch(c) }, caps: ui.CAP_ROUND }
+}
+
+/// The lines of one row: the lower half of what comes from above, the upper half of what goes on, and its dot.
+/// A branch whose parent is the very next commit bends into that commit, and not over the line beside it on the way.
+priv fn goes_late(rows: [gush.core.GraphRow], i: u64, x: gush.core.GraphLine) -> bool { !rows[i].merge && i + 1 < rows.len() && rows[i + 1].lane == x.to }
+
+priv fn rails(s: State, mut v: ui.View<Msg>, graph: gush.core.Graph, i: u64, step: f32, room: f32, lit: u32, work: bool, under: ui.Color) {
+    let l = s.look
+    let rows = graph.rows
+    let half = GIT_ROW / 2.0
+    let bend = std.num.min(BEND, step)
+    v.canvas("rails", ui.Size { w: room, h: GIT_ROW }) { mut p, _ =>
+        if i > 0 {
+            for x in rows[i - 1].lines {
+                let (a, b) = (lane_x(x.from, step), lane_x(x.to, step))
+                let st = rail_style(l, x.color, x.line, x.soft, lit)
+                // It went over in the row above, or it does here, into this commit.
+                if x.from == x.to || x.from == rows[i - 1].lane && !goes_late(rows, i - 1, x) { p.line(spot(b, 0.0), spot(b, half), st); continue }
+                let way = if a > b { -1.0 } else { 1.0 }
+                p.line(spot(a, 0.0), spot(a, half - bend), st)
+                p.quad_bezier(spot(a, half - bend), spot(a, half), spot(a + way * bend, half), st)
+                p.line(spot(a + way * bend, half), spot(b, half), st)
+            }
+        }
+        for x in rows[i].lines {
+            let (a, b) = (lane_x(x.from, step), lane_x(x.to, step))
+            let st = rail_style(l, x.color, x.line, x.soft, lit)
+            if x.from == x.to || x.from != rows[i].lane || goes_late(rows, i, x) { p.line(spot(a, half), spot(a, GIT_ROW), st); continue }
+            let way = if b > a { 1.0 } else { -1.0 }
+            p.line(spot(a, half), spot(b - way * bend, half), st)
+            p.quad_bezier(spot(b - way * bend, half), spot(b, half), spot(b, half + bend), st)
+            p.line(spot(b, half + bend), spot(b, GIT_ROW), st)
+        }
+        let (x, c) = (lane_x(rows[i].lane, step), rail_style(l, rows[i].color, rows[i].line, false, lit).ink)
+        let mid = spot(x, half)
+        if work { disc(mut p, mid, 4.6, under); p.arc(mid, 4.6, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.8, ink: l.quiet, dash_period: 3.6, dash_duty: 0.55, caps: ui.CAP_DASH }) }
+        else if rows[i].merge { disc(mut p, mid, 3.8, under); p.arc(mid, 3.8, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.2, ink: c }) }
+        else { disc(mut p, mid, 4.8, c) }
+    }
+    v.decorative()
+}
+
+fn disc(mut p: ui.canvas.Ctx, mid: ui.canvas.Pt, r: f32, c: ui.Color) { p.line(mid, spot(mid.x, mid.y + 0.05), ui.canvas.StrokeStyle { width: r * 2.0, ink: c, caps: ui.CAP_ROUND }) }
+
+// A commit
+
+priv fn git_commit(s: State, mut v: ui.View<Msg>, g: GitView, wide: f32) {
+    let l = s.look
+    let .Some(d) = g.detail else { return }
+    v.scroll("commit-${d.id}", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 20.0 }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        v.col("words", ui.Box { gap: 10.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 18.0 } }) { mut v =>
+            paragraph(l, mut v, "title", d.title, wide - 40.0, 16.0, 23.0, TEXT_BOLD, l.ink)
+            v.row("by", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                letter(s, mut v, d.author)
+                v.text_box("a", d.author, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.quiet)))
+                v.text_box("w", "${past_when(s.now_ms, d.at_ms)} ago", .Hug, .Hug, v.style(ink(13.0, TEXT, l.faint)))
+                v.space()
+                v.text_box("i", d.id[0..std.num.min(7, d.id.len())].clone(), .Hug, .Hug, v.style(ink(12.5, CODE, l.faint)))
+                tool(s, mut v, "copy", "copy", "Copy the commit's id", false, l.sheet, .CopyText(d.id.clone()))
+            }
+            if !d.text.is_empty() { paragraph(l, mut v, "text", d.text, wide - 40.0, 13.0, 20.0, TEXT, l.quiet) }
+        }
+        let head = gush.core.counted(d.files.len() + d.more, "file")
+        files_head(l, mut v, "files", head, "", .Nothing)
+        for f in d.files { git_file(s, mut v, g, .Commit { id: d.id.clone() }, f, wide - 20.0) }
+    }
+}
+
+/// The first letter of someone's name, in a colour that's always the same for them.
+priv fn letter(s: State, mut v: ui.View<Msg>, name: str) {
+    let l = s.look
+    let n: u32 = 3
+    for c in name.chars() { n = (n * 31 + c) % 65_521 }
+    let c = l.branch(1 + n % 7)
+    let first = if name.is_empty() { "?" } else { name[0..std.text.next_grapheme(name, 0)].upper() }
+    v.row("letter", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 11.0, bg: .Some(l.soft(c, 0.24)) }) }) { mut v =>
+        v.text_box("t", first, .Hug, .Hug, v.style(ink(11.5, TEXT_BOLD, ui.Color.mix_srgb(c, l.ink, 0.3))))
+    }
+}
+
+priv fn files_head(l: Look, mut v: ui.View<Msg>, key: str, name: str, does: str, move msg: Msg) {
+    v.row("s-$key", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("t", name, .Hug, .Hug, v.style(ink(13.0, TEXT_BOLD, l.ink)))
+        v.space()
+        if !does.is_empty() { quiet_button(l, mut v, "all", does, msg.clone()) }
+    }
+}
+
+priv fn git_file(s: State, mut v: ui.View<Msg>, g: GitView, of: gush.core.GitOf, f: gush.core.Changed, wide: f32) {
+    let l = s.look
+    let key = git_key(of, f.path)
+    let open = g.open.contains(key)
+    let name = gush.core.last_part(f.path)
+    let over = v.hover_within(v.scope_id().child("f-$key").child("head"))
+    v.col("f-$key", ui.Box {}) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }) { mut v =>
+            v.on_click(.GitOpen { thread: g.thread, of: of.clone(), path: f.path.clone() })
+            v.on_right_click(.GitMenu { thread: g.thread, spot: .File { of: of.clone(), path: f.path.clone() } })
+            v.describe_label(f.path)
+            arrow(s, mut v, "o", open)
+            let font = ui.Font.sized(13.0, TEXT_MEDIUM)
+            let said = fit(mut v, name, font, wide - 150.0)
+            v.text_box("n", said, .Hug, .Hug, v.style(ui.Style { font, color: .Some(l.ink) }))
+            let small = ui.Font.sized(12.5, TEXT)
+            let room = wide - 190.0 - v.measure_text(said, font)
+            if room > 40.0 { v.text_box("d", fit(mut v, gush.core.folder_of(f.path), small, room), .Hug, .Hug, v.style(ui.Style { font: small, color: .Some(l.faint) })) }
+            v.space()
+            if f.kind is .New { v.text_box("k", "New", .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+            else if f.kind is .Deleted { v.text_box("k", "Deleted", .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+            else if f.kind is .Conflict { v.text_box("k", "Conflict", .Hug, .Hug, v.style(ink(12.5, TEXT_MEDIUM, l.needs))) }
+            plus_minus(l, mut v, f.added, f.removed)
+            if over && !(of is .Commit { .. }) { tool(s, mut v, "stage", if of is .Work { "plus" } else { "minus" }, if of is .Work { "Stage" } else { "Unstage" }, false, l.sheet, .GitDo { thread: g.thread, act: if of is .Work { .Stage { paths: [f.path.clone()] } } else { .Unstage { paths: [f.path.clone()] } } }) }
+        }
+        if f.kind is .Conflict && of is .Work {
+            v.row("keep", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: BUTTON_GAP, pad: ui.Insets { left: 32.0, top: 0.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+                for (whose, says) in whose_lines() { button(l, mut v, says, says, false, l.sheet, .GitDo { thread: g.thread, act: .Take { path: f.path.clone(), whose } }) }
+            }
+        }
+        let shown = g.shown.find_index({ x => x.path == f.path && x.of == of })
+        let tall = if open && shown is .Some(i) { diff_tall(g.shown[i], diff_cols(wide, code_cell(mut v))) } else { 0.0 }
+        unfold(mut v, "lines", open && shown is .Some(_), tall) { mut v => if shown is .Some(i) { git_diff(s, mut v, g.thread, g.shown[i], wide) } }
+    }
+}
+
+// Lines
+
+priv const DIFF_ROW: f32 = 20.0
+priv const DIFF_X: f32 = 50.0
+
+priv fn diff_tall(x: GitShown, cols: u64) -> f32 { let n: u64 = 0; for r in x.rows { n += r.code.rows(cols) }; std.num.max(1, n).to_f32() * DIFF_ROW + 22.0 }
+
+priv fn diff_cols(wide: f32, cell: f32) -> u64 { std.num.max(16, ((wide - DIFF_X - 10.0) / std.num.max(1.0, cell)).to_u64()) }
+
+fn code_cell(mut v: ui.View<Msg>) -> f32 { v.measure_text("0000000000", ui.Font.sized(12.0, CODE)) / 10.0 }
+
+priv fn git_diff(s: State, mut v: ui.View<Msg>, thread: u64, x: GitShown, wide: f32) {
+    let l = s.look
+    let cell = code_cell(mut v)
+    let cols = diff_cols(wide, cell)
+    v.stack("lines", ui.Box { h: .Fixed { pt: diff_tall(x, cols) - 8.0 }, style: v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.035)), radius: 8.0, clip_children: true }) }) { mut v =>
+        if x.rows.is_empty() { let _ = v.paint_text(x.note, ui.PaintText { at: ui.Rect.new(12.0, 8.0, wide - 20.0, DIFF_ROW), color: l.faint, font: ui.Font.sized(12.5, TEXT) }) }
+        let at: u64 = 0
+        for r in x.rows {
+            let y = 7.0 + at.to_f32() * DIFF_ROW
+            let n = r.code.rows(cols)
+            at += n
+            let tone = match r.kind { .Added => l.finished, .Removed => l.failed, _ => l.sheet }
+            if r.kind is .Added | .Removed {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, wide, n.to_f32() * DIFF_ROW), fill: l.soft(tone, if l.dark { 0.12 } else { 0.10 }) })
+            }
+            if r.kind is .Gap {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(DIFF_X, y + DIFF_ROW / 2.0, wide - DIFF_X - 12.0, 1.0), fill: l.line })
+                continue
+            }
+            let _ = v.paint_text("${r.at}", ui.PaintText { at: ui.Rect.new(8.0, y + 1.0, 30.0, DIFF_ROW), color: if r.kind is .Same { l.faint } else { ui.Color.mix_srgb(tone, l.faint, 0.35) }, font: ui.Font.aligned(11.0, CODE, .Right) })
+            for k in 0..n {
+                let (from, upto) = r.code.part(k, cols)
+                let (left, top) = (DIFF_X + (if k == 0 { 0.0 } else { r.code.hang(cols).to_f32() * cell }), y + k.to_f32() * DIFF_ROW)
+                if r.hot is .Some((a, b)) && a < upto && b > from {
+                    let (a, b) = (std.num.max(a, from), std.num.min(b, upto))
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left + r.code.cells_in(from, a).to_f32() * cell - 1.0, top + 1.0, r.code.cells_in(a, b).to_f32() * cell + 2.0, DIFF_ROW - 2.0), fill: l.soft(tone, if l.dark { 0.34 } else { 0.28 }), radius: 3.0 })
+                }
+                line_row(l, mut v, r.code, k, cols, left, top, cell, .None)
+            }
+        }
+        v.describe_label("Changed lines in ${x.path}")
+        if !(x.of is .Commit { .. }) { block_buttons(s, mut v, thread, x, cols) }
+    }
+}
+
+/// What can be done with one block of lines shows at its top while the pointer is on it. With only one block the file's own are enough.
+priv fn block_buttons(s: State, mut v: ui.View<Msg>, thread: u64, x: GitShown, cols: u64) {
+    let high: Vec<f32> = [0.0]
+    for r in x.rows { if r.kind is .Gap { high.push(0.0) } else { high[high.len() - 1] += r.code.rows(cols).to_f32() * DIFF_ROW } }
+    if high.len() < 2 { return }
+    let back = s.look.tint(s.look.sheet, 0.10)
+    v.col("blocks", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        for i in 0..high.len() {
+            if i > 0 { v.spacer("gap$i", .Fill, .Fixed { pt: DIFF_ROW }) }
+            let over = v.hover_within(v.scope_id().child("b$i"))
+            v.row("b$i", ui.Box { h: .Fixed { pt: high[i] }, gap: 4.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                v.space()
+                if !over { return }
+                v.row("do", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(2.0, 0.0), style: v.style(arrives(ui.Style { bg: .Some(back), radius: 8.0 })) }) { mut v =>
+                    let (path, mark) = (x.path.clone(), x.mark.clone())
+                    if x.of is .Work {
+                        tool(s, mut v, "away", "x", "Throw these lines away", false, back, .GitDo { thread, act: .DiscardBlocks { path: path.clone(), mark: mark.clone(), blocks: [i] } })
+                        tool(s, mut v, "stage", "plus", "Stage these lines", false, back, .GitDo { thread, act: .StageBlocks { path, mark, blocks: [i] } })
+                    } else { tool(s, mut v, "back", "minus", "Unstage these lines", false, back, .GitDo { thread, act: .UnstageBlocks { path, mark, blocks: [i] } }) }
+                }
+            }
+        }
+    }
+}
+
+/// Gets lines ready: their colours, and for a line that was changed into another one the part that differs.
+fn git_shown(of: gush.core.GitOf, path: str, lines: gush.core.GitLines) -> GitShown {
+    let rows: Vec<GitDiffRow> = []
+    let lang = gush.core.language_of(path)
+    for b in lines.blocks {
+        if !rows.is_empty() { rows.push(GitDiffRow { kind: .Gap, at: 0, code: bare_line("") }) }
+        for d in b.lines {
+            // One line gives one line.
+            let all = code_of(d.text, lang)
+            rows.push(GitDiffRow { kind: d.kind, at: d.at, code: all.pop() ?? bare_line("") })
+        }
+    }
+    let i: u64 = 0
+    while i < rows.len() {
+        if !(rows[i].kind is .Removed) { i += 1; continue }
+        let out = i
+        while i < rows.len() && rows[i].kind is .Removed { i += 1 }
+        let new = i
+        while i < rows.len() && rows[i].kind is .Added { i += 1 }
+        // Only when as many came as went is it clear which belongs to which.
+        if new - out != i - new { continue }
+        for n in 0..new - out {
+            if gush.core.changed_part(rows[out + n].code.text, rows[new + n].code.text) is .Some((a, b)) { rows[out + n].hot = .Some(a); rows[new + n].hot = .Some(b) }
+        }
+    }
+    GitShown { of: of.clone(), path: path.clone(), mark: lines.mark.clone(), rows, note: lines.note.clone() }
+}
+
+priv fn bare_line(text: str) -> CodeLine { CodeLine { text: text.clone(), cells: text.len(), spacing: .Plain, spans: [] } }
+
+// What isn't committed
+
+priv fn git_work(s: State, mut v: ui.View<Msg>, g: GitView, wide: f32, small: bool) {
+    let l = s.look
+    let staged = [x.clone() for f in g.look.files if f.staged is .Some(x)]
+    let work = [x.clone() for f in g.look.files if f.work is .Some(x)]
+    v.scroll("work", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: 16.0 }, style: v.style(arrives(ui.Style {})) }) { mut v =>
+        if staged.is_empty() && work.is_empty() { v.col("none", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v => nothing_here(l, mut v, "Nothing changed", "What you or an agent changes shows up here.", wide - 56.0) } }
+        if !staged.is_empty() {
+            files_head(l, mut v, "staged", "Staged", "Unstage all", .GitDo { thread: g.thread, act: .Unstage { paths: [f.path.clone() for f in staged] } })
+            for f in staged { git_file(s, mut v, g, .Staged, f, wide - 20.0) }
+            v.spacer("sp", .Fill, .Fixed { pt: 14.0 })
+        }
+        if !work.is_empty() {
+            files_head(l, mut v, "work", if staged.is_empty() { "Changes" } else { "Not staged" }, "Stage all", .GitDo { thread: g.thread, act: .Stage { paths: [f.path.clone() for f in work] } })
+            for f in work { git_file(s, mut v, g, .Work, f, wide - 20.0) }
+        }
+        if small && !g.own.is_empty() {
+            v.spacer("sp2", .Fill, .Fixed { pt: 14.0 })
+            files_head(l, mut v, "past", "Commits", "", .Nothing)
+            // As far to the left as the names above.
+            for i in 0..g.own.len() { commit_row(s, mut v, g, g.own_graph, i, g.own[i], wide - 20.0, LANE, 31.0, NO_LINE) }
+        }
+    }
+    if !(staged.is_empty() && work.is_empty()) { git_message(s, mut v, g, staged.len(), wide) }
+}
+
+/// The tab on the right side: what isn't committed, the last commits, and a way to the whole screen.
+fn git_tab(s: State, mut v: ui.View<Msg>, at: u64, wide: f32) {
+    let l = s.look
+    let g = s.gits[at]
+    let here = g.look.refs.find_index({ r => r.kind is .Branch && r.name == g.look.branch })
+    v.row("branch", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 4.0 } }) { mut v =>
+        icon(s, mut v, "b", "git-branch", .Quiet)
+        one_line(mut v, "t", if g.look.branch.is_empty() { "No branch" } else { g.look.branch.clone() }, ui.Font.sized(13.0, TEXT_MEDIUM), wide - 190.0, l.ink)
+        if here is .Some(i) { ahead_behind(s, mut v, "apart", g.look.refs[i], 12.5) }
+        v.space()
+        tool(s, mut v, "push", "upload", if g.doing == "Pushing" { "Pushing…" } else { "Push" }, g.doing == "Pushing", l.sheet, .GitDo { thread: g.thread, act: .Push { branch: g.look.branch.clone(), over: false } })
+        tool(s, mut v, "whole", "maximize-2", "Open the whole Git screen", false, l.sheet, .GitWhole(g.thread))
+    }
+    git_bar(s, mut v, g, wide)
+    git_work(s, mut v, g, wide, true)
+}
+
+priv fn git_message(s: State, mut v: ui.View<Msg>, g: GitView, staged: u64, wide: f32) {
+    let l = s.look
+    let under = l.tint(l.sheet, 0.05)
+    let letters = std.text.char_count(g.title)
+    v.col("message", ui.Box { gap: 10.0, pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 12.0 } }) { mut v =>
+        v.col("box", ui.Box { gap: 2.0, pad: ui.Insets.xy(12.0, 9.0), style: v.style(ui.Style { bg: .Some(under), radius: 10.0 }) }) { mut v =>
+            v.row("first", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                let st = v.style(ui.Style { font: ui.Font.sized(13.5, TEXT_MEDIUM), color: .Some(if g.title.is_empty() { l.faint } else { l.ink }), bg: .Some(under), pad: ui.Insets.xy(1.0, 0.0) })
+                v.field("title", "What changed?", g.title, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: st }) { move typed => .GitTitle { thread: g.thread, text: move typed } }
+                v.on_key(.Enter, ui.Mods { cmd: true }, .GitCommit(g.thread))
+                if letters > 50 { v.text_box("n", "$letters", .Hug, .Hug, v.style(ink(12.0, TEXT, if letters > 72 { l.needs } else { l.faint }))) }
+            }
+            let side = NOTE_FROM + g.thread
+            let w = s.writing(side)
+            let text = written(mut v, w, wide - 48.0)
+            let tall = std.num.max(3, std.num.min(text.lines.len(), MOST_LINES)).to_f32() * WRITE_H
+            v.col("text", ui.Box { h: .Fixed { pt: tall }, pad: ui.Insets { left: 1.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => write_box(s, mut v, side, w, text, [], "More about it, if it helps", wide - 48.0) }
+        }
+        v.row("do", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: BUTTON_GAP, pad: ui.Insets { left: 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("amend", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0 }) { mut v =>
+                v.on_click(.GitAmend(g.thread))
+                v.describe_label("Add to the last commit")
+                switch(l, mut v, "amend", g.amend)
+                v.text_box("t", if wide > 400.0 { "Add to the last commit" } else { "Add to last" }, .Hug, .Hug, v.style(ink(13.0, TEXT, l.quiet)))
+            }
+            v.space()
+            if g.doing.is_empty() { button(l, mut v, "commit", if g.amend { "Change the commit" } else if staged == 0 { "Commit all" } else { "Commit ${gush.core.counted(staged, "file")}" }, true, l.sheet, .GitCommit(g.thread)) } else { busy_button(s, mut v, "commit", "${g.doing}…") }
+        }
+    }
+}

@@ -16,10 +16,10 @@ const SECOND: u64 = 1_000_000_000
 
 bundle Everything = { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Stdio }
 
-const NAMES: [str; 39] = [
+const NAMES: [str; 47] = [
     "one engine", "a turn", "text is gathered", "window gone and back", "two windows", "stalled window", "repeated message", "wrong key",
     "broken lines", "agent dies", "everything ends on close", "engine killed", "half a line", "noisy agent", "clean environment",
-    "scripts", "can't start", "stop", "speed and size", "new choices", "changes", "models", "terminal", "shell", "projects", "waiting", "past chats", "accounts", "waiting for a limit", "one list", "another computer", "helpers", "helper limits", "helper questions", "sent now", "files", "engine replaced", "looked at while starting", "finding a project",
+    "scripts", "can't start", "stop", "speed and size", "new choices", "changes", "models", "terminal", "shell", "projects", "waiting", "past chats", "accounts", "waiting for a limit", "one list", "another computer", "helpers", "helper limits", "helper questions", "sent now", "files", "engine replaced", "looked at while starting", "finding a project", "groups", "running scripts", "a script goes on", "groups on two computers", "suggestions", "git files", "git branches", "git halfway",
 ]
 
 /// These measure how fast something is, so nothing else may run beside them.
@@ -71,6 +71,10 @@ priv fn run_with_path(args: Vec<str>) -> u8 needs { Everything } {
     let between = if std.os.target() is .Windows { ";" } else { ":" }
     env.push("PATH=${gush.link.parent(own)}$between$path")
     env.push("GUSH_CHECKING=1")
+    // Whoever runs this has settings for git of their own, and none of them may count here.
+    env.retain({ e => !e.starts_with("GIT_CONFIG") })
+    env.push("GIT_CONFIG_GLOBAL=${gush.link.join(std.sys.Fs.resolve(args[0]) ?? args[0].clone(), "gitconfig")}")
+    env.push("GIT_CONFIG_NOSYSTEM=1")
     cmd.env = .Some(env)
     cmd.stdout = .Inherit
     cmd.stderr = .Inherit
@@ -128,6 +132,14 @@ priv fn run_one(at: u64, folder: str) -> str needs { Everything } fails { Wrong 
             36 => replaced(p)?,
             37 => looked_at(p)?,
             38 => seeking(p)?,
+            39 => groups(p)?,
+            40 => running(p)?,
+            41 => running_on(p)?,
+            42 => two_computers(p)?,
+            43 => suggesting(p)?,
+            44 => git_screen(p, .Files)?,
+            45 => git_screen(p, .Branches)?,
+            46 => git_screen(p, .Halfway)?,
             _ => speed(p)?,
         }
     }
@@ -174,7 +186,7 @@ fn Window.look(mut w: Window, wait_ns: u64) needs { Everything } {
             .Files { list } => w.files.push(list.clone()),
             .Skills { list } => w.skills.push(list.clone()),
             .Computer { look } => w.looks.push(look.clone()),
-            .Account { .. } | .AccountSays { .. } | .List { .. } => w.news.push(m.clone()),
+            .Account { .. } | .AccountSays { .. } | .List { .. } | .Groups { .. } | .Runs { .. } => w.news.push(m.clone()),
             .Term { says, .. } => { w.screen.take(says); w.pictures += 1; if says is .Ended { why } { w.over = .Some(why.clone()) } },
             _ => {},
         }

@@ -1,0 +1,325 @@
+/// A group: fields and scripts that someone made once and uses in many projects. Nothing in here knows what a group is for.
+namespace gush.core
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum FieldKind {
+    Text, LongText, Number, YesNo
+    /// One of `options`, several of them, or anything at all: the last two have one on each line.
+    Choice, Choices, Lines
+    WebAddress, Server, Port, Branch, Command
+    /// A file or folder on this computer, a folder on a server, and the file with a key.
+    HerePath, ServerFolder, KeyFile
+    Computer
+    /// Its text is never in a `FieldValue`. The password holder has it.
+    Password
+}
+
+/// Where a field has its value: once for the group, in each project, or in each environment of a project, such as staging.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum FieldFor { Group, Project, Environment }
+
+@derive(Eq, std.Show, std.Json)
+pub struct OnlyWhen { pub field: str, pub is: str = "" }
+
+@derive(Eq, std.Show, std.Json)
+pub struct Field {
+    /// What scripts know it by, as `FIELD_` with this in capitals. It stays when the name changes.
+    pub id: str
+    pub name: str
+    pub kind: FieldKind = .Text
+    pub of: FieldFor = .Project
+    pub hint: str = ""
+    /// What it is when nobody fills it in.
+    pub usual: str = ""
+    pub needed: bool = false
+    pub options: Vec<str> = []
+    /// Patterns in which * stands for anything, or none when everything is fine.
+    pub allowed: Vec<str> = []
+    /// It only shows, and scripts only get it, while another field has this value.
+    pub only_when: Option<OnlyWhen> = .None
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct Group {
+    pub id: str
+    pub name: str
+    pub icon: str = ""
+    pub about: str = ""
+    pub fields: Vec<Field> = []
+    pub scripts: Vec<Script> = []
+    /// When someone last changed it, so the newest can win between computers.
+    pub changed_ms: u64 = 0
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct FieldValue { pub field: str, pub text: str }
+
+/// One of a project's places for a group, such as staging.
+@derive(Eq, std.Show, std.Json)
+pub struct GroupPlace {
+    pub id: str
+    pub name: str
+    pub values: Vec<FieldValue> = []
+    /// What a person said isn't live: see `place_mark`. Anything else is live.
+    pub not_live: str = ""
+}
+
+/// What a project filled in for a group it uses.
+@derive(Eq, std.Show, std.Json)
+pub struct GroupUse {
+    pub group: str
+    pub folder: str
+    pub values: Vec<FieldValue> = []
+    pub places: Vec<GroupPlace> = []
+    /// The project doesn't use it any more. What was filled in stays, for when it does again.
+    pub off: bool = false
+}
+
+// Fields
+
+pub fn FieldKind.title(k: FieldKind) -> str {
+    match k {
+        .Text => "Text", .LongText => "Long text", .Number => "Number", .YesNo => "Yes or no", .Choice => "Choice", .Choices => "Several choices", .Lines => "List"
+        .WebAddress => "Web address", .Server => "Server name", .Port => "Port", .Branch => "Branch", .Command => "Command"
+        .HerePath => "File or folder", .ServerFolder => "Server folder", .KeyFile => "Key file", .Computer => "Computer", .Password => "Password"
+    }
+}
+
+/// The name a script finds a field's value under.
+pub fn Field.variable(f: Field) -> str { "FIELD_${std.text.ascii_upper_str(f.id)}" }
+
+/// A free id made from a name: small letters, digits and _.
+pub fn field_id(name: str, taken: [Field]) -> str {
+    let out = ""
+    for c in std.text.ascii_lower_str(name).chars() {
+        if out.len() >= 40 { break }
+        if is_small(c) { out.push_char(c) }
+        else if !out.is_empty() && !out.ends_with("_") { out.push("_") }
+    }
+    while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { out = "field" }
+    let id = out.clone()
+    let n: u64 = 2
+    while taken.any({ f => f.id == id }) { id = "${out}_$n"; n += 1 }
+    id
+}
+
+/// What's wrong with a field itself, for whoever makes a group.
+pub fn Group.problem_with_field(g: Group, f: Field) -> Option<str> {
+    if f.name.trim().is_empty() { return .Some("Give the field a name.") }
+    if !is_id(f.id) { return .Some("A field's id can hold only small letters, digits and _.") }
+    let same: u64 = 0
+    for x in g.fields { if x.id == f.id { same += 1 } }
+    if same > 1 { return .Some("Two fields have the id “${f.id}”.") }
+    if f.kind is .Choice | .Choices && f.options.is_empty() { return .Some("Add at least one choice.") }
+    if f.kind is .Password && !f.usual.is_empty() { return .Some("A password can't have a usual value.") }
+    if f.only_when is .Some(w) {
+        let .Some(other) = g.field(w.field) else { return .Some("“${f.name}” shows only with a field that isn't there any more.") }
+        if other.id == f.id { return .Some("A field can't depend on itself.") }
+        if other.kind is .Password { return .Some("A field can't depend on a password.") }
+        // A project can't look into one of its environments.
+        if reach_of(other.of) > reach_of(f.of) { return .Some("“${f.name}” can't depend on “${other.name}”, because that differs in each ${if other.of is .Environment { "environment" } else { "project" }}.") }
+        if g.goes_round(f) { return .Some("“${f.name}” and “${other.name}” depend on each other.") }
+    }
+    if !f.usual.is_empty() && f.problem_with_value(f.usual) is .Some(why) { return .Some("The usual value doesn't fit. $why") }
+    .None
+}
+
+priv fn reach_of(x: FieldFor) -> u64 { match x { .Group => 0, .Project => 1, .Environment => 2 } }
+
+priv fn is_id(id: str) -> bool { !id.is_empty() && id.len() <= 48 && all_of(id, { c => is_small(c) || c == '_' }) }
+
+priv fn is_small(c: u32) -> bool { c >= 'a' && c <= 'z' || is_digit(c) }
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn all_of(text: str, ok: |u32| -> bool) -> bool { for c in text.chars() { if !ok(c) { return false } }; true }
+
+priv fn Group.goes_round(g: Group, f: Field) -> bool {
+    let at = f.clone()
+    for _ in 0..g.fields.len() + 1 {
+        let .Some(w) = at.only_when else { return false }
+        at = g.field(w.field) ?? return false
+    }
+    true
+}
+
+pub fn Group.field(g: Group, id: str) -> Option<Field> { if g.fields.find_index({ f => f.id == id }) is .Some(at) { .Some(g.fields[at].clone()) } else { .None } }
+
+// Values
+
+/// Why a text can't be this field's value, in words for the person who typed it. Empty is fine here: `missing` is about that.
+pub fn Field.problem_with_value(f: Field, text: str) -> Option<str> {
+    if text.is_empty() { return .None }
+    if text.contains("\0") { return .Some("This has a character in it that can't be kept.") }
+    if !(f.kind is .LongText | .Lines | .Choices) && (text.contains("\n") || text.contains("\r")) { return .Some("This has to be on one line.") }
+    if text.len() > (if f.kind is .LongText | .Lines { 20_000u64 } else { 2000u64 }) { return .Some("This is too long.") }
+    let bad: Option<str> = match f.kind {
+        .Number => if is_number(text) { .None } else { .Some("This has to be a number.") }
+        .YesNo => if text == "yes" || text == "no" { .None } else { .Some("This is either yes or no.") }
+        .Choice => if f.options.contains(text) { .None } else { .Some("This isn't one of the choices.") }
+        .Choices => if f.options_hold(text) { .None } else { .Some("One of these isn't a choice.") }
+        .WebAddress => if is_web_address(text) { .None } else { .Some("This has to start with https:// or http://, without a name or password in it.") }
+        .Server => if plain(text, ".-:[]_", false) { .None } else { .Some("This has to be a server's name or address, such as example.com.") }
+        .Port => if is_port(text) { .None } else { .Some("A port is a number from 1 to 65535.") }
+        .Branch => if plain(text, "/._-#@+", true) && !text.contains("..") { .None } else { .Some("This can't be the name of a branch.") }
+        .ServerFolder => if plain(text, "/._-~ +@", true) { .None } else { .Some("This has to be a folder on the server, such as public_html.") }
+        .HerePath | .KeyFile => if text.starts_with("-") { .Some("This can't start with a dash.") } else { .None }
+        .Password => .Some("Passwords are kept apart from the rest.")
+        .Text | .LongText | .Lines | .Command | .Computer => .None
+    }
+    if bad is .Some(_) { return bad }
+    if !f.allowed.is_empty() && !f.allowed.any({ p => fits_pattern(p, text) }) { return .Some("This has to look like ${or_said(f.allowed)}.") }
+    .None
+}
+
+priv fn Field.options_hold(f: Field, lines: str) -> bool { for x in lines.split("\n") { if !f.options.contains(x) { return false } }; true }
+
+priv fn or_said(all: Vec<str>) -> str { let out = ""; for x in all { if !out.is_empty() { out.push(" or ") }; out.push(x) }; out }
+
+priv fn is_number(text: str) -> bool {
+    let n = if text.starts_with("-") { text[1..text.len()].clone() } else { text.clone() }
+    let dots: u64 = 0
+    for c in n.chars() { if c == '.' { dots += 1 } else if !(c >= '0' && c <= '9') { return false } }
+    !n.is_empty() && n.len() <= 40 && dots <= 1 && !n.starts_with(".") && !n.ends_with(".")
+}
+
+priv fn is_port(text: str) -> bool {
+    if text.len() > 5 || !all_of(text, { c => is_digit(c) }) { return false }
+    let n: u64 = 0
+    for c in text.chars() { n = n * 10 + (c - '0').to_u64() }
+    n > 0 && n <= 65_535
+}
+
+priv fn is_web_address(text: str) -> bool {
+    let rest = if text.starts_with("https://") { text[8..text.len()].clone() } else if text.starts_with("http://") { text[7..text.len()].clone() } else { return false }
+    let host = rest[0..rest.find("/") ?? rest.len()].clone()
+    !host.is_empty() && !host.contains("@") && all_of(text, { c => c > ' ' && c != '"' && c != '<' && c != '>' && c != '\\' })
+}
+
+/// Letters, digits and what's in `more`, and it can't be taken for an option. `foreign` lets letters from other alphabets through.
+priv fn plain(text: str, more: str, foreign: bool) -> bool {
+    !text.starts_with("-") && all_of(text, { c => is_small(c) || c >= 'A' && c <= 'Z' || foreign && c >= 0xa0 || !all_of(more, { m => m != c }) })
+}
+
+/// Whether a text fits a pattern in which * stands for anything.
+pub fn fits_pattern(pattern: str, text: str) -> bool {
+    let parts = [p.clone() for p in pattern.split("*")]
+    if parts.len() == 1 { return pattern == text }
+    let (first, last) = (parts[0].clone(), parts[parts.len() - 1].clone())
+    if !text.starts_with(first) || !text.ends_with(last) || text.len() < first.len() + last.len() { return false }
+    let rest = text[first.len()..text.len() - last.len()].clone()
+    for i in 1..parts.len() - 1 {
+        if parts[i].is_empty() { continue }
+        let at = rest.find(parts[i]) ?? return false
+        rest = rest[at + parts[i].len()..rest.len()].clone()
+    }
+    true
+}
+
+pub fn value_in(all: Vec<FieldValue>, field: str) -> str { if all.find_index({ v => v.field == field }) is .Some(at) { all[at].text.clone() } else { "" } }
+
+/// Puts a value in, or takes it out when it's empty.
+pub fn put_value(mut all: Vec<FieldValue>, field: str, text: str) {
+    all = [FieldValue { field: v.field.clone(), text: v.text.clone() } for v in all if v.field != field]
+    if !text.is_empty() { all.push(FieldValue { field: field.clone(), text: text.clone() }) }
+}
+
+/// Everything a run or a page needs: the group, what's filled in for all projects, this project, and the place in it if there is one.
+pub struct Filled { pub group: Group, pub shared: Vec<FieldValue>, pub used: GroupUse, pub place: Option<u64> }
+
+/// What someone filled in, or else the usual value.
+pub fn Filled.value(x: Filled, f: Field) -> str {
+    let own = match f.of {
+        .Group => value_in(x.shared, f.id)
+        .Project => value_in(x.used.values, f.id)
+        .Environment => if x.place is .Some(at) && at < x.used.places.len() { value_in(x.used.places[at].values, f.id) } else { "" }
+    }
+    if own.is_empty() { f.usual.clone() } else { own }
+}
+
+/// Whether it matters now. One that depends on a field that doesn't matter doesn't either.
+pub fn Filled.shows(x: Filled, f: Field) -> bool {
+    if f.of is .Environment && x.place is .None { return false }
+    let at = f.clone()
+    for _ in 0..x.group.fields.len() + 1 {
+        let .Some(w) = at.only_when else { return true }
+        let other = x.group.field(w.field) ?? return true
+        if x.value(other) != w.is { return false }
+        at = other
+    }
+    true
+}
+
+/// The fields that still have to be filled in, and those with a value that isn't right, each with why.
+pub fn Filled.troubles(x: Filled, kept: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for f in x.group.fields {
+        if !x.shows(f) { continue }
+        if f.kind is .Password { if f.needed && !kept.contains(f.id) { out.push((f.id.clone(), "“${f.name}” has to be typed once.")) }; continue }
+        let v = x.value(f)
+        if v.trim().is_empty() { if f.needed { out.push((f.id.clone(), "Fill in “${f.name}”.")) } }
+        else if f.problem_with_value(v) is .Some(why) { out.push((f.id.clone(), "${f.name}: $why")) }
+    }
+    out
+}
+
+/// What a script finds in its environment. Passwords aren't in here, and a field that doesn't matter now is empty, so a script never
+/// gets one that was left over from something else.
+pub fn Filled.variables(x: Filled) -> Vec<(str, str)> {
+    [(f.variable(), if x.shows(f) { x.value(f) } else { "" }) for f in x.group.fields if !(f.kind is .Password)]
+}
+
+// Live
+
+/// What makes a place this place: its servers, ports, folders there and addresses. When one of them changes it's somewhere else.
+pub fn Filled.place_mark(x: Filled) -> str {
+    // A group without any of those can have one that isn't live too.
+    let out = if x.place is .Some(at) && at < x.used.places.len() { "${x.used.places[at].id}\n" } else { "" }
+    for f in x.group.fields { if f.kind is .Server | .Port | .ServerFolder | .WebAddress && f.of is .Environment { out.push("${f.id}=${x.value(f)}\n") } }
+    out
+}
+
+/// Every place is live until a person said of exactly this one that it isn't.
+pub fn Filled.is_live(x: Filled) -> bool {
+    let .Some(at) = x.place else { return false }
+    if at >= x.used.places.len() { return true }
+    let said = x.used.places[at].not_live
+    said.is_empty() || said != x.place_mark()
+}
+
+// Suggestions
+
+/// What was filled in for this kind of thing elsewhere, the most used first. `typed` has to be somewhere in it.
+pub fn used_before(groups: Vec<Group>, uses: Vec<GroupUse>, f: Field, typed: str, most: u64) -> Vec<str> {
+    if f.kind is .Password | .YesNo | .Choice | .Choices { return [] }
+    let found: Vec<(str, u64)> = []
+    let low = typed.lower()
+    for u in uses {
+        let g = groups.find_index({ x => x.id == u.group }) ?? continue
+        let all = [v.clone() for v in u.values]
+        for p in u.places { for v in p.values { all.push(v.clone()) } }
+        for v in all {
+            let other = groups[g].field(v.field) ?? continue
+            // Only the same field of any group, or any field that holds a server.
+            if other.kind != f.kind || !(other.id == f.id || f.kind is .Server) || v.text == typed || !v.text.lower().contains(low) { continue }
+            if found.find_index({ x => x.0 == v.text }) is .Some(at) { found[at].1 += 1 } else { found.push((v.text.clone(), 1)) }
+        }
+    }
+    found.sort_by({ a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } })
+    [x.0.clone() for x in found[0..std.num.min(most, found.len())]]
+}
+
+/// What else was filled in with a server the last time: its user, port and so on. Only for fields that are still empty here.
+pub fn goes_with(uses: Vec<GroupUse>, g: Group, server: Field, name: str, now: Vec<FieldValue>) -> Vec<FieldValue> {
+    let best: Vec<FieldValue> = []
+    for u in uses {
+        if u.group != g.id { continue }
+        for p in u.places {
+            if value_in(p.values, server.id) != name { continue }
+            let all = [v.clone() for v in p.values if v.field != server.id && value_in(now, v.field).is_empty() && g.field(v.field) is .Some(f) && f.kind is .Port | .KeyFile | .Text | .Choice]
+            if all.len() > best.len() { best = all }
+        }
+    }
+    best
+}

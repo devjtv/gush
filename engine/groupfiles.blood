@@ -1,0 +1,130 @@
+/// The files of a group: `group.json` and what's in `scripts` beside it. Only ordinary files count, and links are never followed,
+/// because the folder may be a repository someone else made.
+namespace gush.engine
+
+struct OnDisk {
+    text: str = ""
+    group: Option<gush.core.Group> = .None
+    files: Vec<gush.core.GroupFile> = []
+    /// Changes whenever a file does.
+    sign: str = ""
+    newest_ms: u64 = 0
+    trouble: str = ""
+}
+
+@derive(Eq)
+struct Seen1 { name: str, len: u64, ms: u64 }
+
+const GROUP_FILE: str = "group.json"
+const SCRIPTS: str = "scripts"
+const MOST_GROUP_TEXT: u64 = 1_048_576
+const NEWER: str = "A newer Gush made this group. Update Gush on this computer to use it."
+priv const DEEPEST_SCRIPT: u64 = 6
+
+fn groups_folder(data: str) -> str { gush.link.join(data, "groups") }
+
+fn script_path(folder: str, name: str) -> str { gush.link.join(gush.link.join(folder, SCRIPTS), name) }
+
+/// What's there, without opening anything.
+priv fn walk_scripts(folder: str, inside: str, deep: u64, mut out: Vec<Seen1>) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(if inside.is_empty() { gush.link.join(folder, SCRIPTS) } else { script_path(folder, inside) }) ?? [] {
+        if out.len() > gush.core.MOST_GROUP_FILES { return }
+        let name = if inside.is_empty() { e.name.clone() } else { "$inside/${e.name}" }
+        if !gush.core.is_script_file(name) || e.name == "node_modules" || e.name == "__pycache__" { continue }
+        let it = std.sys.Fs.lstat(script_path(folder, name)) ?? continue
+        if it.kind is .Dir { if deep < DEEPEST_SCRIPT { walk_scripts(folder, name, deep + 1, mut out) } }
+        else if it.kind is .File { out.push(Seen1 { name, len: it.len, ms: ms_of(it) }) }
+    }
+}
+
+priv fn ms_of(it: std.sys.Stat) -> u64 { std.num.max(it.modified.ns / 1_000_000, 0).to_u64() }
+
+priv fn sign_from(own: std.sys.Stat, all: Vec<Seen1>) -> str {
+    let out = "${own.len}-${own.modified.ns}"
+    for f in all { out.push("\n${f.name} ${f.len} ${f.ms}") }
+    out
+}
+
+/// Empty when there's no group.
+fn group_sign(folder: str) -> str needs { std.sys.Fs } {
+    let own = std.sys.Fs.lstat(gush.link.join(folder, GROUP_FILE)) ?? return ""
+    let all: Vec<Seen1> = []
+    walk_scripts(folder, "", 0, mut all)
+    all.sort_by({ a, b => a.name.cmp(b.name) })
+    sign_from(own, all)
+}
+
+fn read_group_folder(folder: str) -> OnDisk needs { std.sys.Fs } {
+    let out = OnDisk {}
+    let path = gush.link.join(folder, GROUP_FILE)
+    let own = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => { out.trouble = if std.sys.Fs.exists(folder) ?? false { "There's no $GROUP_FILE in $folder." } else { "The folder $folder isn't there." }; return out } }
+    let all: Vec<Seen1> = []
+    walk_scripts(folder, "", 0, mut all)
+    all.sort_by({ a, b => a.name.cmp(b.name) })
+    out.sign = sign_from(own, all)
+    out.newest_ms = ms_of(own)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MOST_GROUP_TEXT) catch { std.sys.IoError { .. } => { out.trouble = "$path can't be read."; return out } }
+    out.text = std.text.from_utf8_lossy(bytes.view_of())
+    if out.text.starts_with("\u{feff}") { out.text = out.text["\u{feff}".len()..].clone() }
+    out.group = gush.core.read_group(out.text)
+    if out.group is .None { out.trouble = if gush.core.is_newer_group(out.text) { NEWER.clone() } else { "$path is damaged." } }
+    let total: u64 = 0
+    for f in all { total += f.len }
+    if all.len() > gush.core.MOST_GROUP_FILES || total > gush.core.MOST_GROUP_BYTES || all.any({ f => f.len > gush.core.MOST_GROUP_FILE }) {
+        out.trouble = "There's too much in the group's scripts folder: at most ${gush.core.MOST_GROUP_FILES} files and ${gush.core.MOST_GROUP_BYTES / 1_048_576} MB, and half of one MB for each file."
+        return out
+    }
+    for f in all {
+        out.newest_ms = std.num.max(out.newest_ms, f.ms)
+        let b = std.sys.Fs.read_regular_bounded_nofollow(script_path(folder, f.name), gush.core.MOST_GROUP_FILE) catch { std.sys.IoError { .. } => { out.trouble = "${f.name} can't be read."; continue } }
+        let plain = (try b.to_str()).ok()
+        out.files.push(if plain is .Some(text) && !text.contains("\0") { gush.core.GroupFile { name: f.name.clone(), text: text.clone() } } else { gush.core.GroupFile { name: f.name.clone(), text: std.enc.base64_str(b.view_of(), .Standard), packed: true } })
+    }
+    out
+}
+
+fn OnDisk.mark(d: OnDisk) -> str { if d.text.is_empty() { "" } else { gush.core.group_mark(d.text, d.files) } }
+
+fn bytes_of_file(f: gush.core.GroupFile) -> Vec<u8> fails { Trouble } {
+    if !f.packed { return std.bytes.of_str(f.text) }
+    std.enc.base64_decode_vec(std.bytes.of_str(f.text), .Standard) catch { std.Malformed { .. } => fail Trouble { why: "${f.name} arrived damaged" } }
+}
+
+/// What's wrong with these files for a group to have, or nothing.
+fn files_trouble(files: Vec<gush.core.GroupFile>) -> str {
+    let total: u64 = 0
+    for f in files {
+        if !gush.core.is_script_file(f.name) { return "“${f.name}” can't be the name of a file in a group." }
+        if f.text.len() > gush.core.MOST_GROUP_FILE * (if f.packed { 2 } else { 1 }) { return "“${f.name}” is too large for a group." }
+        total += f.text.len()
+    }
+    if files.len() > gush.core.MOST_GROUP_FILES || total > gush.core.MOST_GROUP_BYTES { "That's too much for one group." } else { "" }
+}
+
+/// Writes the files first and `group.json` after them, each of them whole, so what it talks about is always there. Then it takes out `without`.
+fn write_group_folder(folder: str, text: str, files: Vec<gush.core.GroupFile>, without: Vec<str>) needs { std.sys.Fs } fails { Trouble } {
+    let couldn_t = "It couldn't be saved in $folder. The disk may be full, or Gush isn't allowed to write there"
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Trouble { why: couldn_t } }
+    for f in files {
+        let path = script_path(folder, f.name)
+        let bytes = bytes_of_file(f)?
+        // A link in someone's repository could lead anywhere.
+        if !goes_inside(folder, f.name) { fail Trouble { why: "“${f.name}” is behind a link to somewhere else" } }
+        try {
+            std.sys.Fs.make_dir_all(gush.link.parent(path))?
+            std.sys.Fs.write_atomic(path, bytes.view_of())?
+        } catch { std.sys.IoError { .. } => fail Trouble { why: couldn_t } }
+    }
+    std.sys.Fs.write_atomic(gush.link.join(folder, GROUP_FILE), std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Trouble { why: couldn_t } }
+    for name in without { if gush.core.is_script_file(name) && goes_inside(folder, name) { std.sys.Fs.remove(script_path(folder, name)) ?? () } }
+}
+
+/// Whether nothing on the way to this file is a link.
+priv fn goes_inside(folder: str, name: str) -> bool needs { std.sys.Fs } {
+    let at = gush.link.join(folder, SCRIPTS)
+    for part in name.split("/") {
+        if (try std.sys.Fs.lstat(at)) is .Ok(it) && !(it.kind is .Dir) { return false }
+        at = gush.link.join(at, part)
+    }
+    !((try std.sys.Fs.lstat(at)) is .Ok(it) && !(it.kind is .File))
+}

@@ -1,0 +1,93 @@
+namespace gush.core
+
+/// Written as "id parent parent", newest first.
+priv fn history(text: str) -> Vec<GitCommit> {
+    let out: Vec<GitCommit> = []
+    for line in text.split("|") {
+        let bits = [b.clone() for b in line.split(" ")]
+        out.push(GitCommit { id: bits[0].clone(), title: bits[0].clone(), parents: [bits[i].clone() for i in 1..bits.len()] })
+    }
+    out
+}
+
+priv fn branch_at(name: str, id: str) -> GitRef { GitRef { kind: .Branch, name: name.clone(), id: id.clone() } }
+
+/// Each row as its lane, and then where its lines go.
+priv fn drawn(g: Graph) -> str {
+    let out = ""
+    for r in g.rows {
+        if !out.is_empty() { out.push("|") }
+        out.push("${r.lane}:")
+        for l in r.lines { out.push(" ${l.from}${if l.soft { "~" } else { "-" }}${l.to}") }
+    }
+    out
+}
+
+priv fn graph_of(head: str, refs: Vec<GitRef>, text: str, work: bool) -> Graph { let g = Graph.new(head, refs, work); g.add(history(text)); g }
+
+test "one branch is one line" {
+    let g = graph_of("c", [branch_at("main", "c")], "c b|b a|a", false)
+    assert drawn(g) == "0: 0-0|0: 0-0|0:" && g.wide == 1 && g.rows[2].line == 0
+}
+
+test "a branch runs down beside its parent, and a merge goes out to it" {
+    // m merges d, which left from a.
+    let g = graph_of("m", [branch_at("main", "m")], "m b d|d a|b a|a", false)
+    assert drawn(g) == "0: 0-0 0-1|1: 0-0 1-1|0: 1-0 0-0|0:"
+    assert g.rows[0].merge && g.rows[1].line == g.rows[0].lines[1].line && g.rows[1].color != g.rows[0].color && g.wide == 2
+}
+
+test "your own branch is on the left, also when others are newer" {
+    let refs: Vec<GitRef> = [branch_at("timetable", "t"), branch_at("main", "b")]
+    let g = graph_of("b", refs, "t a|b a|a", false)
+    assert drawn(g) == "1: 1-1|0: 1-0 0-0|0:"
+    // What isn't committed hangs on your branch, past what's newer.
+    let w = graph_of("b", refs, "t a|b a|a", true)
+    assert drawn(w) == "0: 0~0|1: 0~0 1-1|0: 1-0 0-0|0:"
+}
+
+test "a page at a time gives the same as all at once" {
+    let text = "m b d|t d|d a|b a|a r|r"
+    let refs: Vec<GitRef> = [branch_at("main", "m"), branch_at("timetable", "t")]
+    let all = graph_of("m", refs, text, true)
+    let g = Graph.new("m", refs, true)
+    for c in history(text) { g.add([c.clone()]) }
+    assert g.rows == all.rows && g.wide == all.wide
+}
+
+test "every line goes on where the one above it ended" {
+    let text = ""
+    for i in 0..60 {
+        if i > 0 { text.push("|") }
+        text.push("c$i")
+        if i < 59 { text.push(" c${std.num.min(59, i + 1 + (i * 7) % 5)}") }
+        if i % 3 == 0 && i < 50 { text.push(" c${i + 6}") }
+        if i % 11 == 0 && i < 40 { text.push(" c${i + 13}") }
+    }
+    let g = graph_of("c4", [], text, true)
+    for i in 1..g.rows.len() {
+        let r = g.rows[i]
+        for l in g.rows[i - 1].lines {
+            assert l.to == r.lane || r.lines.any({ n => n.from == l.to && n.line == l.line })
+        }
+        for l in r.lines { assert l.from == r.lane || g.rows[i - 1].lines.any({ b => b.to == l.from && b.line == l.line }) }
+    }
+}
+
+test "a line becomes the branch's it runs into, and the main one stays itself" {
+    let g = graph_of("c", [branch_at("seats", "c"), branch_at("main", "b"), branch_at("old-release", "a")], "c b|b a|a", false)
+    assert g.rows[0].color != 0 && g.rows[1].color == 0 && g.rows[2].color == 0 && g.rows[2].line == g.rows[1].line && g.rows[0].line != g.rows[1].line
+}
+
+test "a branch keeps its color when there's something new on it" {
+    let old = graph_of("b", [branch_at("main", "b"), branch_at("prices", "p")], "p a|b a|a", false)
+    let new = graph_of("b", [branch_at("main", "b"), branch_at("prices", "q")], "q p|p a|b a|a", false)
+    assert old.rows[0].color == new.rows[0].color && old.rows[1].color == 0
+}
+
+test "only the words that changed are marked" {
+    assert changed_part("  let left = seats(a)", "  let left = seats(b)") == .Some(((19, 20), (19, 20)))
+    assert changed_part("const total = 1", "const totals = 1") == .Some(((6, 11), (6, 12)))
+    assert changed_part("return a", "throw new SoldOut()") is .None && changed_part("same", "same") is .None
+    assert changed_part("say(größe)", "say(grüße)") == .Some(((4, 11), (4, 11)))
+}

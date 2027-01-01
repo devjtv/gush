@@ -112,6 +112,14 @@ pub struct State {
     /// What's open in each thread's files, and what of it is in view.
     pub browses: Vec<Browse> = []
     pub file_sights: Vec<FileSight> = []
+    pub gits: Vec<GitView> = []
+    /// The groups, where they're used and with what, the ones new projects get, and the runs of their scripts, the newest first.
+    pub groups: Vec<gush.core.Group> = []
+    pub group_uses: Vec<gush.core.GroupUse> = []
+    pub group_shared: Vec<(str, Vec<gush.core.FieldValue>)> = []
+    pub groups_usual: Vec<str> = []
+    pub script_runs: Vec<gush.core.ScriptRun> = []
+    pub groups_seen: GroupsSeen = GroupsSeen {}
     /// What's in some of the made-up files.
     pub texts: Vec<(str, str)> = []
     pub over: Over = .None
@@ -322,6 +330,42 @@ pub struct State {
 
 pub enum Msg {
     Open(u64)
+    GitPick { thread: u64, pick: GitPick }
+    GitFold { thread: u64, part: str }
+    GitOpen { thread: u64, of: gush.core.GitOf, path: str }
+    GitTitle { thread: u64, text: str }
+    GitText { thread: u64, text: str }
+    GitAmend(u64)
+    GitFind { thread: u64, text: str }
+    GitDo { thread: u64, act: gush.core.GitAct }
+    /// Yes to what was asked first, or no.
+    GitYes(u64)
+    GitNo(u64)
+    GitCommit(u64)
+    GitFinding(u64)
+    GitMenu { thread: u64, spot: GitSpot }
+    GitNaming(GitNaming)
+    GitNamed
+    GitWhole(u64)
+    /// The groups: in the settings, and in a project.
+    ShowGroup(str)
+    GroupPart(u64)
+    OpenPart(str)
+    NewGroup
+    NewField(str)
+    NewScript(str)
+    ChangeField { field: str, part: FieldPart, text: str }
+    UsualGroup(str)
+    UseGroup { group: str, folder: str }
+    PickPlace { key: str, at: u64 }
+    FoldValues(str)
+    FoldRun(str)
+    SetValue { key: str, field: str, text: str }
+    AskScript(str)
+    RunScript { key: str, trial: bool }
+    StopScript(str)
+    ShowLog(str)
+    GitCopy(str)
     OpenBeside(u64)
     OpenInTab(u64)
     /// A new thread at that side of the one in front.
@@ -706,10 +750,39 @@ pub fn update(mut s: State, move msg: Msg) {
         .NarrowSide(on) => { s.settings.side.narrow = on; s.rail_at = .None }
         .WidenSide(to) => s.widen_side(to)
         .HoldSide(on) => s.hold_side(on)
-        .ToggleSide => { s.side_open = !s.side_open; s.type_in_shell() }
+        .ToggleSide => { if s.side_open && !s.side_is_out() { s.tab = .Files } else { s.side_open = !s.side_open }; s.type_in_shell() }
         .ShowTab(t) => { s.tab = t; s.asking = .None; s.type_in_shell() }
         .OpenTab(t) => if !s.flips_beside(t) { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
         .Widen { to, window } => { s.wide = to; s.wide = s.panel_w(window); s.to_field = true }
+        .GitPick { thread, pick } => s.git_pick(thread, pick)
+        .GitFold { thread, part } => if s.git_of(thread) is .Some(i) { s.gits[i].folds = flipped(s.gits[i].folds, part) }
+        .GitOpen { thread, of, path } => s.git_open(thread, of, path)
+        .GitFind { thread, text } => { let i = s.git_in(thread); s.gits[i].find = move text; s.gits[i].typed_ms = s.now_ms }
+        .GitDo { thread, act } => { if s.over == .Project { s.over = .None }; s.git_do(thread, act, false) }
+        .GitMenu { thread, spot } => s.show_git_menu(thread, spot)
+        .GitNaming(what) => s.git_naming(what)
+        .GitNamed => s.git_named()
+        .GitWhole(thread) => s.git_whole(thread)
+        .ShowGroup(id) => { s.groups_seen.group = move id; s.groups_seen.row = ""; s.page = .Settings; s.settings_page = .Groups; s.over = .None }
+        .GroupPart(at) => { s.groups_seen.part = at; s.groups_seen.row = "" }
+        .OpenPart(id) => s.groups_seen.row = move id
+        .UsualGroup(id) => s.groups_usual = flipped(s.groups_usual, id)
+        .PickPlace { key, at } => { s.groups_seen.places.retain({ x => x.0 != key }); s.groups_seen.places.push((move key, at)); s.groups_seen.asks = "" }
+        .FoldValues(key) => s.groups_seen.open = flipped(s.groups_seen.open, key)
+        .FoldRun(id) => s.groups_seen.open = flipped(s.groups_seen.open, id)
+        .AskScript(key) => s.groups_seen.asks = move key
+        .UseGroup { group, folder } => s.use_group(group, folder)
+        .SetValue { key, field, text } => s.set_value(key, field, text)
+        .ChangeField { field, part, text } => s.change_field(field, part, text)
+        .NewGroup | .NewField(_) | .NewScript(_) | .RunScript { .. } | .StopScript(_) | .ShowLog(_) => {}
+        .GitCopy(text) => { s.copied = move text; s.over = .None }
+        .GitYes(thread) => { let i = s.git_in(thread); if s.gits[i].sure is .Some((act, _)) { s.git_do(thread, act.clone(), true) } }
+        .GitNo(thread) => { let i = s.git_in(thread); s.gits[i].sure = .None; s.gits[i].problem = "" }
+        .GitFinding(thread) => { let i = s.git_in(thread); s.gits[i].finding = !s.gits[i].finding; if !s.gits[i].finding { s.gits[i].find = "" } else { s.to_field = true } }
+        .GitCommit(thread) => s.git_commit_now(thread)
+        .GitTitle { thread, text } => if s.git_of(thread) is .Some(i) { s.gits[i].title = text.clone() }
+        .GitText { thread, text } => if s.git_of(thread) is .Some(i) { s.gits[i].text = text.clone() }
+        .GitAmend(thread) => if s.git_of(thread) is .Some(i) { s.gits[i].amend = !s.gits[i].amend }
         .FoldFolder { thread, path } => s.fold_folder(thread, path)
         .Read { thread, path } => s.read_file(thread, path)
         .FindFile { thread, text } => s.find_file(thread, move text)
@@ -1184,6 +1257,7 @@ pub fn State.field_id(s: State) -> ui.Id {
     match s.page {
         .New => if s.past_find is .Some(_) { s.fresh_root().child("fresh").child("past").child("head").child("q") } else { box_id(s.fresh_root().child("fresh")) }
         .Threads => if s.typing == .Some(.Shell) && s.shell_shown() { parts.child("panel").child("full").child("body").child("${s.tab.title()}${s.shown()}").child("term") }
+        else if s.git_field() is .Some(id) { id }
         else if s.focus < s.panes.len() && !s.is_chat(s.focus) { s.beside_id() }
         else if !s.panes.is_empty() && s.in_terminal(s.shown()) { parts.child("panes").child("pane${s.focus}").child("body").child("term") }
         else if s.find is .Some(_) { s.find_id() }

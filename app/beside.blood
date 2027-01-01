@@ -6,11 +6,11 @@ pub fn Tab.part(t: Tab) -> Option<gush.core.PartKind> { match t { .Changes => .S
 
 /// What a part is called.
 pub fn State.part_name(s: State, part: u64) -> str {
-    match gush.core.kind_of(part) { .Chat => s.threads[part].title.clone(), .Terminal => "Terminal", .Changes => "Changes", .Files => "Files" }
+    match gush.core.kind_of(part) { .Chat => s.threads[part].title.clone(), .Terminal => "Terminal", .Changes => "Changes", .Files => "Files", .Git => "Git" }
 }
 
 /// The picture of one that isn't a chat.
-fn part_icon(part: u64) -> Option<str> { match gush.core.kind_of(part) { .Chat => .None, .Terminal => .Some("terminal"), .Changes => .Some("file-diff"), .Files => .Some("folder") } }
+fn part_icon(part: u64) -> Option<str> { match gush.core.kind_of(part) { .Chat => .None, .Terminal => .Some("terminal"), .Changes => .Some("file-diff"), .Files => .Some("folder"), .Git => .Some("git-branch") } }
 
 /// Where the terminal, the changes or the files of the thread in front are on screen, when they have a part there.
 pub fn State.beside(s: State, kind: gush.core.PartKind) -> Option<u64> { if s.panes.is_empty() { .None } else { s.beside_of(s.shown(), kind) } }
@@ -120,7 +120,7 @@ fn beside_part(s: State, mut v: ui.View<Msg>, at: u64, place: Area, corner: f32)
     let name = s.part_name(part)
     v.row("pane$at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: place.x, top: place.y, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("body", ui.Box { w: .Fixed { pt: place.w }, h: .Fixed { pt: place.h }, style: v.style(arrives(ui.Style { bg: .Some(l.sheet), clip_children: true })) }) { mut v =>
-            v.row("head$part", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0 + corner, bottom: 0.0 } }) { mut v =>
+            if gush.core.kind_of(part) is .Git { git_head(s, mut v, id, at, place.w, corner) } else { v.row("head$part", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0 + corner, bottom: 0.0 } }) { mut v =>
                 v.on_click(.Focus(at))
                 v.text_box("t", name, .Hug, .Hug, v.style(ui.Style { font, color: .Some(if s.focus == at { l.ink } else { l.quiet }) }))
                 let small = ui.Font.sized(13.0, TEXT)
@@ -131,8 +131,8 @@ fn beside_part(s: State, mut v: ui.View<Msg>, at: u64, place: Area, corner: f32)
                     if s.panes.len() > 1 && s.page == .Threads && s.layout(s.win_w).places.len() == 1 { tool(s, mut v, "next", "columns-2", "Show the next of ${s.panes.len()}", false, l.sheet, .Focus((at + 1) % s.panes.len())) }
                     tool(s, mut v, "close", "x", if gush.core.kind_of(part) == .Terminal { "Close this side. What runs in it goes on" } else { "Close this side" }, false, l.sheet, .ClosePane(at))
                 }
-            }
-            match gush.core.kind_of(part) { .Terminal => terminal(s, mut v, id, .Shell), .Files => files(s, mut v, id, place.w), _ => changes(s, mut v, id, place.w) }
+            } }
+            match gush.core.kind_of(part) { .Git => git_page(s, mut v, id, place.w), .Terminal => terminal(s, mut v, id, .Shell), .Files => files(s, mut v, id, place.w), _ => changes(s, mut v, id, place.w) }
         }
     }
 }

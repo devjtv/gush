@@ -1,0 +1,153 @@
+/// Where the lines of the graph run. Commits come in newest first and a page at a time, and every row says what goes on from it to the
+/// next one. Your own branch is always the line on the left.
+namespace gush.core
+
+/// A line from this row to the next. `line` is which one it is, so all of it can light up at once.
+@derive(Copy, Eq, std.Show)
+pub struct GraphLine { pub from: u32, pub to: u32, pub line: u32, pub color: u32, pub soft: bool = false }
+
+@derive(Eq, std.Show)
+pub struct GraphRow { pub lane: u32, pub line: u32, pub color: u32, pub merge: bool = false, pub lines: Vec<GraphLine> = [] }
+
+/// A line that's still going down, to the commit it waits for.
+@derive(Eq, std.Show)
+priv struct Lane { wants: str, name: str = "", line: u32, color: u32, seen: bool = true, soft: bool = false }
+
+pub struct Graph {
+    pub rows: Vec<GraphRow> = []
+    /// How many lanes the widest row has.
+    pub wide: u32 = 0
+    priv lanes: Vec<Option<Lane>> = []
+    priv next: u32 = 0
+    /// The branch that's at a commit, for its color.
+    priv names: Map<str, str>
+}
+
+pub const GRAPH_COLORS: u32 = 8
+
+/// `head` is the commit that's checked out. With `work` there's a row above everything for what isn't committed.
+pub fn Graph.new(head: str, refs: Vec<GitRef>, work: bool) -> Graph {
+    let names = Map.new<str, str>()
+    for r in refs {
+        if r.kind is .Tag { continue }
+        let name = if r.kind is .Far { short_far(r.name) } else { r.name.clone() }
+        // A branch here counts before one on a server.
+        if r.kind is .Branch || (try names.get(r.id)).is_err() { names.insert(r.id.clone(), name) }
+    }
+    let g = Graph { names: move names }
+    if head.is_empty() && !work { return g }
+    let color = g.color_for(head)
+    g.lanes.push(.Some(Lane { wants: head.clone(), name: g.name_at(head), line: 0, color, seen: work, soft: work }))
+    g.next = 1
+    if work {
+        g.rows.push(GraphRow { lane: 0, line: 0, color, lines: if head.is_empty() { [] } else { [GraphLine { from: 0, to: 0, line: 0, color, soft: true }] } })
+        g.wide = 1
+    }
+    g
+}
+
+/// "origin/main" without the server.
+pub fn short_far(name: str) -> str { if (try name.find("/")).ok() is .Some(at) { name[at + 1..name.len()].clone() } else { name.clone() } }
+
+priv fn Graph.name_at(g: Graph, id: str) -> str { (try g.names.get(id)).ok() ?? "" }
+
+priv fn is_main(name: str) -> bool { name == "main" || name == "master" }
+
+/// The color a branch always gets: from its name, and only another when a line beside it has that already.
+priv fn Graph.color_for(g: Graph, id: str) -> u32 {
+    let name = (try g.names.get(id)).ok() ?? id.clone()
+    if is_main(name) { return 0 }
+    let n: u32 = 7
+    for c in name.chars() { n = (n * 31 + c) % 65_521 }
+    let want = 1 + n % (GRAPH_COLORS - 1)
+    for step in 0..GRAPH_COLORS - 1 {
+        let c = 1 + (want - 1 + step) % (GRAPH_COLORS - 1)
+        if !g.lanes.any({ l => l is .Some(x) && x.color == c }) && !g.just_had(c) { return c }
+    }
+    want
+}
+
+/// Whether a line that just ended had this color. Two different branches right above each other shouldn't look like one.
+priv fn Graph.just_had(g: Graph, c: u32) -> bool { for i in g.rows.len().saturating_sub(4)..g.rows.len() { if g.rows[i].color == c { return true } }; false }
+
+/// The first lane that's free, not before `from`.
+priv fn Graph.free(mut g: Graph, from: u64) -> u64 {
+    for i in from..g.lanes.len() { if g.lanes[i] is .None { return i } }
+    g.lanes.push(.None)
+    g.lanes.len() - 1
+}
+
+priv fn Graph.start(mut g: Graph, wants: str, named: str, from: u64) -> u64 {
+    let color = g.color_for(named)
+    let at = g.free(from)
+    g.lanes[at] = .Some(Lane { wants: wants.clone(), name: g.name_at(named), line: g.next, color })
+    g.next += 1
+    at
+}
+
+pub fn Graph.add(mut g: Graph, commits: Vec<GitCommit>) { for c in commits { g.one(c) } }
+
+priv fn Graph.one(mut g: Graph, c: GitCommit) {
+    // The line on the left that waits for it is its own. Others that do end here.
+    let mine: Option<u64> = .None
+    for i in 0..g.lanes.len() {
+        if g.lanes[i] is .Some(l) && l.wants == c.id { mine = .Some(i); break }
+    }
+    let lane = mine ?? g.start(c.id, c.id, if g.lanes.is_empty() { 0 } else { 1 })
+    for i in lane + 1..g.lanes.len() {
+        if !(g.lanes[i] is .Some(l) && l.wants == c.id) { continue }
+        if g.rows.len() > 0 { let above = g.rows.len() - 1; for x in mut g.rows[above].lines { if x.to == i.to_u32() { x.to = lane.to_u32() } } }
+        g.lanes[i] = .None
+    }
+    let .Some(was) = g.lanes[lane] else { return }
+    let own = was.clone()
+    // From a commit that another branch is at, the line is that one's. The main branch stays the main branch all the way down.
+    let named = g.name_at(c.id)
+    if !named.is_empty() && named != own.name && !is_main(own.name) {
+        own = Lane { wants: own.wants.clone(), name: named, line: g.next, color: g.color_for(c.id) }
+        g.next += 1
+    }
+    let row = GraphRow { lane: lane.to_u32(), line: own.line, color: own.color, merge: c.parents.len() > 1 }
+    let (line, color, name) = (own.line, own.color, own.name.clone())
+    if c.parents.is_empty() { g.lanes[lane] = .None } else { g.lanes[lane] = .Some(Lane { wants: c.parents[0].clone(), name, line, color }) }
+    // What goes past it.
+    for i in 0..g.lanes.len() {
+        if i == lane { continue }
+        if g.lanes[i] is .Some(l) && l.seen { row.lines.push(GraphLine { from: i.to_u32(), to: i.to_u32(), line: l.line, color: l.color, soft: l.soft }) }
+    }
+    if !c.parents.is_empty() { row.lines.push(GraphLine { from: lane.to_u32(), to: lane.to_u32(), line, color }) }
+    for n in 1..std.num.max(1, c.parents.len()) {
+        let p = c.parents[n]
+        if c.parents[0] == p { continue }
+        let there: Option<u64> = .None
+        for i in 0..g.lanes.len() { if g.lanes[i] is .Some(l) && l.wants == p && i != lane { there = .Some(i); break } }
+        let to = there ?? g.start(p, p, lane + 1)
+        if g.lanes[to] is .Some(l) {
+            row.lines.push(GraphLine { from: lane.to_u32(), to: to.to_u32(), line: l.line, color: l.color })
+            // Your own branch can be what was merged, from before its own row.
+            if !l.seen { g.lanes[to] = .Some(Lane { wants: l.wants.clone(), name: l.name.clone(), line: l.line, color: l.color }) }
+        }
+    }
+    while g.lanes.len() > 0 && g.lanes[g.lanes.len() - 1] is .None { g.lanes.truncate(g.lanes.len() - 1) }
+    let wide = lane.to_u32() + 1
+    for x in row.lines { wide = std.num.max(wide, std.num.max(x.from, x.to) + 1) }
+    g.wide = std.num.max(g.wide, wide)
+    g.rows.push(move row)
+}
+
+/// The part of a line that was changed into another one, in both. None when they have too little in common for that to help.
+pub fn changed_part(old: str, new: str) -> Option<((u64, u64), (u64, u64))> {
+    let most = std.num.min(old.len(), new.len())
+    let a: u64 = 0
+    while a < most && old.byte(a) == new.byte(a) { a += 1 }
+    let z: u64 = 0
+    while z < most - a && old.byte(old.len() - 1 - z) == new.byte(new.len() - 1 - z) { z += 1 }
+    // Whole words, so it's never half a name.
+    while a > 0 && (!old.is_char_boundary(a) || !new.is_char_boundary(a) || in_word(old.byte(a - 1))) { a -= 1 }
+    while z > 0 && (!old.is_char_boundary(old.len() - z) || !new.is_char_boundary(new.len() - z) || in_word(old.byte(old.len() - z))) { z -= 1 }
+    let same = old[0..a].trim().len() + old[old.len() - z..old.len()].trim().len()
+    if old == new || same * 3 < std.num.max(old.trim().len(), new.trim().len()) { return .None }
+    .Some(((a, old.len() - z), (a, new.len() - z)))
+}
+
+priv fn in_word(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b >= 0x80 }

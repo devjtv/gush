@@ -367,6 +367,15 @@ pub fn see_files(w: ui.Scene<Msg>, mut s: State) -> bool {
         now.push(FileSight { id, at, high: range.height })
         if had is .Some(_) || at > 0.0 || range.height > s.win_h { far = true }
     }
+    for g in s.gits {
+        let .Some(id) = s.git_rows_id(g) else { continue }
+        let range = w.scroll_range_of(id) ?? continue
+        let at = w.eph.scroll_at(id, w.now_ns).x
+        let had = s.file_sights.find_index({ x => x.id == id })
+        if had is .Some(i) && std.f32.abs(s.file_sights[i].at - at) < range.height / 2.0 && s.file_sights[i].high == range.height { now.push(s.file_sights[i]); continue }
+        now.push(FileSight { id, at, high: range.height })
+        far = true
+    }
     s.file_sights = move now
     far
 }

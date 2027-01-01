@@ -1,0 +1,85 @@
+/// What could go in a field, from files that are there anyway. Everything in here is given the text and reads no file itself.
+namespace gush.core
+
+/// The servers someone gave a name in their ssh settings, and the other files those settings name. Everything else in there is private,
+/// so it's passed over without being kept: addresses, users and keys too.
+pub fn ssh_names(text: str) -> (Vec<str>, Vec<str>) {
+    let names: Vec<str> = []
+    let files: Vec<str> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        let end: u64 = 0
+        while end < line.len() && line.byte(end) != ' ' && line.byte(end) != '\t' && line.byte(end) != '=' { end += 1 }
+        let word = std.text.ascii_lower_str(line[0..end].clone())
+        if word != "host" && word != "include" { continue }
+        for w in ssh_words(line[end..]) {
+            if word == "include" { files.push(w.clone()); continue }
+            // One that stands for many isn't a server, and neither is one that's left out.
+            if w.contains("*") || w.contains("?") || w.starts_with("!") || names.contains(w) { continue }
+            names.push(w.clone())
+        }
+    }
+    (names, files)
+}
+
+/// Words with spaces or one = between them. Quotes keep one together, and what comes after a # is a remark.
+priv fn ssh_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    let quoted = false
+    let first = true
+    for c in text.chars() {
+        if c == '"' { quoted = !quoted; continue }
+        if !quoted && (c == ' ' || c == '\t' || c == '=' && first && now.is_empty()) { if c == '=' { first = false }; if !now.is_empty() { out.push(now); now = "" }; continue }
+        if !quoted && c == '#' && now.is_empty() { break }
+        first = false
+        now.push_char(c)
+    }
+    if !now.is_empty() { out.push(now) }
+    out
+}
+
+/// The commands a project has in its `package.json`, run with `runner`, such as npm.
+pub fn package_commands(text: str, runner: str) -> Vec<Suggestion> {
+    let out: Vec<Suggestion> = []
+    let v = (try std.json.Value.parse(text)).ok() ?? return out
+    let all = v.get_view("scripts") ?? return out
+    if all is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let does = values[i].as_str() ?? continue
+            // npm runs these itself, around another one.
+            if (keys[i].starts_with("pre") && v_has(all, keys[i][3..])) || (keys[i].starts_with("post") && v_has(all, keys[i][4..])) || keys[i].contains(" ") || keys[i].starts_with("-") { continue }
+            out.push(Suggestion { text: "$runner run ${keys[i]}", about: does[0..does.floor_char_boundary(std.num.min(does.len(), 80))].clone() })
+        }
+    }
+    out
+}
+
+priv fn v_has(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(_) }
+
+/// Names of branches, here and on the server, each once. `said` has one on each line, the way git writes them in full.
+pub fn branch_names(said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in said.lines() {
+        let name = if line.starts_with("refs/heads/") { line["refs/heads/".len()..].clone() } else if line.starts_with("refs/remotes/") {
+            let rest = line["refs/remotes/".len()..]
+            rest[(rest.find("/") ?? continue) + 1..].clone()
+        } else { continue }
+        if name != "HEAD" && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+/// What fits what's typed: first what begins with it, and otherwise in the order it came. What's typed already isn't worth saying.
+pub fn fitting(all: Vec<Suggestion>, typed: str, most: u64) -> Vec<Suggestion> {
+    let low = typed.trim().lower()
+    let out: Vec<Suggestion> = []
+    for begins in [true, false] {
+        for s in all {
+            let t = s.text.lower()
+            if out.len() >= most || s.text == typed || t.starts_with(low) != begins || !t.contains(low) || out.any({ o => o.text == s.text }) { continue }
+            out.push(s.clone())
+        }
+    }
+    out
+}

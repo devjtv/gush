@@ -35,7 +35,7 @@ pub fn follow_drag(w: ui.Scene<Msg>, mut s: State, host: u64) -> bool needs { Wa
     was != (s.drop_on, s.drop_n)
 }
 
-fn State.takes_files(s: State, side: u64) -> bool { let o = s.owner_of(side); if o == NEW_ONE { s.can_attach(s.fresh) } else { s.can_attach(s.threads[o]) } }
+fn State.takes_files(s: State, side: u64) -> bool { let o = s.owner_of(side); if is_note(o) { false } else if o == NEW_ONE { s.can_attach(s.fresh) } else { s.can_attach(s.threads[o]) } }
 
 /// Everything that was let go, one path to a line.
 fn State.drop_files(mut s: State, side: u64, paths: str) {

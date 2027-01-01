@@ -64,6 +64,7 @@ priv fn State.has_file(s: State, owner: u64, path: str) -> bool {
 
 /// Everything that's named in what's being written.
 pub fn State.named_at(s: State, owner: u64, text: str) -> Vec<gush.core.Named> {
+    if is_note(owner) { return [] }
     let first = gush.core.command_of(text)
     let command: Vec<gush.core.Named> = if !first.is_empty() && s.skills_at(owner).any({ k => k.put == first }) { [gush.core.Named { from: 0, upto: first.len(), what: .Command }] } else { [] }
     if !text.contains("@") && !text.contains("#") { return command }
@@ -86,6 +87,7 @@ fn State.threads_named(s: State, owner: u64, text: str) -> Vec<gush.core.Callabl
 fn State.offer_names(mut s: State, typed: Option<u64>) {
     let side = typed ?? (if s.offer is .Some(o) { o.side } else { return })
     let had = s.offer.take()
+    if is_note(side) { return }
     if typed is .Some(_) { s.offer_waits = .None }
     if s.over != .None || !(s.page == .New || s.page == .Threads) || (s.page == .Threads && !s.is_chat(side)) { return }
     let owner = s.owner_of(side)

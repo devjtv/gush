@@ -57,6 +57,7 @@ pub struct Notes {
     priv proof: str
     priv agents: Vec<AgentLeft> = []
     priv terms: Vec<TermLeft> = []
+    priv runs: Vec<RunLeft> = []
     priv orders: Vec<OrdersLeft> = []
     priv waiting: Vec<WaitLeft> = []
     priv tallies: Vec<TallyLeft> = []
@@ -75,6 +76,7 @@ struct Handing {
     done: bool = false
     agents: Vec<AgentLeft> = []
     terms: Vec<TermLeft> = []
+    runs: Vec<RunLeft> = []
     /// Threads whose agent should start once that's possible again.
     start: Vec<u64> = []
 }
@@ -115,6 +117,7 @@ fn Hub.hand_over_step<T: Speaks>(mut h: Hub, short: u64, now: u64) -> bool needs
             g.began = now
             for i in 0..h.threads.len_linear() { if h.threads[i].agent is .Some(orders) { let _ = orders.try_send(.Leave) } }
             for i in 0..h.terms.len_linear() { let _ = h.terms[i].orders.try_send(.Leave) }
+            h.tell_all_runs(true)
         } else if now > g.began + FINISH_WORK_NS {
             h.say(g.conn, .HandOver { why: if why.is_empty() { "The engine was busy." } else { why } })
             return false
@@ -122,7 +125,7 @@ fn Hub.hand_over_step<T: Speaks>(mut h: Hub, short: u64, now: u64) -> bool needs
         h.handing = .Some(g)
         return false
     }
-    if h.agents() > 0 || h.terms.len_linear() > 0 {
+    if h.agents() > 0 || h.terms.len_linear() > 0 || h.begun_runs() > 0 {
         h.handing = .Some(g.clone())
         // Something is stuck. What did let go is taken up again.
         if now > g.began + LET_GO_NS { h.carry_on_here(g, "An agent didn't let go.") }
@@ -131,6 +134,7 @@ fn Hub.hand_over_step<T: Speaks>(mut h: Hub, short: u64, now: u64) -> bool needs
     h.handing = .Some(g.clone())
     for i in 0..h.threads.len_linear() { for keep in h.threads[i].turn.ripe(now + 2 * GATHER_NS) { h.write_down(i, keep) } }
     h.tell_list(true)
+    h.tell_groups(true)
     let until = now + 1_000_000_000
     loop {
         h.send_news()
@@ -166,7 +170,7 @@ priv fn Hub.carry_on_here(mut h: Hub, g: Handing, why: str) needs { std.sys.Fs, 
 
 priv fn Hub.notes(h: Hub) -> Notes {
     let n = Notes { key: h.contact.key.clone(), proof: h.contact.proof.clone(), count: h.helpers.count, skills: h.skills.clone() }
-    if h.handing is .Some(g) { n.agents = [a.clone() for a in g.agents]; n.terms = [t.clone() for t in g.terms] }
+    if h.handing is .Some(g) { n.agents = [a.clone() for a in g.agents]; n.terms = [t.clone() for t in g.terms]; n.runs = [r.clone() for r in g.runs] }
     for i in 0..h.threads.len_linear() {
         if !h.threads[i].waiting.is_empty() { n.orders.push(OrdersLeft { thread: h.threads[i].setup.thread.clone(), orders: h.threads[i].waiting.clone() }) }
     }
@@ -194,6 +198,12 @@ fn Hub.term_left(mut h: Hub, at: u64, kind: gush.core.TermKind, left: TermLeft) 
     t.kind = kind
     let .Some(g) = std.mem.take(mut h.handing) else { return }
     g.terms.push(t)
+    h.handing = .Some(g)
+}
+
+fn Hub.run_left(mut h: Hub, left: RunLeft) {
+    let .Some(g) = std.mem.take(mut h.handing) else { return }
+    g.runs.push(left.clone())
     h.handing = .Some(g)
 }
 
@@ -233,6 +243,7 @@ priv fn Hub.pick_up_agents(mut h: Hub, n: Notes) needs { std.sys.Fs, std.sys.Clo
         let at = h.find(t.thread) ?? continue
         h.wanted.push(Wanted { thread: at, kind: t.kind, launch: gush.harness.Launch { program: "" }, size: .Open { rows: t.rows, cols: t.cols, ink: t.ink, paper: t.paper }, early: [], left: .Some(t.clone()) })
     }
+    for r in n.runs { h.pick_up_run(r) }
     for o in n.orders {
         let at = h.find(o.thread) ?? continue
         for order in o.orders { h.tell(at, order.clone()) }
@@ -250,6 +261,7 @@ fn Notes.going(n: Notes) -> Vec<str> {
 fn Notes.held(n: Notes) -> Vec<str> {
     let out = [a.held.clone() for a in n.agents]
     for t in n.terms { out.push(t.held.clone()) }
+    for r in n.runs { if !r.held.is_empty() { out.push(r.held.clone()) } }
     out
 }
 

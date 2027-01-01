@@ -1,0 +1,176 @@
+/// What the Git screen shows and can do. The engine runs git and answers in these words; the window never sends git's own.
+namespace gush.core
+
+/// A commit, as a row of the graph. Everything else about it is in `GitDetail`.
+@derive(Eq, std.Show, std.Json)
+pub struct GitCommit { pub id: str, pub parents: Vec<str> = [], pub title: str, pub author: str = "", pub at_ms: u64 = 0 }
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum GitRefKind { Branch, Far, Tag }
+
+/// A name for a commit: a branch here, one on a server such as "origin/main", or a tag.
+@derive(Eq, std.Show, std.Json)
+pub struct GitRef {
+    pub kind: GitRefKind
+    pub name: str
+    pub id: str
+    pub at_ms: u64 = 0
+    /// For a branch here: the one on a server it goes with, how far they're apart, and whether that one was deleted.
+    pub far: str = ""
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+    pub far_gone: bool = false
+    /// The folder that has it checked out, when that's another one than this.
+    pub folder: str = ""
+}
+
+/// `id` is a commit, and its changes are read like one's. `says` is empty when nobody wrote anything, and `on` is the branch it was made on.
+@derive(Eq, std.Show, std.Json)
+pub struct GitStash { pub id: str, pub says: str, pub at_ms: u64 = 0, pub on: str = "" }
+
+/// A changed file. One can be staged and changed again since, and then it has both.
+@derive(Eq, std.Show, std.Json)
+pub struct GitFile {
+    pub path: str
+    /// What it was called before, or empty.
+    pub was: str = ""
+    pub staged: Option<Changed> = .None
+    pub work: Option<Changed> = .None
+    pub conflict: bool = false
+}
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum GitHalf { Merge, Rebase, Pick, Revert }
+
+/// Something that stopped in the middle. `with` is the branch that's merged or that the commits are put on, and for `Pick` and `Revert` the
+/// commit's title. Git is on no branch during a rebase. `step` and `steps` are 0 when git doesn't count them.
+@derive(Eq, std.Show, std.Json)
+pub struct GitHalfway { pub what: GitHalf, pub with: str = "", pub step: u64 = 0, pub steps: u64 = 0 }
+
+/// One look at a folder, without its history.
+@derive(Eq, std.Show, std.Json)
+pub struct GitLook {
+    /// False when the folder doesn't use git. `why` is for when git had something to say about it.
+    pub git: bool = false
+    pub why: str = ""
+    /// Changes when anything in here does. When it's the one that was asked with, `same` is set and the rest is empty.
+    pub mark: str = ""
+    pub same: bool = false
+    /// Changes only when commits, branches, tags or stashes do, so the history has to be asked for again.
+    pub history_mark: str = ""
+    /// The commit that's checked out, or empty in a new repository, and its branch, or empty when it's on none.
+    pub head: str = ""
+    pub branch: str = ""
+    pub refs: Vec<GitRef> = []
+    pub stashes: Vec<GitStash> = []
+    pub remotes: Vec<str> = []
+    pub files: Vec<GitFile> = []
+    /// How many more files changed than are listed.
+    pub more: u64 = 0
+    pub halfway: Option<GitHalfway> = .None
+}
+
+/// Which commits are wanted. Empty ones don't count.
+@derive(Eq, std.Show, std.Json)
+pub struct GitFind { pub words: str = "", pub author: str = "", pub path: str = "", pub only: str = "" }
+
+/// A page of history, newest first, and never a commit before its children. `from` is how many come before it.
+@derive(Eq, std.Show, std.Json)
+pub struct GitPage { pub mark: str = "", pub from: u64 = 0, pub commits: Vec<GitCommit> = [], pub more: bool = false }
+
+@derive(Eq, std.Show, std.Json)
+pub struct GitDetail {
+    pub id: str
+    pub title: str = ""
+    /// The rest of its message.
+    pub text: str = ""
+    pub author: str = ""
+    pub at_ms: u64 = 0
+    pub parents: Vec<str> = []
+    /// Compared with its first parent.
+    pub files: Vec<Changed> = []
+    pub more: u64 = 0
+    /// Whether any server has it.
+    pub pushed: bool = false
+    pub why: str = ""
+}
+
+/// Whose lines: what isn't staged, what is, or a commit's.
+@derive(Eq, std.Show, std.Json)
+pub enum GitOf { Work, Staged, Commit { id: str } }
+
+/// Lines that changed together, with a few around them. `head` is what they're in, such as a function, when git can tell. They're staged by their place in the file's blocks, with the mark of the lines that were on screen.
+@derive(Eq, std.Show, std.Json)
+pub struct GitBlock { pub head: str = "", pub lines: Vec<DiffLine> = [] }
+
+/// Without a `mark` the file can only be taken as a whole. `note` says why there are no blocks, or something about them.
+@derive(Eq, std.Show, std.Json)
+pub struct GitLines { pub mark: str = "", pub blocks: Vec<GitBlock> = [], pub note: str = "", pub cut: bool = false }
+
+/// `Mine` is always what the person did themselves, also in a rebase, where git calls that "theirs".
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum GitWhose { Mine, Theirs, Both }
+
+/// Everything people can do. Names and paths are checked by the engine, and never handed to git as options.
+@derive(Eq, std.Show, std.Json)
+pub enum GitAct {
+    Stage { paths: Vec<str> }
+    Unstage { paths: Vec<str> }
+    StageBlocks { path: str, mark: str, blocks: Vec<u64> }
+    UnstageBlocks { path: str, mark: str, blocks: Vec<u64> }
+    /// Throws away what isn't staged. New files go too.
+    Discard { paths: Vec<str> }
+    DiscardBlocks { path: str, mark: str, blocks: Vec<u64> }
+    Commit { title: str, text: str, amend: bool }
+    Branch { name: str, at: str, go: bool }
+    RenameBranch { name: str, to: str }
+    DeleteBranch { name: str }
+    Switch { to: str }
+    Tag { name: str, at: str }
+    DeleteTag { name: str }
+    Stash { says: str }
+    /// `drop` takes it out of the list once it's back.
+    Unstash { id: str, drop: bool }
+    DropStash { id: str }
+    Fetch
+    Pull
+    /// `over` replaces what's on the server, unless someone else pushed since the last look.
+    Push { branch: str, over: bool }
+    Merge { with: str }
+    Rebase { onto: str }
+    Pick { id: str }
+    Revert { id: str }
+    Take { path: str, whose: GitWhose }
+    /// For what stopped halfway.
+    GoOn
+    SkipOne
+    GiveUp
+    /// Puts back what a `GitDone` with this `undo` did.
+    PutBack { undo: str }
+}
+
+@derive(Eq, std.Show, std.Json)
+pub enum GitAsk {
+    Look { had: str }
+    History { from: u64, most: u64, find: GitFind }
+    Detail { id: str }
+    Lines { of: GitOf, path: str }
+    /// `sure` is set after a person said yes to what `GitWarn` said.
+    Do { act: GitAct, sure: bool }
+}
+
+/// Why something has to be asked first. `lost` names what would go, such as files or commits.
+@derive(Eq, std.Show, std.Json)
+pub struct GitWarn { pub says: str, pub lost: Vec<str> = [] }
+
+@derive(Eq, std.Show, std.Json)
+pub enum GitSays {
+    Looked { look: GitLook }
+    Page { page: GitPage, find: GitFind }
+    Detail { detail: GitDetail }
+    Lines { of: GitOf, path: str, lines: GitLines }
+    /// `problem` is empty when it worked. `undo` is set when it can be put back.
+    Done { act: GitAct, problem: str, undo: str }
+    /// Nothing was done yet: a person has to say yes first.
+    Sure { act: GitAct, warn: GitWarn }
+}

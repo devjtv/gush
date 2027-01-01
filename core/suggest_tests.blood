@@ -1,0 +1,18 @@
+namespace gush.core
+
+test "only the names come out of ssh settings" {
+    let (names, files) = ssh_names("# mine\nHost studio-server web1 # the big one\n  HostName 10.1.2.3\n\tUser anna\n  IdentityFile ~/.ssh/secret\nhost = \"harbour box\"\nHOST=ferry\nHost *.example.com !bad web? *\nMatch host other\nHostName=nothing\nInclude conf.d/* ~/more\nInclude \"with space\"\nHost web1\nHost\n")
+    assert names == ["studio-server", "web1", "harbour box", "ferry"] && files == ["conf.d/*", "~/more", "with space"]
+}
+
+test "commands come from a project's own file" {
+    let all = package_commands("{\"name\":\"x\",\"scripts\":{\"prebuild\":\"clean\",\"build\":\"vite build\",\"preview\":\"vite preview\",\"bad name\":\"x\",\"n\":3}}", "pnpm")
+    assert [s.text.clone() for s in all] == ["pnpm run build", "pnpm run preview"] && all[0].about == "vite build"
+    assert package_commands("{", "npm").is_empty() && package_commands("{\"scripts\":[]}", "npm").is_empty() && package_commands("[]", "npm").is_empty()
+}
+
+test "branches once each, and what fits best first" {
+    assert branch_names("refs/heads/main\nrefs/heads/feat/boats\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main\nrefs/remotes/origin/night\nrefs/tags/x\n") == ["main", "feat/boats", "night"]
+    let all: Vec<Suggestion> = [Suggestion { text: "old-web" }, Suggestion { text: "web1" }, Suggestion { text: "ferry" }, Suggestion { text: "Web2" }, Suggestion { text: "web1" }]
+    assert [s.text.clone() for s in fitting(all, "web", 9)] == ["web1", "Web2", "old-web"] && [s.text.clone() for s in fitting(all, "", 2)] == ["old-web", "web1"] && fitting(all, "ferry", 9).is_empty()
+}

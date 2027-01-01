@@ -18,8 +18,8 @@ pub fn preferences(s: State, mut v: ui.View<Msg>, width: f32) {
         }
         v.row("body", ui.Box { h: .Fill, gap: 28.0, pad: ui.Insets { left: 12.0, top: 10.0, right: 22.0, bottom: 0.0 } }) { mut v =>
             v.col("rail", ui.Box { w: .Fixed { pt: side }, gap: 1.0 }) { mut v =>
-                // Sites aren't built yet, so there's nothing to set.
-                for p in gush.core.PAGES { if p == .Sites && s.live { continue }; rail_row(s, mut v, p.title(), page_icon(p), p.title(), s.settings_page == p, .ShowSettings(p)) }
+                // Groups can't be kept yet, so there's nothing to set.
+                for p in gush.core.PAGES { if p == .Groups && s.live { continue }; rail_row(s, mut v, p.title(), page_icon(p), p.title(), s.settings_page == p, .ShowSettings(p)) }
             }
             let room = std.num.min(620.0, width - side - 62.0)
             v.scroll("part", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 30.0 } }) { mut v =>
@@ -30,10 +30,12 @@ pub fn preferences(s: State, mut v: ui.View<Msg>, width: f32) {
                         .Agents => agents_page(s, mut v, room)
                         .Subagents => subagents(s, mut v, room)
                         .Code => code_page(s, mut v, room)
-                        .Sites => sites_page(s, mut v, room)
+                        .Groups => groups_page(s, mut v, room)
                         .Alerts => alerts(s, mut v, room)
                         .Shortcuts => shortcuts(s, mut v, room)
                     }
+                    // Groups are work, not a taste to go back on.
+                    if s.settings_page == .Groups { return }
                     v.spacer("gap", .Fill, .Fixed { pt: 16.0 })
                     v.row("reset", ui.Box { align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => quiet_button(l, mut v, "b", "Put this page back to normal", .ResetSettings) }
                 }
@@ -45,7 +47,7 @@ pub fn preferences(s: State, mut v: ui.View<Msg>, width: f32) {
 priv fn page_icon(p: gush.core.SettingsPage) -> str {
     match p {
         .General => "settings", .Projects => "folder", .Agents => "bot", .Subagents => "network", .Code => "git-branch"
-        .Sites => "globe", .Alerts => "bell", .Shortcuts => "keyboard"
+        .Groups => "rows-2", .Alerts => "bell", .Shortcuts => "keyboard"
     }
 }
 
@@ -285,12 +287,6 @@ priv fn code_page(s: State, mut v: ui.View<Msg>, room: f32) {
     flip_row(s, mut v, "push", "Push after every commit", "", s.settings.push_after_commit, room, .FlipCode(true))
 }
 
-priv fn sites_page(s: State, mut v: ui.View<Msg>, room: f32) {
-    let l = s.look
-    title(l, mut v, "Sites", "Agents always have to ask before they change a live site. That can't be turned off.")
-    number(s, mut v, "copies", "Saved databases to keep", "For each site. The oldest goes first.", .KeepCopies, room)
-}
-
 priv fn alerts(s: State, mut v: ui.View<Msg>, room: f32) {
     let l = s.look
     let a = s.settings
@@ -396,7 +392,7 @@ priv fn label(s: State, mut v: ui.View<Msg>, says: str, more: str, room: f32) {
     }
 }
 
-priv fn flip_row(s: State, mut v: ui.View<Msg>, key: str, says: str, more: str, on: bool, room: f32, move msg: Msg) {
+fn flip_row(s: State, mut v: ui.View<Msg>, key: str, says: str, more: str, on: bool, room: f32, move msg: Msg) {
     let small = if more.is_empty() { "" } else { fit(mut v, more, ui.Font.sized(12.5, TEXT), room - 60.0 - 2.0 * ROW_PAD) }
     flip(s.look, mut v, key, says, small, on, room, move msg)
 }

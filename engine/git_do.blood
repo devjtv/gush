@@ -1,0 +1,624 @@
+/// Everything that changes something for the Git screen. What can lose work is asked about first, and `engine/git_undo.blood` keeps how
+/// things were.
+namespace gush.engine
+
+const WORK_NS: u64 = 120_000_000_000
+/// The most commits that are named when they would be lost.
+const MOST_LOST: u64 = 50
+
+const CHANGED_MEANWHILE: str = "This file changed meanwhile."
+
+fn git_do(g: GitPlace, act: gush.core.GitAct, sure: bool) -> gush.core.GitSays needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if !sure && g.worry(act) is .Some(warn) { return .Sure { act: act.clone(), warn } }
+    let before: Option<GitKept> = if can_go_back(act) { .Some(g.standing()) } else { .None }
+    let begun: Option<GitKept> = if act is .GoOn | .SkipOne | .GiveUp | .Commit { .. } && g.halfway() is .Some(_) { g.take_halfway() } else { .None }
+    let problem = g.carry_out(act, sure)
+    let undo = ""
+    let still = g.halfway() is .Some(_)
+    if before is .Some(kept) {
+        // What stopped halfway can be put back once it's finished.
+        if still && act is .Merge { .. } | .Rebase { .. } | .Pick { .. } | .Revert { .. } | .Pull { g.keep_halfway(kept) } else { undo = g.keep(kept, act) }
+    } else if begun is .Some(kept) {
+        if still { g.keep_halfway(kept) } else if !(act is .GiveUp) { undo = g.keep(kept, act) }
+    }
+    .Done { act: act.clone(), problem, undo }
+}
+
+// What's asked first
+
+priv fn lose(says: str, lost: Vec<str>) -> Option<gush.core.GitWarn> { .Some(gush.core.GitWarn { says: says.clone(), lost: lost.clone() }) }
+
+/// Why a person has to say yes first, or nothing.
+priv fn GitPlace.worry(g: GitPlace, act: gush.core.GitAct) -> Option<gush.core.GitWarn> needs { std.sys.Process, std.sys.Fs } {
+    let own = g.would_lose(act)
+    let n = if changes_files(act) { g.agents_here() } else { 0 }
+    if n == 0 { return own }
+    let says = "${if n == 1 { "An agent is" } else { "$n agents are" }} working in this folder right now, and this changes things under its hands."
+    if n > 1 { says = says.replace("its hands", "their hands") }
+    if own is .Some(w) { return lose("${w.says} $says", w.lost) }
+    lose(says, [])
+}
+
+priv fn changes_files(act: gush.core.GitAct) -> bool {
+    match act {
+        .Discard { .. } | .DiscardBlocks { .. } | .Switch { .. } | .Stash { .. } | .Unstash { .. } | .Pull | .Merge { .. } | .Rebase { .. } | .Pick { .. } | .Revert { .. } | .Take { .. } | .GoOn | .SkipOne | .GiveUp | .PutBack { .. } => true,
+        .Branch { go, .. } => go,
+        .Commit { amend, .. } => amend,
+        _ => false,
+    }
+}
+
+/// Agents that work in this very folder. Another repository inside it, or another folder of the same one, isn't this one.
+priv fn GitPlace.agents_here(g: GitPlace) -> u64 needs { std.sys.Fs } {
+    let root = std.sys.Fs.resolve(g.root) ?? return 0
+    let n: u64 = 0
+    for a in g.job.agents {
+        let at = std.sys.Fs.resolve(a) ?? continue
+        while !at.is_empty() && !(std.sys.Fs.exists(gush.link.join(at, ".git")) ?? false) {
+            let up = gush.link.parent(at)
+            at = if up == at { "" } else { up }
+        }
+        if !at.is_empty() && gush.core.same_folder(at, root) { n += 1 }
+    }
+    n
+}
+
+/// Titles of commits, newest first.
+priv fn GitPlace.titles(g: GitPlace, which: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let args: Vec<str> = ["log", "--format=%s", "-n", "$MOST_LOST"]
+    for w in which { args.push(w.clone()) }
+    args.push("--")
+    g.ask(args).out.lines()
+}
+
+priv fn GitPlace.would_lose(g: GitPlace, act: gush.core.GitAct) -> Option<gush.core.GitWarn> needs { std.sys.Process, std.sys.Fs } {
+    match act {
+        .Discard { paths } => {
+            let lost = [f.path.clone() for f in g.changed(paths) if f.work is .Some(_) && !f.conflict]
+            if lost.is_empty() { .None } else { lose("What isn't staged in ${if lost.len() == 1 { "this file" } else { "these files" }} will be gone for good.", lost) }
+        },
+        .DiscardBlocks { path, .. } => lose("These lines will be gone for good.", [path.clone()]),
+        .DeleteBranch { name } => {
+            if !gush.core.is_ref_name(name) { return .None }
+            // A name can't have any of the letters that mean something in a pattern.
+            let args: Vec<str> = ["refs/heads/$name", "--not", "--exclude=$name", "--branches", "--remotes", "--tags"]
+            if !g.head.is_empty() && g.branch() != name { args.push("HEAD") }
+            let lost = g.titles(args)
+            if lost.is_empty() { .None } else { lose("${gush.core.counted(lost.len(), "commit")} ${if lost.len() == 1 { "is" } else { "are" }} only on this branch and would go with it.", lost) }
+        },
+        .DropStash { id } => {
+            for s in g.stashes() { if s.id == id { return lose("This stash will be thrown away.", [if s.says.is_empty() { "Changes on ${s.on}" } else { s.says.clone() }]) } }
+            .None
+        },
+        .DeleteTag { name } => if g.names().names.refs.any({ r => r.kind is .Tag && r.name == name }) { lose("This tag will be deleted here. A server that has it keeps it.", [name.clone()]) } else { .None },
+        .Commit { amend: true, .. } => if !g.head.is_empty() && g.is_on_server(g.head) { lose("This commit is on a server already. Changing it makes another one, and then the two don't fit together.", g.titles(["-1", "HEAD"])) } else { .None },
+        .Rebase { onto } => {
+            let .Some(id) = g.commit_called(g.names().names.refs, onto) else { return .None }
+            let all = g.ask(["log", "--format=%H%x1f%s", "HEAD", "--not", id.clone(), "--"]).out.lines()
+            // Nothing is made again when they're already on top of it, unless there are merges, which are laid flat.
+            if g.ask(["merge-base", "--is-ancestor", id.clone(), "HEAD"]).ok && g.ask(["rev-list", "--merges", "-n", "1", "HEAD", "--not", id.clone()]).out.trim().is_empty() { return .None }
+            let own = Map.new<str, bool>()
+            for l in g.ask(["rev-list", "HEAD", "--not", id, "--remotes"]).out.lines() { own.insert(l.clone(), true) }
+            let lost: Vec<str> = []
+            for l in all { let w = l.split("\u{1f}"); if w.len() > 1 && !own.contains(w[0]) && lost.len() < MOST_LOST { lost.push(w[1].clone()) } }
+            if lost.is_empty() { .None } else { lose("${gush.core.counted(lost.len(), "commit")} ${if lost.len() == 1 { "is" } else { "are" }} on a server already. A rebase makes them again, and then the two don't fit together.", lost) }
+        },
+        .Push { branch, over: true } => {
+            let .Some(t) = g.target(branch) else { return .None }
+            if t.known.is_empty() { return .None }
+            let lost = g.titles([t.known.clone(), "--not", "refs/heads/${t.branch}"])
+            if lost.is_empty() { return .None }
+            // Saying yes is about these commits, and not about others that come in meanwhile.
+            g.remember_push(t)
+            lose("${gush.core.counted(lost.len(), "commit")} on ${t.remote} would be replaced by yours.", lost)
+        },
+        .GiveUp => match g.halfway() {
+            .Some(h) => lose("What you've decided so far will be gone, and everything goes back to how it was before the ${half_name(h.what)}.", []),
+            .None => .None,
+        },
+        .SkipOne => if g.halfway() is .Some(h) && !(h.what is .Merge) { lose("This commit's changes will be left out.", g.titles(["-1", if h.what is .Rebase { "REBASE_HEAD" } else { h.with.clone() }])) } else { .None },
+        .Take { path, .. } => {
+            let how = g.clash(path)
+            if how != "UU" && how != "AA" { return .None }
+            let now = std.sys.Fs.read_regular_bounded(gush.link.join(g.root, path), 64 * MOST_BYTES) ?? return .None
+            if now.view_of().any({ b => b == 0 }) || gush.core.has_clash_marks(now.view_of()) { .None } else { lose("Someone has worked on this file already, and that would be gone.", [path.clone()]) }
+        },
+        .Stage { paths } => {
+            let left: Vec<str> = []
+            for f in g.changed(paths) {
+                if !f.conflict { continue }
+                let now = std.sys.Fs.read_regular_bounded(gush.link.join(g.root, f.path), 64 * MOST_BYTES) ?? continue
+                if gush.core.has_clash_marks(now.view_of()) { left.push(f.path.clone()) }
+            }
+            if left.is_empty() { .None } else { lose("Git's marks are still in ${if left.len() == 1 { "this file" } else { "these files" }}, so both sides are in there together.", left) }
+        },
+        _ => .None,
+    }
+}
+
+priv fn half_name(h: gush.core.GitHalf) -> str { match h { .Merge => "merge", .Rebase => "rebase", .Pick => "copying", .Revert => "undoing" } }
+
+// Running
+
+/// For what changes something. An agent may be using git at the same moment, so this tries a few times.
+fn GitPlace.act(g: GitPlace, args: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } { g.patiently(args, limit_ns, g.job.env, false) }
+
+/// The same for what may start the project's own checks. They use git too, and for them names of files mean what they always do.
+priv fn GitPlace.big_act(g: GitPlace, args: Vec<str>) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } { g.patiently(args, COMMIT_NS, g.job.env, true) }
+
+priv fn GitPlace.patiently(g: GitPlace, args: Vec<str>, limit_ns: u64, env: Vec<str>, loose: bool) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let s = in_words(run_git(g.root, env, args, limit_ns, MOST_BYTES, loose))
+    for _ in 0..4 {
+        if s.ok || !s.err.contains("index.lock") { break }
+        std.sys.Clock.sleep(std.time.millis(400))
+        s = in_words(run_git(g.root, env, args, limit_ns, MOST_BYTES, loose))
+    }
+    s
+}
+
+priv fn problem_of(s: GitSaid) -> str { if s.ok { "" } else { gush.core.git_words(s.err, s.out) } }
+
+fn GitPlace.branch(g: GitPlace) -> str needs { std.sys.Process, std.sys.Fs } { gush.core.plain_ref(g.ask(["symbolic-ref", "-q", "HEAD"]).out.trim()) }
+
+/// A file only for this job. Whoever makes one takes it away again.
+priv fn GitPlace.own_file(g: GitPlace, what: str) -> str { gush.link.join(gush.link.private_folder(g.job.data), "git-$what-${g.job.number}") }
+
+/// Runs git with these names in a file: there can be more of them than fit on a command line.
+priv fn GitPlace.act_on(g: GitPlace, args: Vec<str>, paths: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if paths.is_empty() { return "" }
+    let list = g.own_file("names")
+    defer { std.sys.Fs.remove(list) ?? () }
+    if !write_paths(list, paths) { return "Gush couldn't write in ${g.job.data}." }
+    let all = args.clone()
+    all.push("--pathspec-from-file=$list")
+    all.push("--pathspec-file-nul")
+    problem_of(g.act(all, WORK_NS))
+}
+
+/// Of these paths, the ones git says something about right now.
+priv fn GitPlace.changed(g: GitPlace, paths: Vec<str>) -> Vec<gush.core.GitFile> needs { std.sys.Process, std.sys.Fs } {
+    let want = Map.new<str, bool>()
+    for p in paths { want.insert(p.clone(), true) }
+    match g.status() { .Ok(all) => [f.clone() for f in all.1.files if want.contains(f.path)], .Err(_) => [] }
+}
+
+priv fn GitPlace.clashes(g: GitPlace) -> Vec<str> needs { std.sys.Process, std.sys.Fs } { match g.status() { .Ok(all) => [c.path.clone() for c in all.1.clashes], .Err(_) => [] } }
+
+priv fn GitPlace.carry_out(g: GitPlace, act: gush.core.GitAct, sure: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    match act {
+        .Stage { paths } => g.stage(paths),
+        .Unstage { paths } => g.unstage(paths),
+        .StageBlocks { path, mark, blocks } => g.use_blocks(.Work, path, mark, blocks, false),
+        .UnstageBlocks { path, mark, blocks } => g.use_blocks(.Staged, path, mark, blocks, false),
+        .DiscardBlocks { path, mark, blocks } => g.use_blocks(.Work, path, mark, blocks, true),
+        .Discard { paths } => g.discard(paths),
+        .Commit { title, text, amend } => g.commit(title, text, amend),
+        .Branch { name, at, go } => g.new_branch(name, at, go),
+        .RenameBranch { name, to } => if bad_name(to) is .Some(why) { why } else if !gush.core.is_ref_name(name) { "There's no branch called $name." } else { name_trouble(g.act(["branch", "-m", "--end-of-options", name.clone(), to.clone()], WORK_NS), to) },
+        .DeleteBranch { name } => {
+            if !gush.core.is_ref_name(name) || !g.names().names.refs.any({ r => r.kind is .Branch && r.name == name }) { return "There's no branch called $name." }
+            if g.branch() == name { return "You're on $name. Switch to another branch first." }
+            problem_of(g.act(["branch", "-q", "-D", "--end-of-options", name.clone()], WORK_NS))
+        },
+        .Switch { to } => g.switch_to(to),
+        .Tag { name, at } => {
+            if bad_name(name) is .Some(why) { return why }
+            let .Some(id) = g.commit_called(g.names().names.refs, if at.is_empty() { "HEAD" } else { at.clone() }) else { return no_commit(at) }
+            name_trouble(g.act(["tag", "--no-sign", "--end-of-options", name.clone(), id], WORK_NS), name)
+        },
+        .DeleteTag { name } => if !gush.core.is_ref_name(name) { "There's no tag called $name." } else { problem_of(g.act(["tag", "-d", "--end-of-options", name.clone()], WORK_NS)) },
+        .Stash { says } => g.stash(says),
+        .Unstash { id, drop } => g.unstash(id, drop),
+        .DropStash { id } => g.drop_stash(id),
+        .Fetch => {
+            if g.ask(["remote"]).out.trim().is_empty() { return "This project has no server." }
+            problem_of(g.with_server(["fetch", "-q", "--all", "--prune"], PUSH_NS))
+        },
+        .Pull => g.pull(),
+        .Push { branch, over } => g.push(branch, over && sure),
+        .Merge { with } => g.merge(with),
+        .Rebase { onto } => g.rebase(onto),
+        .Pick { id } => g.take_over(id, false),
+        .Revert { id } => g.take_over(id, true),
+        .Take { path, whose } => g.take_side(path, whose),
+        .GoOn => g.go_on(),
+        .SkipOne => match g.halfway() {
+            .None => "Nothing is halfway here.",
+            .Some(h) => if h.what is .Merge { "There's nothing to skip in a merge." } else { g.stopped(g.big_act([half_command(h.what), "--skip"])) },
+        },
+        .GiveUp => match g.halfway() {
+            .None => "Nothing is halfway here.",
+            .Some(h) => problem_of(g.big_act([half_command(h.what), "--abort"])),
+        },
+        .PutBack { undo } => g.put_back(undo),
+    }
+}
+
+priv fn half_command(h: gush.core.GitHalf) -> str { match h { .Merge => "merge", .Rebase => "rebase", .Pick => "cherry-pick", .Revert => "revert" } }
+
+priv fn no_commit(name: str) -> str { if name.is_empty() || name == "HEAD" { "There's no commit here yet." } else { "$name isn't here any more." } }
+
+/// Why a new branch or tag can't be called this.
+priv fn bad_name(name: str) -> Option<str> {
+    if name.is_empty() { return .Some("It needs a name.") }
+    if gush.core.is_ref_name(name) { return .None }
+    .Some(if name.contains(" ") { "A name can't have spaces in it. Try ${name.trim().replace(" ", "-")}." } else { "Git doesn't allow this name. Use letters, digits, dashes and slashes." })
+}
+
+priv fn name_trouble(s: GitSaid, name: str) -> str {
+    if s.ok { return "" }
+    if s.err.contains("already exists") { return "There's already one called $name." }
+    if s.err.contains("cannot lock ref") { return "$name can't be used next to a name that's the start of it, or begins with it." }
+    gush.core.git_words(s.err, s.out)
+}
+
+// Files and lines
+
+priv fn GitPlace.stage(g: GitPlace, paths: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let files = [f.path.clone() for f in g.changed(paths) if f.work is .Some(_)]
+    for f in files { if f.ends_with("/") { return "${f[0..f.len() - 1]} is another repository inside this one, so its files can't be taken in." } }
+    g.act_on(["add", "-A"], files)
+}
+
+priv fn GitPlace.unstage(g: GitPlace, paths: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let names: Vec<str> = []
+    for f in g.changed(paths) {
+        if f.conflict { return "Decide about ${gush.core.last_part(f.path)} first." }
+        let .Some(s) = f.staged else { continue }
+        names.push(f.path.clone())
+        if !s.was.is_empty() { names.push(s.was.clone()) }
+    }
+    g.act_on(if g.head.is_empty() { ["rm", "-q", "-f", "--cached"] } else { ["reset", "-q"] }, names)
+}
+
+/// Uses only these blocks, and only when they're still the ones that were on screen.
+priv fn GitPlace.use_blocks(g: GitPlace, of: gush.core.GitOf, path: str, mark: str, which: Vec<u64>, away: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if mark.is_empty() { return "This file can't be taken in parts. Take all of it." }
+    let s = g.shown(of, path)
+    let n = if s.fresh { 1 } else { s.patch.hunks.len() }
+    if s.mark != mark || which.is_empty() || which.any({ i => i >= n }) { return CHANGED_MEANWHILE }
+    let all = which.len() == n
+    if s.fresh || (s.patch.fresh && of is .Work) { return if away { g.discard([path.clone()]) } else { g.stage([path.clone()]) } }
+    if away {
+        if all || s.patch.gone { return g.discard([path.clone()]) }
+        return g.cut_out(path, s, which)
+    }
+    let file = g.own_file("blocks")
+    defer { std.sys.Fs.remove(file) ?? () }
+    if (try std.sys.Fs.write_atomic(file, gush.core.some_blocks(s.text.view_of(), s.patch, which, of is .Staged).view_of())) is .Err(_) { return "Gush couldn't write in ${g.job.data}." }
+    let args: Vec<str> = ["apply", "--cached", "--whitespace=nowarn"]
+    if of is .Staged { args.push("-R") }
+    args.push("--")
+    args.push(file.clone())
+    let done = g.act(args, WORK_NS)
+    if done.err.contains("does not apply") || done.err.contains("does not match index") { return CHANGED_MEANWHILE }
+    problem_of(done)
+}
+
+/// Takes blocks out of the file itself. Git would also write every other line again, with other line breaks perhaps, so this doesn't ask it to.
+priv fn GitPlace.cut_out(g: GitPlace, path: str, s: GitShown, which: Vec<u64>) -> str needs { std.sys.Process, std.sys.Fs } {
+    if !is_inside(g.root, path) { return "It isn't in this project." }
+    let full = gush.link.join(g.root, path)
+    if !((try std.sys.Fs.lstat(full)) is .Ok(i) && i.kind is .File) { return CHANGED_MEANWHILE }
+    let old = run_git(g.root, g.job.env, ["cat-file", "--filters", ":0:$path"], LOOK_NS, 64 * MOST_BYTES, false)
+    if !old.ok || old.cut { return "This file can't be taken in parts. Take all of it." }
+    let work = std.sys.Fs.read_regular_bounded(full, 64 * MOST_BYTES) ?? return CHANGED_MEANWHILE
+    let .Some(left) = gush.core.without_blocks(work.view_of(), old.out.view_of(), s.text.view_of(), s.patch, which) else { return CHANGED_MEANWHILE }
+    if (try std.sys.Fs.write(full, left)) is .Err(_) { return "${gush.core.last_part(path)} couldn't be written. A program may have it open." }
+    ""
+}
+
+priv fn GitPlace.discard(g: GitPlace, paths: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let back: Vec<str> = []
+    let half: Vec<str> = []
+    let away: Vec<str> = []
+    for f in g.changed(paths) {
+        let .Some(w) = f.work else { continue }
+        if f.conflict { return "Decide about ${gush.core.last_part(f.path)} first." }
+        if f.path.ends_with("/") { return "${f.path[0..f.path.len() - 1]} is another repository inside this one, so Gush leaves it alone." }
+        if w.fresh { away.push(f.path.clone()) } else if w.kind is .New { half.push(f.path.clone()) } else { back.push(f.path.clone()) }
+    }
+    let why = g.act_on(["restore", "--worktree"], back)
+    // Git was only told that these will come.
+    if why.is_empty() { why = g.act_on(["rm", "-q", "-f"], half) }
+    if !why.is_empty() { return why }
+    for path in away {
+        if !gush.core.is_git_path(path) || !g.has_folder_of(path) { return "$path isn't in this project." }
+        if (try std.sys.Fs.remove(gush.link.join(g.root, path))) is .Err(_) { return "${gush.core.last_part(path)} couldn't be deleted. A program may have it open." }
+    }
+    ""
+}
+
+/// Whether the folder a file is in is really in this one. The file itself may be a link: then only the link goes.
+priv fn GitPlace.has_folder_of(g: GitPlace, path: str) -> bool needs { std.sys.Fs } {
+    let up = gush.core.folder_of(path)
+    let root = std.sys.Fs.resolve(g.root) ?? return false
+    up.is_empty() || ((try std.sys.Fs.resolve(gush.link.join(g.root, up))) is .Ok(at) && is_under(at, root))
+}
+
+priv fn GitPlace.commit(g: GitPlace, title: str, text: str, amend: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if amend && g.head.is_empty() { return "There's no commit to change yet." }
+    if title.trim().is_empty() && (!amend || !text.trim().is_empty()) { return "Write in a few words what changed." }
+    let s = match g.status() { .Ok(all) => all.1.clone(), .Err(why) => return why.clone() }
+    if !s.clashes.is_empty() { return "Decide about ${gush.core.names_said([c.path.clone() for c in s.clashes])} first." }
+    if !amend && !s.files.any({ f => f.staged is .Some(_) }) && g.halfway() is .None { return "Nothing is staged yet. Pick what belongs in this commit first." }
+    let args: Vec<str> = ["commit", "-q"]
+    if amend { args.push("--amend"); args.push("--allow-empty") }
+    let file = g.own_file("message")
+    defer { std.sys.Fs.remove(file) ?? () }
+    if title.trim().is_empty() { args.push("--no-edit") } else {
+        let words = if text.trim().is_empty() { "${title.trim()}\n" } else { "${title.trim()}\n\n${text.trim()}\n" }
+        if (try std.sys.Fs.write_atomic(file, std.bytes.of_str(words))) is .Err(_) { return "Gush couldn't write in ${g.job.data}." }
+        // A line that starts with # is a line like any other.
+        args.push("--cleanup=whitespace")
+        args.push("--file=$file")
+    }
+    let done = g.big_act(args)
+    if done.ok { "" } else { gush.core.commit_words(done.err, done.out) }
+}
+
+// Branches
+
+priv fn GitPlace.new_branch(g: GitPlace, name: str, at: str, go: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if bad_name(name) is .Some(why) { return why }
+    let refs = g.names().names.refs
+    // A new repository has nothing to stand on yet, and then the branch is only a name.
+    if g.head.is_empty() && at.is_empty() { return if go { name_trouble(g.big_act(["switch", "-q", "-c", name.clone()]), name) } else { no_commit("") } }
+    let from = if at.is_empty() { "HEAD" } else { at.clone() }
+    let .Some(id) = g.commit_called(refs, from) else { return no_commit(at) }
+    // From a server's branch, git itself remembers that the two go together.
+    let start = if gush.core.find_ref(refs, from) is .Some(r) { gush.core.full_ref(r.kind, r.name) } else { id }
+    name_trouble(if go { g.big_act(["switch", "-q", "-c", name.clone(), "--end-of-options", start]) } else { g.act(["branch", "-q", "--end-of-options", name.clone(), start], WORK_NS) }, name)
+}
+
+priv fn GitPlace.switch_to(g: GitPlace, to: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let refs = g.names().names.refs
+    let .Some(id) = g.commit_called(refs, to) else { return no_commit(to) }
+    let .Some(r) = gush.core.find_ref(refs, to) else { return problem_of(g.big_act(["switch", "-q", "--detach", "--end-of-options", id])) }
+    match r.kind {
+        .Branch => if !r.folder.is_empty() { "That branch is open in another folder: ${r.folder}." } else { problem_of(g.big_act(["switch", "-q", "--no-guess", "--end-of-options", r.name.clone()])) },
+        .Tag => problem_of(g.big_act(["switch", "-q", "--detach", "--end-of-options", id])),
+        .Far => {
+            let name = g.without_remote(r.name)
+            if !gush.core.is_ref_name(name) { return "Git doesn't allow a branch called $name." }
+            if refs.any({ o => o.kind is .Branch && o.name == name }) { return g.switch_to(name) }
+            problem_of(g.big_act(["switch", "-q", "-c", name, "--track", "--end-of-options", "refs/remotes/${r.name}"]))
+        },
+    }
+}
+
+/// "seats/new" for "origin/seats/new". A server's own name can have a slash in it.
+fn GitPlace.without_remote(g: GitPlace, name: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let best = ""
+    for r in g.ask(["remote"]).out.lines() { if name.starts_with("$r/") && r.len() > best.len() { best = r.clone() } }
+    if best.is_empty() { gush.core.last_part(name) } else { name[best.len() + 1..].clone() }
+}
+
+// Stashes
+
+priv fn GitPlace.stash(g: GitPlace, says: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if g.head.is_empty() { return "There's no commit here yet, so there's nothing to put your changes aside from." }
+    let clashes = g.clashes()
+    if !clashes.is_empty() { return "Decide about ${gush.core.names_said(clashes)} first." }
+    let args: Vec<str> = ["stash", "push", "--include-untracked"]
+    if !says.trim().is_empty() { args.push("--message=${says.trim().replace("\n", " ")}") }
+    let done = g.big_act(args)
+    if done.ok && done.out.contains("No local changes") { "There's nothing to stash." } else { problem_of(done) }
+}
+
+/// Where a stash is in the list right now. Git only knows them by that.
+priv fn GitPlace.stash_at(g: GitPlace, id: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let all = g.stashes()
+    let at = all.find_index({ s => s.id == id })
+    if at is .Some(i) { .Some("stash@{$i}") } else { .None }
+}
+
+priv fn GitPlace.unstash(g: GitPlace, id: str, drop: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = g.stash_at(id) else { return "This stash isn't here any more." }
+    let clashes = g.clashes()
+    if !clashes.is_empty() { return "Decide about ${gush.core.names_said(clashes)} first." }
+    // Git puts back half of it and unstages things before it notices that it can't, so this looks first.
+    let s = match g.status() { .Ok(all) => all.1.clone(), .Err(why) => return why.clone() }
+    let touched = g.names_in(["diff", "--name-only", "-z", "--no-renames", "$id^1", id.clone()])
+    let way = [f.path.clone() for f in s.files if touched.contains(f.path) || touched.contains(f.was)]
+    if !way.is_empty() { return "Your changes to ${gush.core.names_said(way)} would be overwritten. Commit or stash them first." }
+    if g.ask(["rev-parse", "--verify", "-q", "$id^3"]).ok {
+        let there = [f.clone() for f in g.names_in(["ls-tree", "-r", "-z", "--name-only", "--full-tree", "$id^3"]) if (try std.sys.Fs.lstat(gush.link.join(g.root, f))) is .Ok(_)]
+        if !there.is_empty() { return "${gush.core.names_said(there)} ${if there.len() == 1 { "is" } else { "are" }} in this stash and also here already. Move ${if there.len() == 1 { "it" } else { "them" }} away first." }
+    }
+    // What was staged is staged again, unless something else is staged now: git would forget about that.
+    let args: Vec<str> = ["stash", "apply", "-q"]
+    if !s.files.any({ f => f.staged is .Some(_) }) { args.push("--index") }
+    args.push(at.clone())
+    let done = g.big_act(args)
+    if !done.ok && done.err.contains("without --index") { done = g.big_act(["stash", "apply", "-q", at]) }
+    if !done.ok {
+        let left = g.clashes()
+        if left.is_empty() { return gush.core.git_words(done.err, done.out) }
+        return "It's back, but ${gush.core.names_said(left)} ${if left.len() == 1 { "has" } else { "have" }} changes from both. Decide what to keep. The stash is still in the list."
+    }
+    if !drop { return "" }
+    let .Some(now) = g.stash_at(id) else { return "" }
+    problem_of(g.act(["stash", "drop", "-q", now], WORK_NS))
+}
+
+priv fn GitPlace.names_in(g: GitPlace, args: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } { [n.clone() for n in g.ask(args).out.split("\u{0}") if !n.is_empty()] }
+
+priv fn GitPlace.drop_stash(g: GitPlace, id: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = g.stash_at(id) else { return "This stash isn't here any more." }
+    problem_of(g.act(["stash", "drop", "-q", at], WORK_NS))
+}
+
+// Servers
+
+priv fn GitPlace.setting(g: GitPlace, key: str) -> str needs { std.sys.Process, std.sys.Fs } { g.ask(["config", "--get", key.clone()]).out.trim().clone() }
+
+/// Nobody can answer `ssh` here either, so it's told not to ask. Someone's own program for it is left as it is.
+priv fn GitPlace.with_server(g: GitPlace, args: Vec<str>, limit_ns: u64) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let env = g.job.env.clone()
+    let own = env_value(env, "GIT_SSH_COMMAND")
+    if own.is_empty() { own = g.setting("core.sshCommand") }
+    if own.is_empty() && env_value(env, "GIT_SSH").is_empty() { own = "ssh" }
+    let first = gush.core.last_part(own.split(" ")[0].replace("\\", "/")).lower()
+    if first == "ssh" || first == "ssh.exe" {
+        env = env.filter { e => !sets(e, "GIT_SSH_COMMAND") }
+        env.push("GIT_SSH_COMMAND=$own -oBatchMode=yes")
+    }
+    g.patiently(args, limit_ns, env, true)
+}
+
+/// Where a branch goes. `known` is the commit the server had when it was last asked, or empty.
+@derive(Eq)
+struct PushTarget { branch: str, remote: str, there: str, known: str = "", first: bool = false }
+
+priv fn GitPlace.target(g: GitPlace, asked: str) -> Option<PushTarget> needs { std.sys.Process, std.sys.Fs } {
+    let branch = if asked.is_empty() { g.branch() } else { asked.clone() }
+    if !gush.core.is_ref_name(branch) { return .None }
+    let remotes = g.ask(["remote"]).out.lines()
+    let t = PushTarget { branch: branch.clone(), remote: g.setting("branch.$branch.remote"), there: g.setting("branch.$branch.merge") }
+    let own = g.setting("branch.$branch.pushRemote")
+    if own.is_empty() { own = g.setting("remote.pushDefault") }
+    if !own.is_empty() && own != t.remote { t.remote = own; t.there = "refs/heads/$branch" }
+    if t.there.is_empty() || !remotes.contains(t.remote) {
+        if remotes.is_empty() { return .None }
+        t.remote = if remotes.contains("origin") { "origin" } else { remotes[0].clone() }
+        t.there = "refs/heads/$branch"
+        t.first = true
+    }
+    let o = g.ask(["rev-parse", "--verify", "-q", "--end-of-options", "refs/remotes/${t.remote}/${gush.core.plain_ref(t.there)}"])
+    if o.ok { t.known = o.out.trim().clone() }
+    .Some(t)
+}
+
+priv fn GitPlace.push(g: GitPlace, asked: str, over: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if g.ask(["remote"]).out.trim().is_empty() { return "This project has no server to push to." }
+    let .Some(t) = g.target(asked) else { return if asked.is_empty() { "There's no branch to push." } else { "There's no branch called $asked." } }
+    if !g.ask(["rev-parse", "--verify", "-q", "--end-of-options", "refs/heads/${t.branch}"]).ok { return if g.head.is_empty() { no_commit("") } else { "There's no branch called ${t.branch}." } }
+    let args: Vec<str> = ["push", "-q"]
+    if t.first { args.push("--set-upstream") }
+    if over { args.push("--force-with-lease=${t.there}:${g.take_push(t) ?? t.known.clone()}") }
+    for a in ["--end-of-options", t.remote, "refs/heads/${t.branch}:${t.there}"] { args.push(a.clone()) }
+    let done = g.with_server(args, PUSH_NS)
+    // Git keeps saying so when it only couldn't write down that the two go together.
+    problem_of(done)
+}
+
+priv fn GitPlace.pull(g: GitPlace) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if g.ask(["remote"]).out.trim().is_empty() { return "This project has no server." }
+    let branch = g.branch()
+    if branch.is_empty() { return "You're on no branch, so there's nothing to pull into." }
+    if g.setting("branch.$branch.merge").is_empty() { return "This branch doesn't go with one on a server yet. Push it first." }
+    let args: Vec<str> = ["pull", "-q", "--no-stat"]
+    // Without a wish of their own, people get a merge, and git itself would only complain.
+    if g.setting("branch.$branch.rebase").is_empty() && g.setting("pull.rebase").is_empty() && g.setting("pull.ff").is_empty() { args.push("--no-rebase") }
+    g.stopped(g.with_server(args, COMMIT_NS))
+}
+
+// Putting branches together
+
+/// What came of something that can stop halfway.
+priv fn GitPlace.stopped(g: GitPlace, s: GitSaid) -> str needs { std.sys.Process, std.sys.Fs } {
+    if s.ok && g.halfway() is .None { return "" }
+    if g.halfway() is .None { return gush.core.git_words(s.err, s.out) }
+    let left = g.clashes()
+    // Nobody has to decide anything, so something else went wrong, such as a check of the project's own.
+    if left.is_empty() && !s.ok && !s.err.trim().is_empty() && !s.err.contains("could not apply") { return gush.core.git_words(s.err, s.out) }
+    gush.core.clash_said(left)
+}
+
+/// A name that git reads the same way, and that looks best in the message it writes: "Merge branch 'seats'".
+priv fn GitPlace.best_name(g: GitPlace, refs: Vec<gush.core.GitRef>, name: str, id: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let .Some(r) = gush.core.find_ref(refs, name) else { return id.clone() }
+    if g.ask(["rev-parse", "--verify", "-q", "--end-of-options", "$name^{commit}"]).out.trim() == id { name.clone() } else { gush.core.full_ref(r.kind, r.name) }
+}
+
+priv fn GitPlace.merge(g: GitPlace, with: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if g.head.is_empty() { return no_commit("") }
+    if g.halfway() is .Some(_) { return "Something stopped halfway here. Finish it or give it up first." }
+    let refs = g.names().names.refs
+    let .Some(id) = g.commit_called(refs, with) else { return no_commit(with) }
+    let done = g.big_act(["merge", "--no-edit", "--no-stat", "--end-of-options", g.best_name(refs, with, id)])
+    if done.ok && done.out.contains("Already up to date") { return "There's nothing to merge: everything in $with is already here." }
+    g.stopped(done)
+}
+
+priv fn GitPlace.rebase(g: GitPlace, onto: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if g.head.is_empty() { return no_commit("") }
+    if g.halfway() is .Some(_) { return "Something stopped halfway here. Finish it or give it up first." }
+    let refs = g.names().names.refs
+    let .Some(id) = g.commit_called(refs, onto) else { return no_commit(onto) }
+    g.stopped(g.big_act(["rebase", "-q", "--no-stat", "--end-of-options", g.best_name(refs, onto, id)]))
+}
+
+/// Makes a commit's changes here once more, or takes them out again. A merge counts as what it brought in.
+priv fn GitPlace.take_over(g: GitPlace, asked: str, undo: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if g.head.is_empty() { return no_commit("") }
+    if g.halfway() is .Some(_) { return "Something stopped halfway here. Finish it or give it up first." }
+    let .Some(id) = g.commit_called(g.names().names.refs, asked) else { return no_commit(asked) }
+    let what = if undo { "revert" } else { "cherry-pick" }
+    let args: Vec<str> = [what.clone()]
+    if undo { args.push("--no-edit") }
+    if g.ask(["rev-parse", "--verify", "-q", "--end-of-options", "$id^2"]).ok { args.push("-m"); args.push("1") }
+    args.push("--end-of-options")
+    args.push(id)
+    let done = g.big_act(args)
+    if !done.ok && g.halfway() is .Some(_) && g.leaves_nothing() {
+        let _ = g.big_act([what, "--skip"])
+        return if undo { "Its changes aren't here any more, so there was nothing to undo." } else { "Its changes are already here, so there was nothing to copy." }
+    }
+    g.stopped(done)
+}
+
+/// Nothing is left to decide, and nothing would be in the commit.
+priv fn GitPlace.leaves_nothing(g: GitPlace) -> bool needs { std.sys.Process, std.sys.Fs } { g.status() is .Ok(all) && !all.1.files.any({ f => f.conflict || f.staged is .Some(_) }) }
+
+priv fn GitPlace.go_on(g: GitPlace) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let .Some(h) = g.halfway() else { return "Nothing is halfway here." }
+    let left = g.clashes()
+    if !left.is_empty() { return "Decide about ${gush.core.names_said(left)} first." }
+    if h.what is .Pick | .Revert && g.leaves_nothing() { return "Nothing is left of this commit. Skip it instead." }
+    g.stopped(g.big_act([half_command(h.what), "--continue"]))
+}
+
+/// Settles a file that both sides changed.
+priv fn GitPlace.take_side(g: GitPlace, path: str, whose: gush.core.GitWhose) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let how = g.clash(path)
+    if how.is_empty() || !gush.core.is_git_path(path) { return "There's nothing to decide about ${gush.core.last_part(path)} any more." }
+    let turned = g.is_turned()
+    // Git's "ours" is at 2 and "theirs" at 3.
+    let here = how.byte(0) != 'D' && how != "UA"
+    let there = how.byte(1) != 'D' && how != "AU"
+    let ours = if whose is .Theirs { turned } else { !turned }
+    if whose is .Both {
+        if !here || !there { return "One side deleted this file, so both can't be kept. Take one of them." }
+        let why = g.keep_both(path, if turned { (3, 2) } else { (2, 3) })
+        if !why.is_empty() { return why }
+    } else if if ours { here } else { there } {
+        let done = g.act(["checkout", "-q", if ours { "--ours" } else { "--theirs" }, "--", path.clone()], WORK_NS)
+        if !done.ok { return problem_of(done) }
+    } else {
+        return problem_of(g.act(["rm", "-q", "-f", "--ignore-unmatch", "--", path.clone()], WORK_NS))
+    }
+    problem_of(g.act(["add", "-f", "--", path.clone()], WORK_NS))
+}
+
+/// Everything both sides agree on, and where they don't, first the one's lines and then the other's.
+priv fn GitPlace.keep_both(g: GitPlace, path: str, sides: (u64, u64)) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let files: Vec<str> = [g.own_file("side${sides.0}"), g.own_file("side1"), g.own_file("side${sides.1}")]
+    defer { for f in files.clone() { std.sys.Fs.remove(f) ?? () } }
+    for i in 0..3u64 {
+        let n = if i == 0 { sides.0 } else if i == 1 { 1 } else { sides.1 }
+        // The way git would write them here, so line breaks stay as they are in this folder. Without a start they share, it's empty.
+        let o = run_git(g.root, g.job.env, ["cat-file", "--filters", ":$n:$path"], LOOK_NS, 64 * MOST_BYTES, false)
+        if (!o.ok && n != 1) || o.cut { return "Both can't be kept in this file. Take one of them." }
+        if (try std.sys.Fs.write_atomic(files[i], o.out.view_of())) is .Err(_) { return "Gush couldn't write in ${g.job.data}." }
+    }
+    let o = run_git(g.root, g.job.env, ["merge-file", "-p", "--union", files[0].clone(), files[1].clone(), files[2].clone()], LOOK_NS, 64 * MOST_BYTES, false)
+    if !o.ok || o.cut { return if o.err.contains("binary") { "This isn't a text file, so both can't be kept. Take one of them." } else { gush.core.git_words(o.err, "") } }
+    // Git puts the file there first, so that it can be run if it could before.
+    let first = g.act(["checkout", "-q", "--ours", "--", path.clone()], WORK_NS)
+    if !first.ok { return problem_of(first) }
+    if !is_inside(g.root, path) { return "It isn't in this project." }
+    if (try std.sys.Fs.write(gush.link.join(g.root, path), o.out)) is .Err(_) { return "${gush.core.last_part(path)} couldn't be written. A program may have it open." }
+    ""
+}

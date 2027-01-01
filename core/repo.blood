@@ -12,6 +12,8 @@ pub struct Changed {
     pub kind: ChangeKind = .Changed
     pub added: u64 = 0
     pub removed: u64 = 0
+    /// What it was called before, or empty.
+    pub was: str = ""
     /// Git doesn't know it yet.
     pub fresh: bool = false
     /// Why its lines can't be shown, such as for a picture.
@@ -142,13 +144,13 @@ priv fn cut_lines(mut out: Vec<DiffLine>) {
 }
 
 /// Tabs become spaces, and what's left of a Windows line break goes. Very long lines are cut.
-priv fn shown(line: str) -> str {
+fn shown(line: str) -> str {
     let text = line.replace("\r", "").replace("\t", "    ")
     if text.len() <= 400 { return text }
     "${text[0..text.floor_char_boundary(400)]}…"
 }
 
-priv fn number_in(text: str) -> u64 {
+fn number_in(text: str) -> u64 {
     let n: u64 = 0
     for i in 0..text.len() { let c = text.byte(i); if c < '0' || c > '9' || n > 100_000_000 { break }; n = n * 10 + (c - '0').to_u64() }
     n
@@ -165,7 +167,7 @@ pub fn read_commits(text: str, waiting: str) -> Vec<PastCommit> {
     out
 }
 
-priv fn big_number(text: str) -> u64 {
+fn big_number(text: str) -> u64 {
     let n: u64 = 0
     for i in 0..text.len() { let c = text.byte(i); if c < '0' || c > '9' || i > 14 { break }; n = n * 10 + (c - '0').to_u64() }
     n

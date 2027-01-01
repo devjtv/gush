@@ -1,0 +1,235 @@
+/// Scripts of a group: what they are, what's wrong with one, and how a group is written down.
+namespace gush.core
+
+/// What a script runs for: the project, or one of its environments.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum RunsFor { Project, Environment }
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum RunsAt { Here, Server }
+
+@derive(Eq, std.Show, std.Json)
+pub struct ScriptStep {
+    pub name: str
+    /// What runs it: sh, bash, powershell, python, node, or any other program. It gets the file as its first word.
+    pub program: str = ""
+    /// The script itself, or else a file in the group's `scripts` folder, such as `lib/import.sh`.
+    pub text: str = ""
+    pub file: str = ""
+    pub at: RunsAt = .Here
+}
+
+@derive(Eq, std.Show, std.Json)
+pub struct Script {
+    pub id: str
+    pub name: str
+    pub icon: str = ""
+    pub about: str = ""
+    pub of: RunsFor = .Project
+    pub steps: Vec<ScriptStep> = []
+    /// It knows how to only say what it would do, when GUSH_TRIAL is 1.
+    pub can_try: bool = false
+    /// It only runs when everything in the project is committed.
+    pub committed: bool = false
+    /// The script that puts things back after this one, or empty.
+    pub undo: str = ""
+    /// How long it may take, or 0.
+    pub limit_s: u64 = 0
+    /// Programs it needs besides those that run its steps.
+    pub programs: Vec<str> = []
+}
+
+/// A file in the group's `scripts` folder. `packed` is when it isn't text, and then it's in base64.
+@derive(Eq, std.Show, std.Json)
+pub struct GroupFile { pub name: str, pub text: str, pub packed: bool = false }
+
+pub const MOST_STEPS: u64 = 30
+/// How many files a group may have, how large one is, and all of them together.
+pub const MOST_GROUP_FILES: u64 = 200
+pub const MOST_GROUP_FILE: u64 = 524_288
+pub const MOST_GROUP_BYTES: u64 = 2_097_152
+priv const LONGEST_S: u64 = 86_400
+
+/// What runs a step when nobody said.
+pub fn ScriptStep.runner(s: ScriptStep) -> str { if s.program.is_empty() { "sh" } else { s.program.clone() } }
+
+pub fn Group.script(g: Group, id: str) -> Option<Script> { if g.scripts.find_index({ s => s.id == id }) is .Some(at) { .Some(g.scripts[at].clone()) } else { .None } }
+
+/// A free id for a script, made from its name.
+pub fn script_id(name: str, taken: [Script]) -> str {
+    let all = [Field { id: s.id.clone(), name: "" } for s in taken]
+    let id = field_id(name, all.view_of())
+    // Without a single letter it's called after what it is.
+    if id.starts_with("field") && !name.lower().contains("field") { "script${id["field".len()..]}" } else { id }
+}
+
+/// An id for a new group or environment. It has the time in it, so two computers never make the same one.
+pub fn new_id(name: str, now_ms: u64) -> str {
+    let out = ""
+    for c in field_id(name, []).chars() { if c == '_' { out.push("-") } else { out.push_char(c) } }
+    if out.len() > 30 { out = out[0..30].clone() }
+    while out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    let n = now_ms
+    let tail = ""
+    while n > 0 { let d = n % 36; tail = "${if d < 10 { "$d" } else { LETTERS[d - 10..d - 9].clone() }}$tail"; n = n / 36 }
+    "$out-${if tail.is_empty() { "0" } else { tail }}"
+}
+
+priv const LETTERS: str = "abcdefghijklmnopqrstuvwxyz"
+
+/// Whether it can be a group's or environment's id, which is also the name of a folder.
+pub fn is_group_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 || id.starts_with("-") { return false }
+    for c in id.chars() { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') { return false } }
+    // Windows can't have a folder called that.
+    !(id == "con" || id == "prn" || id == "aux" || id == "nul" || id.len() == 4 && (id.starts_with("com") || id.starts_with("lpt")))
+}
+
+/// Whether it's a file inside the group's `scripts` folder, on every system.
+pub fn is_script_file(name: str) -> bool {
+    if name.is_empty() || name.len() > 200 { return false }
+    for part in name.split("/") {
+        if part.is_empty() || part.starts_with(".") || part.ends_with(".") || part.ends_with(" ") || part.starts_with("-") { return false }
+    }
+    for c in name.chars() { if c < 32 || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { return false } }
+    true
+}
+
+/// What's wrong with a script, for whoever makes one. `files` are the names in the group's `scripts` folder.
+pub fn Group.problem_with_script(g: Group, s: Script, files: Vec<str>) -> Option<str> {
+    if s.name.trim().is_empty() { return .Some("Give the script a name.") }
+    let called = "“${s.name}”"
+    if field_id(s.id, []) != s.id { return .Some("A script's id can hold only small letters, digits and _.") }
+    let same: u64 = 0
+    for x in g.scripts { if x.id == s.id { same += 1 } }
+    if same > 1 { return .Some("Two scripts have the id “${s.id}”.") }
+    if s.steps.is_empty() { return .Some("$called needs at least one step.") }
+    if s.steps.len() > MOST_STEPS { return .Some("$called can have at most $MOST_STEPS steps.") }
+    for i in 0..s.steps.len() {
+        let p = s.steps[i].clone()
+        let step = if p.name.trim().is_empty() { "Step ${i + 1} of $called" } else { "“${p.name}” in $called" }
+        if p.name.contains("\n") || p.name.len() > 120 { return .Some("$step needs a shorter name on one line.") }
+        if !is_program(p.runner()) { return .Some("$step has to say which program runs it, such as sh or python.") }
+        if p.text.trim().is_empty() && p.file.is_empty() { return .Some("$step has nothing to run yet.") }
+        if !p.text.is_empty() && !p.file.is_empty() { return .Some("$step has both a text and a file. It can have only one.") }
+        if p.text.contains("\0") { return .Some("$step has a character in it that can't be kept.") }
+        if !p.file.is_empty() {
+            if !is_script_file(p.file) { return .Some("$step has to use a file in the group's scripts folder.") }
+            if !files.contains(p.file) { return .Some("$step uses “${p.file}”, which isn't in the group's scripts folder.") }
+        }
+    }
+    for p in s.programs { if !is_program(p) { return .Some("$called needs “$p”, which can't be the name of a program.") } }
+    if s.limit_s > LONGEST_S { return .Some("$called can take at most a day.") }
+    if !s.undo.is_empty() {
+        if s.undo == s.id { return .Some("$called can't be what undoes itself.") }
+        let .Some(back) = g.script(s.undo) else { return .Some("The script that undoes $called isn't there any more.") }
+        if back.of is .Environment && s.of is .Project { return .Some("“${back.name}” needs an environment, so it can't undo $called.") }
+    }
+    .None
+}
+
+/// A name that's looked for, or a whole path. Never something that could be taken for more than that.
+priv fn is_program(name: str) -> bool {
+    if name.is_empty() || name.len() > 400 || name.starts_with("-") || name.trim() != name { return false }
+    for c in name.chars() { if c < 32 || c == '"' { return false } }
+    let whole = name.starts_with("/") || name.len() > 3 && name.byte(1) == ':'
+    whole || !(name.contains("/") || name.contains("\\") || name.contains(":"))
+}
+
+/// The first thing that's wrong with a group, or nothing.
+pub fn Group.problem(g: Group, files: Vec<str>) -> Option<str> {
+    if !is_group_id(g.id) { return .Some("A group's id can hold only small letters, digits and -.") }
+    if g.name.trim().is_empty() { return .Some("Give the group a name.") }
+    if g.name.len() > 200 { return .Some("That name is too long.") }
+    for f in g.fields { if g.problem_with_field(f) is .Some(why) { return .Some(why) } }
+    for s in g.scripts { if g.problem_with_script(s, files) is .Some(why) { return .Some(why) } }
+    .None
+}
+
+// How it's written down
+
+/// What goes in `group.json`. It's made to be read by people too, so what's empty isn't in it. `had` is what the file says now: whatever
+/// this Gush doesn't know in there stays, because a newer one put it in.
+pub fn write_group(g: Group, had: str) -> str {
+    let plain = Group { id: g.id.clone(), name: g.name.clone(), icon: g.icon.clone(), about: g.about.clone(), fields: g.fields.clone(), scripts: g.scripts.clone() }
+    let now = (try std.json.Value.parse(std.json.encode(plain))).ok() ?? return ""
+    let raw = (try std.json.Value.parse(had)).ok() ?? std.json.Value.Null
+    let known = if read_group(had) is .Some(old) { (try std.json.Value.parse(std.json.encode(old))).ok() ?? std.json.Value.Null } else { std.json.Value.Null }
+    let w = std.json.Writer.new()
+    put_value_with(mut w, now, raw, known)
+    let text = (try std.json.format_pretty(w.finish())).ok() ?? return ""
+    if text.ends_with("\n") { text } else { "$text\n" }
+}
+
+pub fn read_group(text: str) -> Option<Group> { (try std.json.decode<Group>(text)).ok() }
+
+/// Whether it's whole, only not something this Gush can read.
+pub fn is_newer_group(text: str) -> bool { (try std.json.Value.parse(text)) is .Ok(v) && v.is_object() && v.get_view("id") is .Some(_) && v.get_view("name") is .Some(_) }
+
+priv fn is_nothing(v: std.json.Value) -> bool {
+    match v {
+        .Null => true, .Bool { value } => !value, .Str { value } => value.is_empty(), .List { .. } => v.len() == 0
+        .Number { .. } => v.as_u64() == .Some(0), .Object { .. } => false
+    }
+}
+
+/// Writes `now`, with what `raw` has and `known` doesn't, which is the same as far as this Gush could read it.
+priv fn put_value_with(mut w: std.json.Writer, now: std.json.Value, raw: std.json.Value, known: std.json.Value) {
+    let none = std.json.Value.Null
+    match now {
+        .Object { keys, values } => {
+            w.begin_object()
+            for i in 0..keys.len() {
+                // Nothing can be read back without these two.
+                if is_nothing(values[i]) && keys[i] != "id" && keys[i] != "name" { continue }
+                w.key(keys[i])
+                let (r, k) = (raw.get(keys[i]) ?? none.clone(), known.get(keys[i]) ?? none.clone())
+                put_value_with(mut w, values[i], r, k)
+            }
+            if raw is .Object { keys: theirs, values: what } && known.is_object() {
+                for i in 0..theirs.len() {
+                    if known.get_view(theirs[i]) is .Some(_) || now.get_view(theirs[i]) is .Some(_) { continue }
+                    w.key(theirs[i])
+                    w.value(what[i])
+                }
+            }
+            w.end_object()
+        }
+        .List { items } => {
+            w.begin_array()
+            for i in 0..items.len() {
+                let at = same_item(known, items[i], i)
+                let (r, k) = if at is .Some(n) { (raw.at(n) ?? none.clone(), known.at(n) ?? none.clone()) } else { (none.clone(), none.clone()) }
+                put_value_with(mut w, items[i], r, k)
+            }
+            w.end_array()
+        }
+        _ => w.value(now)
+    }
+}
+
+/// Where in a list the same thing was: by its id, or by its name for what has none.
+priv fn same_item(all: std.json.Value, item: std.json.Value, near: u64) -> Option<u64> {
+    for key in ["id", "name"] {
+        let mine = (item.get_view(key) ?? continue).as_str() ?? continue
+        if all.at_view(near) is .Some(x) && x.get_view(key) is .Some(t) && t.as_str() == .Some(mine.clone()) { return .Some(near) }
+        for i in 0..all.len() { if all.at_view(i) is .Some(x) && x.get_view(key) is .Some(t) && t.as_str() == .Some(mine.clone()) { return .Some(i) } }
+        return .None
+    }
+    .None
+}
+
+/// What a group is right now, in a few letters. It's the same on every computer that has exactly this, whatever its line ends are.
+pub fn group_mark(text: str, files: Vec<GroupFile>) -> str {
+    let all: Vec<(str, str)> = [("", text.replace("\r\n", "\n"))]
+    for f in files { all.push((f.name.clone(), if f.packed { f.text.clone() } else { f.text.replace("\r\n", "\n") })) }
+    all.sort_by({ a, b => a.0.cmp(b.0) })
+    seal_of(all)
+}
+
+/// A short name for exactly these texts. Each has its length with it, so two can't be taken for others.
+pub fn seal_of(all: Vec<(str, str)>) -> str {
+    let h = std.crypto.Sha256.new()
+    for (name, text) in all { h.update(std.bytes.of_str("${name.len()} ${text.len()}\n$name$text\n")) }
+    std.enc.hex_str(h.finish())[0..32].clone()
+}

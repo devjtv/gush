@@ -70,7 +70,7 @@ priv fn State.number_of(s: State, thread: u64) -> u64 { if thread == NEW_ONE { N
 pub fn State.layout(s: State, w: f32, h: f32 = 0.0) -> Layout {
     let high = if h >= 1.0 { h } else if s.win_h >= 1.0 { s.win_h } else { 900.0 }
     let room = w - s.side_w()
-    let panel = if s.shows_chats() && s.side_open { s.panel_w(w) } else { 0.0 }
+    let panel = if s.shows_chats() && s.side_is_out() { s.panel_w(w) } else { 0.0 }
     let top = if s.strip_on() { TOP_H } else { 0.0 }
     let lay = Layout { panel, top, wide: room - panel, high: high - top }
     if panel == room || !s.shows_chats() { return lay }

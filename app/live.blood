@@ -153,7 +153,7 @@ fn State.send_live(mut s: State, text: str) {
 pub fn State.take_news(mut s: State, news: News) {
     match news {
         .Heard(m) => s.hear([m.clone()])
-        .Ready { old } => { s.looked_after = .None; s.shots.asked = []; s.trouble = ""; s.engine_old = old; s.look_anew(); s.past_asked = []; s.names_anew(); if !s.list_ready { s.ask_list() }; s.watched_accounts = .None; s.asks.push(.Models { agent: .None }); s.asks.push(.Computer { ask: .Show }) }
+        .Ready { old } => { s.looked_after = .None; s.shots.asked = []; s.trouble = ""; s.engine_old = old; s.look_anew(0); s.past_asked = []; s.names_anew(); if !s.list_ready { s.ask_list() }; s.watched_accounts = .None; s.asks.push(.Models { agent: .None }); s.asks.push(.Computer { ask: .Show }) }
         .Trouble(why) => s.trouble = why.clone()
         .Saw(look) => s.take_look(look)
         .Drew(d) => s.drawn_shots.push(d.clone())
@@ -202,11 +202,12 @@ pub fn State.hear(mut s: State, news: Vec<gush.link.FromEngine>) {
             .Computer { look } => s.take_computer_look(0, look)
             .Account { look } => s.take_account(look)
             .AccountSays { agent, account, says } => s.account_said(agent, account, says)
+            .Git { thread, says } => if s.thread_called(thread) is .Some(at) { s.hear_git(at, says) }
             .Repo { thread, says } => if s.thread_called(thread) is .Some(at) { s.hear_repo(at, says) }
             .Term { thread, kind, says } => if s.thread_called(thread) is .Some(at) { s.hear_term(at, kind, says) }
             .List { news: changes } => s.take_list(changes)
             .Picture { thread, name, data } => s.came_shots.push((picture_key(thread, name), data.clone()))
-            .Welcome { .. } | .Refused { .. } | .HandOver { .. } => {}
+            .Welcome { .. } | .Refused { .. } | .HandOver { .. } | .Groups { .. } | .Runs { .. } => {}
         }
     }
 }
@@ -247,6 +248,7 @@ pub fn State.settle(mut s: State) {
     }
     s.send_list()
     s.look_around()
+    s.look_at_git()
     s.look_at_files()
     s.fit_terminals()
 }

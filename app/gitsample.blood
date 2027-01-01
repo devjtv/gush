@@ -1,0 +1,99 @@
+/// Made-up history for pictures of the Git screen.
+namespace gush
+
+/// The commit's id with its parents' ids, then what it says.
+priv fn past_one(ids: (str, str), title: str, author: str, hours: u64) -> gush.core.GitCommit {
+    let (id, parents) = ids
+    gush.core.GitCommit { id: id.clone(), parents: [p.clone() for p in parents.split(" ") if !p.is_empty()], title: title.clone(), author: author.clone(), at_ms: SAMPLE_NOW - hours * 3_600_000 }
+}
+
+priv const SAMPLE_NOW: u64 = 1_800_000_000_000
+
+priv fn on_branch(name: str, id: str, far: str, ahead: u64, behind: u64) -> gush.core.GitRef {
+    gush.core.GitRef { kind: .Branch, name: name.clone(), id: id.clone(), far: far.clone(), ahead, behind }
+}
+
+priv fn changed(path: str, kind: gush.core.ChangeKind, added: u64, removed: u64) -> gush.core.Changed { gush.core.Changed { path: path.clone(), kind, added, removed } }
+
+priv fn diff(text: str) -> Vec<gush.core.DiffLine> {
+    let out: Vec<gush.core.DiffLine> = []
+    let (old, new): (u64, u64) = (31, 31)
+    for line in text.split("\n") {
+        let words = line[1..line.len()].clone()
+        if line.starts_with("-") { out.push(gush.core.DiffLine { kind: .Removed, at: old, text: words }); old += 1 }
+        else if line.starts_with("+") { out.push(gush.core.DiffLine { kind: .Added, at: new, text: words }); new += 1 }
+        else { out.push(gush.core.DiffLine { kind: .Same, at: new, text: words }); old += 1; new += 1 }
+    }
+    out
+}
+
+pub fn State.sample_git(mut s: State, many: bool) {
+    s.now_ms = SAMPLE_NOW
+    let commits: Vec<gush.core.GitCommit> = [
+        past_one(("7c1e9a2", "b03d5f1"), "Show how many seats are left while choosing", "Ben Okafor", 1)
+        past_one(("4f2c91a", "e81b7c4"), "Lock the sailing while someone books", "Anna Lindqvist", 2)
+        past_one(("b03d5f1", "90ad3e6"), "Load the timetable in pieces", "Ben Okafor", 3)
+        past_one(("e81b7c4", "1f6a0d8"), "Count seats from bookings, not the cache", "Anna Lindqvist", 5)
+        past_one(("c5570be", "2b94e7f"), "Send the refund email once", "Priya Nair", 6)
+        past_one(("1f6a0d8", "90ad3e6 d47e2a9"), "Merge branch “prices”", "Anna Lindqvist", 22)
+        past_one(("d47e2a9", "a3c8f05"), "Round prices the way the till does", "Priya Nair", 23)
+        past_one(("2b94e7f", "90ad3e6"), "Keep a list of emails that were sent", "Priya Nair", 25)
+        past_one(("a3c8f05", "6e0b1d3"), "Move prices out of the template", "Priya Nair", 27)
+        past_one(("90ad3e6", "6e0b1d3"), "Show sold-out sailings in grey", "Ben Okafor", 30)
+        past_one(("6e0b1d3", "f92d7ac 38e5c60"), "Merge branch “wheelchair-spaces”", "Anna Lindqvist", 48)
+        past_one(("38e5c60", "0d7b4f9"), "Count wheelchair spaces apart from seats", "Ben Okafor", 50)
+        past_one(("f92d7ac", "0d7b4f9"), "Say why a booking was refused", "Anna Lindqvist", 53)
+        past_one(("0d7b4f9", "5a1c3e7"), "Close bookings ten minutes before departure", "Anna Lindqvist", 72)
+        past_one(("5a1c3e7", "c60f8b2"), "Use the harbour's own time zone everywhere", "Priya Nair", 75)
+        past_one(("c60f8b2", "e7d2945"), "Cancel a whole group at once", "Ben Okafor", 98)
+        past_one(("e7d2945", "13b8af6"), "Test the last sailing of the day", "Anna Lindqvist", 101)
+        past_one(("13b8af6", "88c4d0e"), "Print tickets in two languages", "Priya Nair", 120)
+        past_one(("88c4d0e", "2fe61b7"), "Remember the last route someone chose", "Ben Okafor", 124)
+        past_one(("2fe61b7", "9b05c3d"), "Make the seat map readable on phones", "Ben Okafor", 146)
+        past_one(("9b05c3d", ""), "First version of the booking page", "Anna Lindqvist", 190)
+    ]
+    let refs: Vec<gush.core.GitRef> = [
+        on_branch("last-ferry-double-bookings", "4f2c91a", "origin/last-ferry-double-bookings", 1, 2), on_branch("faster-timetable", "7c1e9a2", "origin/faster-timetable", 0, 0)
+        on_branch("main", "1f6a0d8", "origin/main", 0, 0), gush.core.GitRef { folder: "/copies/refund-emails", ..on_branch("refund-emails", "c5570be", "", 2, 0) }
+        gush.core.GitRef { kind: .Far, name: "origin/main", id: "1f6a0d8" }, gush.core.GitRef { kind: .Far, name: "origin/faster-timetable", id: "7c1e9a2" }
+        gush.core.GitRef { kind: .Far, name: "origin/last-ferry-double-bookings", id: "e81b7c4" }, gush.core.GitRef { kind: .Tag, name: "v2.4", id: "6e0b1d3" }, gush.core.GitRef { kind: .Tag, name: "v2.3", id: "c60f8b2" }
+    ]
+    if many {
+        let wide: Vec<gush.core.GitCommit> = []
+        for i in 0..18 { wide.push(past_one(("x$i", "y$i"), "Something small on branch number ${i + 1}", "Ben Okafor", 1)); refs.push(on_branch("feature/a-rather-long-name-for-a-branch-${i + 1}", "x$i", "", 0, 0)) }
+        for i in 0..18 { wide.push(past_one(("y$i", "1f6a0d8"), "The start of branch number ${i + 1}", "Ben Okafor", 2)) }
+        for c in commits { wide.push(c.clone()) }
+        commits = move wide
+    }
+    let look = gush.core.GitLook {
+        git: true, head: "4f2c91a", branch: "last-ferry-double-bookings", refs: move refs, remotes: ["origin"]
+        stashes: [gush.core.GitStash { id: "aa10", says: "Trying a shorter seat map" }]
+        files: [
+            gush.core.GitFile { path: "src/booking/reserve.ts", staged: .Some(changed("src/booking/reserve.ts", .Changed, 8, 3)) }
+            gush.core.GitFile { path: "db/migrations/0042_seat_limit.sql", staged: .Some(changed("db/migrations/0042_seat_limit.sql", .New, 14, 0)) }
+            gush.core.GitFile { path: "test/booking/reserve.test.ts", work: .Some(changed("test/booking/reserve.test.ts", .Changed, 38, 2)) }
+            gush.core.GitFile { path: "readme.md", work: .Some(changed("readme.md", .Changed, 2, 1)) }
+        ]
+    }
+    let graph = gush.core.Graph.new("4f2c91a", look.refs, true)
+    graph.add(commits)
+    let own: Vec<gush.core.GitCommit> = [c.clone() for c in commits if "4f2c91a e81b7c4 1f6a0d8 90ad3e6 6e0b1d3 f92d7ac".contains(c.id)]
+    for c in mut own { c.parents.truncate(1) }
+    let own_graph = gush.core.Graph.new("4f2c91a", look.refs, false)
+    own_graph.add(own)
+    let lines = gush.core.GitLines { blocks: [gush.core.GitBlock { lines: diff(" export async function reserve(req: Request) {\n-  const left = await seatsLeft(req.sailing);\n-  if (left < req.seats) throw new SoldOut();\n-  return bookings.insert(req);\n+  return db.transaction(async (tx) => {\n+    const sailing = await tx.lock(req.sailing);\n+    if (sailing.left < req.seats) throw new SoldOut();\n+    await tx.take(sailing, req.seats);\n+    return tx.bookings.insert(req);\n+  });\n }") }
+        gush.core.GitBlock { lines: diff(" \n-export const HOLD_MINUTES = 15;\n+export const HOLD_MINUTES = 10;\n export const MOST_SEATS = 9;") }] }
+    let detail = gush.core.GitDetail { id: "4f2c91ae07b3", title: "Lock the sailing while someone books", text: "Two people could both see the last seat and both get it. Now the sailing is locked until the booking is saved, so the second one is told it's full.", author: "Anna Lindqvist", at_ms: SAMPLE_NOW - 7_200_000, parents: ["e81b7c4"]
+        files: [changed("src/booking/reserve.ts", .Changed, 7, 4), changed("db/migrations/0042_seat_limit.sql", .New, 14, 0), changed("test/booking/reserve.test.ts", .Changed, 38, 2)] }
+    let of: gush.core.GitOf = .Commit { id: "4f2c91ae07b3" }
+    s.gits = [GitView { thread: 0, look, commits, graph: move graph, own, own_graph: move own_graph, detail: .Some(detail), from_agents: [("4f2c91a", 0), ("c5570be", 1)]
+        shown: [git_shown(of, "src/booking/reserve.ts", lines), git_shown(.Staged, "src/booking/reserve.ts", lines)], open: ["c/src/booking/reserve.ts"] }]
+    s.gits[0].know_refs()
+}
+
+/// Made-up history on the whole screen.
+fn State.sample_git_whole(mut s: State, many: bool) {
+    s.sample_git(many)
+    update(mut s, .PutBeside(gush.core.part_of(0, .Git)))
+    update(mut s, .ClosePane(0))
+}

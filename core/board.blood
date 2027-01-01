@@ -7,15 +7,15 @@ namespace gush.core
 pub const MOST_PARTS: u64 = 4
 
 @derive(Copy, Eq, std.Show)
-pub enum PartKind { Chat, Terminal, Changes, Files }
+pub enum PartKind { Chat, Terminal, Changes, Files, Git }
 
 priv const KIND_STEP: u64 = 1_099_511_627_776
-priv const WORDS: [(PartKind, str); 4] = [(.Chat, ""), (.Terminal, "terminal"), (.Changes, "changes"), (.Files, "files")]
+priv const WORDS: [(PartKind, str); 5] = [(.Chat, ""), (.Terminal, "terminal"), (.Changes, "changes"), (.Files, "files"), (.Git, "git")]
 
 /// The number of a thread's terminal, changes, files or chat. A chat's is the thread's own.
-pub fn part_of(thread: u64, kind: PartKind) -> u64 { thread + (match kind { .Chat => 0, .Terminal => KIND_STEP, .Changes => KIND_STEP * 2, .Files => KIND_STEP * 3 }) }
+pub fn part_of(thread: u64, kind: PartKind) -> u64 { thread + (match kind { .Chat => 0, .Terminal => KIND_STEP, .Changes => KIND_STEP * 2, .Files => KIND_STEP * 3, .Git => KIND_STEP * 4 }) }
 
-pub fn kind_of(part: u64) -> PartKind { match part / KIND_STEP { 1 => .Terminal, 2 => .Changes, 3 => .Files, _ => .Chat } }
+pub fn kind_of(part: u64) -> PartKind { match part / KIND_STEP { 1 => .Terminal, 2 => .Changes, 3 => .Files, 4 => .Git, _ => .Chat } }
 
 /// Whose it is. Numbers that are no thread's, such as the one for a new thread, stay as they are.
 pub fn thread_of(part: u64) -> u64 { if kind_of(part) == .Chat { part } else { part % KIND_STEP } }

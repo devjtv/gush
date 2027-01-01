@@ -1,0 +1,102 @@
+namespace gush.core
+
+priv fn a_field(id: str, kind: FieldKind, of: FieldFor) -> Field { Field { id: id.clone(), name: id.clone(), kind, of } }
+
+priv fn a_group() -> Group {
+    Group { id: "g", name: "Import and deploy", fields: [
+        a_field("local", .WebAddress, .Project)
+        a_field("server", .Server, .Environment)
+        Field { usual: "22", ..a_field("port", .Port, .Environment) }
+        a_field("user", .Text, .Environment)
+        Field { options: ["key", "password"], usual: "key", ..a_field("sign_in", .Choice, .Environment) }
+        Field { needed: true, only_when: .Some(OnlyWhen { field: "sign_in", is: "key" }), ..a_field("key", .KeyFile, .Environment) }
+        Field { needed: true, only_when: .Some(OnlyWhen { field: "sign_in", is: "password" }), ..a_field("secret", .Password, .Environment) }
+    ] }
+}
+
+priv fn vals(all: [(str, str)]) -> Vec<FieldValue> { [FieldValue { field: a.0.clone(), text: a.1.clone() } for a in all] }
+
+priv fn filled(staging: [(str, str)]) -> Filled {
+    Filled { group: a_group(), shared: [], used: GroupUse { group: "g", folder: "/ferry", places: [GroupPlace { id: "p1", name: "staging", values: vals(staging) }] }, place: .Some(0) }
+}
+
+test "each kind of field takes what fits, and says why when it doesn't" {
+    for (kind, good, bad) in [
+        (FieldKind.Number, "4|-2.5", "4a|.5|1.2.3|-"), (.YesNo, "yes|no", "true|Yes| yes|1"), (.Port, "1|65535", "0|65536|22 |-1")
+        (.WebAddress, "https://harbour.example/a?b=1", "harbour.example|https://|https://me:pw@harbour.example|javascript:x|https://a b")
+        (.Server, "harbour.example|10.0.0.4", "-oProxyCommand=x|a b|a;b|a$$(b)"), (.Branch, "feat/last-ferry|größe", "-d|a..b|a b|a~1")
+        (.ServerFolder, "public_html|/var/www/My site", "-rf|a;b|a'b|$$HOME"), (.KeyFile, "~/.ssh/id", "-i"), (.Command, "npm ci && npm run build", "a\nb")
+    ] {
+        let f = a_field("x", kind, .Project)
+        assert f.problem_with_value("") is .None
+        for t in good.split("|") { assert f.problem_with_value(t) is .None }
+        for t in bad.split("|") { assert f.problem_with_value(t) is .Some(_) }
+    }
+    let c = Field { options: ["database", "files"], ..a_field("parts", .Choices, .Project) }
+    assert c.problem_with_value("files\ndatabase") is .None && c.problem_with_value("files\nall") is .Some(_)
+    assert a_field("x", .Password, .Project).problem_with_value("anything") is .Some(_)
+}
+
+test "a pattern says what's allowed" {
+    assert fits_pattern("*.example.com", "a.example.com") && !fits_pattern("*.example.com", "a.example.org") && fits_pattern("v*.*", "v1.2") && !fits_pattern("v*.*", "v12")
+    assert fits_pattern("*", "") && !fits_pattern("aa*a", "aa") && fits_pattern("same", "same") && !fits_pattern("same", "same ")
+    let f = Field { allowed: ["*.example.com", "localhost"], ..a_field("x", .Server, .Project) }
+    assert f.problem_with_value("localhost") is .None && f.problem_with_value("other.org") == .Some("This has to look like *.example.com or localhost.")
+}
+
+test "an id comes from the name and is never taken twice" {
+    let g = a_group()
+    assert field_id("Server", g.fields.view_of()) == "server_2" && field_id("Theme build (npm)", []) == "theme_build_npm" && field_id("Größe", []) == "gr_e" && field_id("船", []) == "field"
+    assert g.fields[1].variable() == "FIELD_SERVER"
+}
+
+test "a field can't be set up in a way that can't work" {
+    let g = a_group()
+    for f in g.fields { assert g.problem_with_field(f) is .None }
+    g.fields[0].only_when = .Some(OnlyWhen { field: "server", is: "x" })
+    assert g.problem_with_field(g.fields[0]) is .Some(why) && why.contains("each environment")
+    g.fields[4].only_when = .Some(OnlyWhen { field: "key", is: "x" })
+    assert g.problem_with_field(g.fields[4]) is .Some(why) && why.contains("each other")
+    g.fields[2].usual = "99999"
+    assert g.problem_with_field(g.fields[2]) is .Some(_)
+}
+
+test "a script gets what matters now, and never a password" {
+    let x = filled([("server", "staging.example"), ("key", "~/.ssh/id")])
+    assert x.variables() == [("FIELD_LOCAL", ""), ("FIELD_SERVER", "staging.example"), ("FIELD_PORT", "22"), ("FIELD_USER", ""), ("FIELD_SIGN_IN", "key"), ("FIELD_KEY", "~/.ssh/id")]
+    assert x.troubles([]).is_empty()
+    // The key is left over from before, so it isn't handed out.
+    put_value(mut x.used.places[0].values, "sign_in", "password")
+    assert x.variables()[5].1 == "" && [t.0.clone() for t in x.troubles([])] == ["secret"] && x.troubles(["secret"]).is_empty()
+}
+
+test "a place is live until someone says otherwise, and again when it moves" {
+    let x = filled([("server", "staging.example"), ("user", "deploy")])
+    assert x.is_live()
+    x.used.places[0].not_live = x.place_mark()
+    assert !x.is_live()
+    put_value(mut x.used.places[0].values, "user", "someone")
+    assert !x.is_live()
+    for (field, text) in [("server", "other.example"), ("port", "2222")] {
+        let had = value_in(x.used.places[0].values, field)
+        put_value(mut x.used.places[0].values, field, text)
+        assert x.is_live()
+        put_value(mut x.used.places[0].values, field, had)
+        assert !x.is_live()
+    }
+    // Saying nothing about a place with no server yet isn't a yes.
+    let empty = filled([])
+    assert empty.is_live()
+    x.place = .None
+    assert !x.is_live()
+}
+
+priv fn used_in(folder: str, v: [(str, str)]) -> GroupUse { GroupUse { group: "g", folder: folder.clone(), places: [GroupPlace { id: "p", name: "live", values: vals(v) }] } }
+
+test "what was used before is suggested, with what goes with it" {
+    let g = a_group()
+    let uses: Vec<GroupUse> = [used_in("/a", [("server", "web1.example"), ("user", "anna"), ("port", "2222")]), used_in("/b", [("server", "web2.example")]), used_in("/c", [("server", "web2.example"), ("user", "ben")])]
+    assert used_before([g.clone()], uses, g.fields[1], "", 5) == ["web2.example", "web1.example"] && used_before([g.clone()], uses, g.fields[1], "WEB1", 5) == ["web1.example"]
+    assert used_before([g.clone()], uses, g.fields[6], "", 5).is_empty()
+    assert goes_with(uses, g, g.fields[1], "web1.example", vals([("user", "me")])) == vals([("port", "2222")])
+}

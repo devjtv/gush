@@ -1,0 +1,226 @@
+/// The check of the Git screen's engine side: every action is really done in made-up repositories, and then git itself is asked what came of it.
+/// The server is a folder beside them.
+namespace gush.standin
+
+/// A window on a thread in a repository. `far` is the server, and `other` what someone else has of it.
+struct Yard { w: Window, p: Place, far: str, other: str }
+
+fn Yard.close(move y: Yard) needs { Everything } { let Yard { w, .. } = move y; w.close() }
+
+fn run_in(folder: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    cmd.args = args.clone()
+    cmd.cwd = folder.clone()
+    cmd.timeout_ns = 60 * SECOND
+    let o = (try std.sys.run_bytes(cmd, 0)).ok() ?? return (false, "git couldn't be started")
+    let good = o.status is .Code { code } && code == 0
+    (good, std.text.from_utf8_lossy(if good { o.stdout.view_of() } else { o.stderr.view_of() }))
+}
+
+/// What git says, without the last line break.
+fn git_in(folder: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } {
+    let (good, text) = run_in(folder, args)
+    if !good { fail Wrong { what: "git ${std.text.join(args, " ")} said $text" } }
+    if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text }
+}
+
+fn Yard.git(y: Yard, args: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } { git_in(y.p.work, args)? }
+
+fn Yard.write(y: Yard, name: str, text: str) needs { std.sys.Fs } fails { Wrong } {
+    let full = gush.link.join(y.p.work, name)
+    let done = try { std.sys.Fs.make_dir_all(gush.link.parent(full))?; std.sys.write_text(full, text)? }
+    if done is .Err(_) { fail Wrong { what: "couldn't write $name" } }
+}
+
+fn Yard.read(y: Yard, name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(gush.link.join(y.p.work, name)) ?? "(nothing)" }
+
+/// Commits files as someone at a terminal would.
+fn Yard.commit(y: Yard, title: str, files: Vec<(str, str)>) -> str needs { std.sys.Process, std.sys.Fs } fails { Wrong } {
+    for (name, text) in files { y.write(name, text)? }
+    let _ = y.git(["add", "-A"])?
+    let _ = y.git(["commit", "-q", "--allow-empty", "-m", title.clone()])?
+    y.git(["rev-parse", "HEAD"])?
+}
+
+fn Yard.ask(mut y: Yard, ask: gush.core.GitAsk) -> gush.core.GitSays needs { Everything } fails { Wrong } {
+    y.w.client.ask(.Git { thread: "t1", ask: ask.clone() })
+    let until = std.sys.Clock.now() + 60 * SECOND
+    while std.sys.Clock.now() < until {
+        for m in y.w.client.wait(20_000_000) { if m is .Git { says, .. } { return says.clone() } }
+    }
+    fail Wrong { what: "no answer to $ask" }
+}
+
+fn Yard.look(mut y: Yard) -> gush.core.GitLook needs { Everything } fails { Wrong } {
+    let says = y.ask(.Look { had: "" })?
+    let .Looked { look } = says else { fail Wrong { what: "a look gave $says" } }
+    look.clone()
+}
+
+fn Yard.history(mut y: Yard, from: u64, most: u64, find: gush.core.GitFind) -> gush.core.GitPage needs { Everything } fails { Wrong } {
+    let says = y.ask(.History { from, most, find: find.clone() })?
+    let .Page { page, .. } = says else { fail Wrong { what: "history gave $says" } }
+    page.clone()
+}
+
+fn Yard.lines(mut y: Yard, of: gush.core.GitOf, path: str) -> gush.core.GitLines needs { Everything } fails { Wrong } {
+    let says = y.ask(.Lines { of: of.clone(), path: path.clone() })?
+    let .Lines { lines, .. } = says else { fail Wrong { what: "lines gave $says" } }
+    lines.clone()
+}
+
+fn yard_file(l: gush.core.GitLook, path: str) -> gush.core.GitFile fails { Wrong } {
+    for f in l.files { if f.path == path { return f.clone() } }
+    fail Wrong { what: "$path isn't in ${l.files}" }
+}
+
+fn rows(n: u64) -> str { let out = ""; for i in 1..=n { out.push("row $i\n") }; out }
+
+/// How long looking takes in the repository that `GUSH_BIG_REPO` names, such as one with 100,000 commits. It only looks.
+fn big_one(p: Place, folder: str) -> str needs { Everything } fails { Wrong } {
+    let y = Yard { w: opened(Place { own: p.own.clone(), data: p.data.clone(), work: folder.clone() }, "t1")?, p: Place { own: p.own.clone(), data: p.data.clone(), work: folder.clone() }, far: "", other: "" }
+    defer y.close()
+    while y.w.client.engine_level() == 0 { y.w.look(SECOND / 50) }
+    let out = ""
+    let mark = ""
+    let id = ""
+    for (name, ask) in [("look", gush.core.GitAsk.Look { had: "" }), ("same look", .Look { had: "" }), ("first page", .History { from: 0, most: 500, find: gush.core.GitFind {} }), ("page at 50,000", .History { from: 50_000, most: 500, find: gush.core.GitFind {} }), ("last page", .History { from: 99_500, most: 500, find: gush.core.GitFind {} }),
+        ("words", .History { from: 0, most: 500, find: gush.core.GitFind { words: "times 99998" } }), ("author", .History { from: 0, most: 500, find: gush.core.GitFind { author: "anna" } }), ("path", .History { from: 0, most: 500, find: gush.core.GitFind { path: "file12.txt" } }), ("detail", .Detail { id: "" }), ("lines", .Lines { of: .Commit { id: "" }, path: "" })] {
+        let q = ask.clone()
+        if name == "same look" { q = .Look { had: mark.clone() } }
+        if name == "detail" { q = .Detail { id: id.clone() } }
+        if name == "lines" { q = .Lines { of: .Commit { id: id.clone() }, path: "src/part0/file0.txt" } }
+        let began = std.sys.Clock.now()
+        let says = y.ask(q)?
+        let ms = (std.sys.Clock.now() - began) / 1_000_000
+        let n = match says { .Looked { look } => { mark = look.mark.clone(); if look.same { 0 } else { look.refs.len() } }, .Page { page, .. } => { if !page.commits.is_empty() && (id.is_empty() || name == "page at 50,000") { id = page.commits[0].id.clone() }; page.commits.len() }, .Detail { detail } => detail.files.len(), .Lines { lines, .. } => lines.blocks.len(), _ => 0 }
+        out.push("$name $ms ms ($n); ")
+    }
+    out
+}
+
+@derive(Copy)
+enum GitPart { Files, Branches, Halfway }
+
+fn git_screen(p: Place, part: GitPart) -> str needs { Everything } fails { Wrong } {
+    if std.sys.Env.var("GUSH_BIG_REPO") is .Some(folder) { return big_one(p, folder)? }
+    let own = std.sys.Env.var("GIT_CONFIG_GLOBAL") ?? ""
+    make_sure(own.ends_with("gitconfig"), "this would use someone's own settings for git")?
+    make_sure((try std.sys.write_text(own, "[user]\n\tname = Anna\n\temail = anna@example.com\n[init]\n\tdefaultBranch = main\n")).is_ok(), "couldn't write $own")?
+    let y = Yard { w: opened(p, "t1")?, p: Place { own: p.own.clone(), data: p.data.clone(), work: p.work.clone() }, far: gush.link.join(p.data, "harbour.git"), other: gush.link.join(p.data, "other") }
+    defer y.close()
+    // What's asked before there's a connection is never sent.
+    while y.w.client.engine_level() == 0 { y.w.look(SECOND / 50) }
+    if part is .Files {
+        none_yet(mut y)?
+        looks(mut y)?
+        files_and_lines(mut y)?
+        commits(mut y)?
+        return ""
+    }
+    // Something to begin with: a few files, another branch that's behind, and a server.
+    let _ = y.git(["init", "-q"])?
+    let _ = y.git(["config", "core.autocrlf", "false"])?
+    let _ = y.git(["init", "-q", "--bare", y.far.clone()])?
+    let _ = y.commit("First times", [("seats.ts", rows(40)), ("pic.bin", "\0\0\0")])?
+    let _ = y.git(["branch", "side"])?
+    let _ = y.commit("Notes", [("note.txt", "1\n"), ("win.txt", "a\n"), ("mine.txt", "first\n")])?
+    if part is .Branches {
+        branches(mut y)?
+        stashes(mut y)?
+        servers(mut y)?
+        return ""
+    }
+    let _ = y.git(["remote", "add", "origin", y.far.clone()])?
+    let _ = y.git(["push", "-q", "-u", "origin", "main"])?
+    halfway(mut y)?
+    put_backs(mut y)?
+    ""
+}
+
+/// No git at all, and then a repository without a commit.
+fn none_yet(mut y: Yard) needs { Everything } fails { Wrong } {
+    let l = y.look()?
+    make_sure(!l.git && l.why.is_empty(), "a folder without git gave $l")?
+    let _ = y.git(["init", "-q"])?
+    l = y.look()?
+    make_sure(l.git && l.head.is_empty() && l.branch == "main" && l.refs.is_empty() && l.files.is_empty(), "an empty repository gave $l")?
+    let h = y.history(0, 50, gush.core.GitFind {})?
+    make_sure(h.commits.is_empty() && !h.more && h.mark == l.history_mark, "an empty history gave $h")?
+}
+
+fn looks(mut y: Yard) needs { Everything } fails { Wrong } {
+    let first = y.commit("First times", [("seats.ts", rows(40)), ("gone.txt", "x\n"), ("old name.txt", rows(20)), ("pic.bin", "\0\0\0")])?
+    let _ = y.git(["switch", "-q", "-c", "side"])?
+    let side = y.commit("Side work: \"quotes\"", [("side/å fähre's.txt", "one\n")])?
+    let _ = y.git(["switch", "-q", "main"])?
+    let _ = y.commit("Main work\n\nWith more\nto say.", [("seats.ts", "top\n${rows(40)}")])?
+    let _ = y.git(["merge", "-q", "--no-edit", "side"])?
+    let _ = y.git(["tag", "-a", "v1", "-m", "one"])?
+    let l = y.look()?
+    make_sure(l.branch == "main" && l.head == y.git(["rev-parse", "HEAD"])? && l.files.is_empty() && l.halfway is .None, "the look was $l")?
+    make_sure([r.name.clone() for r in l.refs] == ["main", "side", "v1"] && l.refs[2].id == l.head && l.refs[1].id == side, "the names were ${l.refs}")?
+    // The same order as git's own, whole and in pages.
+    let want = y.git(["rev-list", "--date-order", "HEAD", "--branches", "--tags"])?.lines()
+    let h = y.history(0, 50, gush.core.GitFind {})?
+    make_sure([c.id.clone() for c in h.commits] == want && !h.more && h.mark == l.history_mark, "the history was $h")?
+    make_sure(h.commits[0].parents.len() == 2 && h.commits[3].id == first && h.commits[3].author == "Anna" && h.commits[3].at_ms > 1_600_000_000_000, "the commits were ${h.commits}")?
+    let (a, b) = (y.history(0, 3, gush.core.GitFind {})?, y.history(3, 3, gush.core.GitFind {})?)
+    make_sure(a.more && !b.more && a.commits.len() == 3 && b.commits.len() == 1 && b.commits[0].id == first, "the pages were $a and $b")?
+    // Finding.
+    for (find, n) in [(gush.core.GitFind { words: "SIDE WORK: \"q" }, 1u64), (gush.core.GitFind { words: "work" }, 2), (gush.core.GitFind { words: "-work" }, 0), (gush.core.GitFind { words: "to say." }, 1), (gush.core.GitFind { words: "w.rk" }, 0), (gush.core.GitFind { words: first[0..8].clone() }, 1),
+        (gush.core.GitFind { author: "anna" }, 4), (gush.core.GitFind { author: "Bo" }, 0), (gush.core.GitFind { path: "FÄHRE's" }, 0), (gush.core.GitFind { path: "fähre's" }, 1), (gush.core.GitFind { path: "side/" }, 1), (gush.core.GitFind { path: "seats.ts" }, 2), (gush.core.GitFind { only: "side" }, 2), (gush.core.GitFind { only: "side", words: "first" }, 1), (gush.core.GitFind { only: "--all" }, 0)] {
+        let f = y.history(0, 50, find)?
+        // Whether capitals of letters like Ä count as the same isn't the same everywhere.
+        make_sure(f.commits.len() == n || find.path == "FÄHRE's", "$find found ${[c.title.clone() for c in f.commits]}")?
+    }
+    // One commit.
+    let says = y.ask(.Detail { id: h.commits[1].id.clone() })?
+    let .Detail { detail: d } = says else { fail Wrong { what: "detail gave $says" } }
+    let .Detail { detail: m } = y.ask(.Detail { id: l.head.clone() })? else { fail Wrong { what: "no detail" } }
+    make_sure(m.files == [gush.core.Changed { path: "side/å fähre's.txt", kind: .New, added: 1 }] && m.parents.len() == 2 && !m.pushed, "the merge was $m")?
+    make_sure(d.why.is_empty() && !d.files.is_empty(), "the commit was $d")?
+    let .Detail { detail: odd } = y.ask(.Detail { id: "--output=x" })? else { fail Wrong { what: "no detail" } }
+    make_sure(!odd.why.is_empty() && !(std.sys.Fs.exists(gush.link.join(y.p.work, "x")) ?? true), "an odd id gave $odd")?
+    let c = y.lines(.Commit { id: l.head.clone() }, "side/å fähre's.txt")?
+    make_sure(c.blocks.len() == 1 && c.blocks[0].lines == [gush.core.DiffLine { kind: .Added, at: 1, text: "one" }] && c.mark.is_empty(), "the commit's lines were $c")?
+    // Everything a folder can hold at once.
+    y.write("seats.ts", "top\n${rows(40).replace("row 3\n", "row three\n").replace("row 30\n", "")}")?
+    let _ = y.git(["add", "seats.ts"])?
+    y.write("seats.ts", "top\n${rows(40).replace("row 3\n", "row three\n").replace("row 30\n", "")}end\n")?
+    let _ = y.git(["mv", "old name.txt", "new \u{fc} name.txt"])?
+    y.write("new \u{fc} name.txt", "${rows(20)}more\n")?
+    let _ = y.git(["add", "new \u{fc} name.txt"])?
+    let _ = y.git(["rm", "-q", "gone.txt"])?
+    y.write("pic.bin", "\0\0")?
+    y.write("it's \u{e5} new & odd.txt", "a\nb")?
+    l = y.look()?
+    make_sure(yard_file(l, "seats.ts")? == gush.core.GitFile { path: "seats.ts", staged: .Some(gush.core.Changed { path: "seats.ts", added: 1, removed: 2 }), work: .Some(gush.core.Changed { path: "seats.ts", added: 1 }) }, "the staged file was ${l.files}")?
+    let moved = yard_file(l, "new \u{fc} name.txt")?
+    make_sure(moved.was == "old name.txt" && moved.staged is .Some(s) && s.added == 1 && s.removed == 0 && moved.work is .None, "the renamed file was $moved")?
+    make_sure(yard_file(l, "gone.txt")?.staged is .Some(s) && s.kind is .Deleted && s.removed == 1, "the deleted file was ${l.files}")?
+    make_sure(yard_file(l, "pic.bin")?.work is .Some(s) && !s.note.is_empty(), "the picture was ${l.files}")?
+    make_sure(yard_file(l, "it's \u{e5} new & odd.txt")?.work is .Some(s) && s.fresh && s.kind is .New && s.added == 2, "the new file was ${l.files}")?
+    // Nothing is said twice, and one more change in a file that was changed already counts.
+    let .Looked { look: again } = y.ask(.Look { had: l.mark.clone() })? else { fail Wrong { what: "no look" } }
+    make_sure(again.same && again.files.is_empty() && again.mark == l.mark, "the same look gave $again")?
+    y.write("seats.ts", "top\n${rows(40).replace("row 3\n", "row three\n").replace("row 30\n", "")}END and more\n")?
+    let .Looked { look: later } = y.ask(.Look { had: l.mark.clone() })? else { fail Wrong { what: "no look" } }
+    make_sure(!later.same && later.history_mark == l.history_mark, "a changed file gave $later")?
+    // Lines.
+    let s = y.lines(.Staged, "seats.ts")?
+    make_sure(s.blocks.len() == 2 && !s.mark.is_empty() && [x.kind for x in s.blocks[0].lines] == [.Same, .Same, .Same, .Removed, .Added, .Same, .Same, .Same], "the staged lines were $s")?
+    let w = y.lines(.Work, "seats.ts")?
+    make_sure(w.blocks.len() == 1 && w.blocks[0].lines[3].text == "END and more" && w.mark != s.mark, "the lines were $w")?
+    let r = y.lines(.Staged, "new \u{fc} name.txt")?
+    make_sure(r.blocks.len() == 1 && r.blocks[0].lines.len() == 4, "a renamed file's lines were $r")?
+    let n = y.lines(.Work, "it's \u{e5} new & odd.txt")?
+    make_sure(n.blocks.len() == 1 && n.blocks[0].lines.len() == 2 && !n.mark.is_empty(), "a new file's lines were $n")?
+    make_sure(y.lines(.Work, "pic.bin")?.note == "Not a text file" && y.lines(.Staged, "gone.txt")?.blocks.len() == 1, "the picture had lines")?
+    for bad in ["../data/private/engine.json", ".git/config", "/etc/passwd", "side", ""] { let b = y.lines(.Work, bad)?; make_sure(b.blocks.is_empty() && !b.note.is_empty(), "it showed $bad: $b")? }
+    y.write("big.txt", rows(10_000))?
+    let big = y.lines(.Work, "big.txt")?
+    make_sure(big.cut && big.blocks[0].lines.len() == gush.core.GIT_LINES, "the big file wasn't cut")?
+    let _ = y.git(["reset", "-q", "--hard"])?
+    let _ = y.git(["clean", "-fdq"])?
+}

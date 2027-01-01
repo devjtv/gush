@@ -1,0 +1,83 @@
+/// A workflow as one file, to keep or to give to someone. It never has what was filled in, and so no passwords either.
+namespace gush.core
+
+/// What kind of file this is. A later Gush that writes it in another way counts on from here.
+priv const SHARE_FORM: u64 = 1
+
+/// What a file is called when it holds a workflow.
+pub const SHARE_END: str = ".workflow.json"
+
+/// Room for the largest group, its `group.json`, and what JSON adds to both.
+pub const MOST_SHARED: u64 = 8_388_608
+
+@derive(Eq, std.Show)
+pub struct Shared {
+    pub group: Group
+    /// Its `group.json`, with what only a newer Gush knows still in it.
+    pub text: str
+    pub files: Vec<GroupFile> = []
+}
+
+@derive(Eq, std.Show)
+pub enum SharedRead { Good(Shared), Bad(str) }
+
+/// The whole file, made to be read by people too. Empty when the pack has no group in it.
+pub fn write_shared(pack: GroupPack) -> str {
+    if !((try std.json.Value.parse(pack.text)) is .Ok(_)) { return "" }
+    let raw = "{\"gush_workflow\":$SHARE_FORM,\"workflow\":${pack.text},\"files\":${std.json.encode(pack.files)}}"
+    (try std.json.format_pretty(raw)).ok() ?? ""
+}
+
+/// Anyone can have made this file, so nothing in it counts before all of it has been looked at.
+pub fn read_shared(text: str) -> SharedRead {
+    let not_one = "That file isn't a workflow."
+    if text.len() > MOST_SHARED { return .Bad("That file is too large for a workflow.") }
+    let .Ok(v) = (try std.json.Value.parse(text)) else { return .Bad(not_one) }
+    let form = (try std.json.decode<u64>(std.json.encode(v.get("gush_workflow") ?? std.json.Value.Null))).ok() ?? return .Bad(not_one)
+    if form != SHARE_FORM { return .Bad("A newer Gush made that file. Update Gush to open it.") }
+    let inner = (try std.json.format_pretty(std.json.encode(v.get("workflow") ?? std.json.Value.Null))).ok() ?? return .Bad(not_one)
+    let body = if inner.ends_with("\n") { inner } else { "$inner\n" }
+    let .Some(group) = read_group(body) else { return .Bad(if is_newer_group(body) { "A newer Gush made that workflow. Update Gush to open it." } else { not_one }) }
+    let files = (try std.json.decode<Vec<GroupFile>>(std.json.encode(v.get("files") ?? std.json.Value.Null))).ok() ?? return .Bad(not_one)
+    let total: u64 = 0
+    for f in files {
+        if !is_script_file(f.name) { return .Bad("“${f.name}” can't be the name of a file in a workflow.") }
+        if files.filter({ x => x.name.lower() == f.name.lower() }).len() > 1 { return .Bad("“${f.name}” is in that workflow twice.") }
+        if f.text.len() > MOST_GROUP_FILE * (if f.packed { 2 } else { 1 }) { return .Bad("“${f.name}” is too large for a workflow.") }
+        total += f.text.len()
+    }
+    if files.len() > MOST_GROUP_FILES || total > MOST_GROUP_BYTES { return .Bad("That's too much for one workflow.") }
+    if group.problem([f.name.clone() for f in files]) is .Some(why) { return .Bad("That workflow can't be used. $why") }
+    .Good(Shared { group, text: body, files })
+}
+
+/// What some system doesn't take in the name of a file.
+priv fn is_barred(c: u32) -> bool { c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*' || c == '.' }
+
+/// What to call the file. Only letters that every system allows in a name.
+pub fn share_name(name: str) -> str {
+    let out = ""
+    for c in name.trim().chars() {
+        let fine = c > ' ' && c != 0x7f && !is_barred(c)
+        if fine { out.push_char(c) } else if !out.is_empty() && !out.ends_with(" ") { out.push(" ") }
+    }
+    let short = ""
+    for c in out.trim().chars() { if short.len() < 60 { short.push_char(c) } }
+    short = short.trim().clone()
+    "${if short.is_empty() { "Workflow" } else { short }}$SHARE_END"
+}
+
+/// Whether a file has exactly what's already there.
+pub fn Shared.is_same(x: Shared, kept: KeptGroup) -> bool { kept.past.mark == group_mark(x.text, x.files) }
+
+/// What to send to the engine. `over` is the one it takes the place of. Otherwise it comes beside what's there, under an id of its own.
+pub fn Shared.ask(x: Shared, over: Option<KeptGroup>, ids: Vec<str>, now_ms: u64) -> GroupAsk {
+    let id = if over is .Some(k) { k.group.id.clone() } else if ids.contains(x.group.id) { new_id(x.group.name, now_ms) } else { x.group.id.clone() }
+    let text = if id == x.group.id { x.text.clone() } else {
+        let g = x.group.clone()
+        g.id = id.clone()
+        write_group(g, x.text)
+    }
+    let past = GroupPast { id, mark: group_mark(text, x.files), changed_ms: now_ms }
+    .Bring { pack: GroupPack { past, text, files: x.files.clone() }, over: if over is .Some(k) { k.past.mark.clone() } else { "" } }
+}

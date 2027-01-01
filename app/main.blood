@@ -53,6 +53,47 @@ priv fn pose(mut s: State, screen: str) {
             if screen == "project-menu-more" { s.projects[at].picture = "/a.png"; s.menu.sure = true; s.menu.note = "That file isn't a picture Gush can show. PNG, JPEG, SVG, WebP and ICO work." }
         }
         "changes" => s.side_open = true
+        "git" | "git-commit" | "git-work" | "git-many" | "git-lit" | "git-tab" | "git-sure" | "git-halfway" | "git-find" | "git-wrong" | "git-menu" | "git-name" | "git-conflict" => {
+            if screen == "git-tab" { s.sample_git(false); s.side_open = true; s.tab = .Changes; s.gits[0].open = ["s/src/booking/reserve.ts"] } else { s.sample_git_whole(screen == "git-many") }
+            if screen == "git-sure" { s.gits[0].sure = .Some((.Discard { paths: ["readme.md"] }, gush.core.GitWarn { says: "This throws away what changed in 5 files. It can't be brought back.", lost: ["src/booking/reserve.ts", "db/migrations/0042_seat_limit.sql", "test/booking/reserve.test.ts", "readme.md", "package.json"] })) }
+            if screen == "git-menu" || screen == "git-name" {
+                update(mut s, .GitMenu { thread: 0, spot: .Ref { kind: .Branch, name: "faster-timetable" } })
+                s.menu.x = 420.0
+                s.menu.y = 130.0
+                s.menu.placed = true
+                if screen == "git-name" { update(mut s, .GitNaming(.Branch { at: "4f2c91a" })) }
+            }
+            if screen == "git-conflict" {
+                s.gits[0].pick = .Work
+                s.gits[0].look.halfway = .Some(gush.core.GitHalfway { what: .Merge, with: "main" })
+                let mine = s.gits[0].look.files[2].clone()
+                mine.conflict = true
+                mine.staged = .None
+                mine.work = .Some(gush.core.Changed { path: mine.path.clone(), kind: .Conflict, added: 6, removed: 2 })
+                s.gits[0].look.files = [mine, s.gits[0].look.files[0].clone()]
+                s.gits[0].title = "Merge branch main"
+                s.gits[0].text = "Seats are counted from the bookings now, so the\ncache for them is gone.\n\nThe timetable still reads the old one."
+            }
+            if screen == "git-halfway" { s.gits[0].look.halfway = .Some(gush.core.GitHalfway { what: .Rebase, with: "main", step: 2, steps: 5 }); s.gits[0].look.files[0].conflict = true }
+            if screen == "git-find" { s.gits[0].finding = true; s.gits[0].find = "seat" }
+            if screen == "git-wrong" { s.gits[0].pick = .Work; s.gits[0].problem = "The server has commits you don't have yet, so it didn't take yours. Pull first, then push again." }
+            if screen == "git-commit" { s.gits[0].pick = .Commit { id: "4f2c91a" } }
+            if screen == "git-work" { s.gits[0].pick = .Work; s.gits[0].open = []; s.gits[0].title = "Refuse a booking when the sailing is full" }
+            if screen == "git-lit" { s.gits[0].lit = .Some(s.gits[0].graph.rows[1].line) }
+        }
+        "scripts" | "scripts-ask" | "scripts-run" | "scripts-failed" | "scripts-values" | "groups" | "group" | "group-scripts" | "group-projects" => {
+            s.sample_groups()
+            let key = use_key(s.group_uses[0])
+            if screen == "scripts-ask" { s.groups_seen.places.push((key, 1)); s.groups_seen.asks = "${use_key(s.group_uses[0])}/deploy" }
+            else if screen == "scripts-run" || screen == "scripts-failed" { s.sample_script_run(screen == "scripts-failed") }
+            else if screen == "scripts-values" { s.group_uses[0].places[0].values.pop() ?? gush.core.FieldValue { field: "", text: "" }; s.group_uses[0].places[0].values[0].text = ""; s.groups_seen.open.push(key) }
+            else if screen != "scripts" {
+                update(mut s, .ShowGroup(if screen == "groups" { "" } else { "site" }))
+                if screen == "group" { s.groups_seen.row = "server" }
+                if screen == "group-scripts" { s.groups_seen.part = 1; s.groups_seen.row = "deploy" }
+                if screen == "group-projects" { s.groups_seen.part = 2 }
+            }
+        }
         "committed" => { s.side_open = true; s.threads[0].commit() }
         "shell" => { s.side_open = true; s.tab = .Terminal; s.typing = .Some(.Shell); s.terms.push(sample_shell(0)) }
         "agent-screen" => { s.panes = [4]; s.typing = .Some(.Agent); s.terms.push(sample_screen(4)) }
@@ -518,7 +559,7 @@ pub fn main() -> u8 {
                                 if s.swap.arriving is .None { keep(mut s, data); keep_looks(mut s, data) }
                             }
                             let swaps: Option<u64> = if s.live { sooner(s.step_in(host, data), s.step_out(host, data, env)) } else { .None }
-                            let git = sooner(swaps, sooner(sooner(sooner(sooner(s.git_wait(), s.page_wait()), s.names_wait()), s.term_wait()), if shots_wait { .Some(40) } else { .None }))
+                            let git = sooner(swaps, sooner(sooner(sooner(sooner(sooner(s.git_wait(), s.git_soon()), s.page_wait()), s.names_wait()), s.term_wait()), if shots_wait { .Some(40) } else { .None }))
                             follow(mut s, mut cmds)
                             s.draw_logos(host, 2)
                             s.art.tint_agents(host, s.look)
