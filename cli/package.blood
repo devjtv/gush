@@ -1,7 +1,7 @@
 /// `gush`: the engine that keeps agents running, and every command for the terminal.
 Package {
     name: "gush.cli"
-    version: "0.2.20"
+    version: "0.2.21"
     entry: "gush.cli.main"
     windows: Windows { product: "Gush", description: "Gush engine" }
     ffi: Ffi {}
