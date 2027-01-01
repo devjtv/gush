@@ -4,6 +4,7 @@ namespace gush
 /// One chat, at its place in the room for all of them. `corner` is what it keeps free at its right for the window's buttons.
 pub fn pane(s: State, mut v: ui.View<Msg>, at: u64, place: Area, corner: f32) {
     let l = s.look
+    if !s.is_chat(at) { beside_part(s, mut v, at, place, corner); return }
     let id = s.panes[at]
     let t = s.threads[id]
     let width = place.w
@@ -111,12 +112,12 @@ priv fn header(s: State, mut v: ui.View<Msg>, at: u64, t: gush.core.Thread, widt
 }
 
 /// A chat has its own name at the top, unless it's by itself in a tab.
-pub fn State.has_head(s: State) -> bool { !s.strip_on() || s.panes.len() > 1 || s.page == .New }
+pub fn State.has_head(s: State) -> bool { !s.strip_on() || s.panes.len() > 1 || s.page == .New || !s.is_chat(0) }
 
 /// What belongs to a chat at the top: its changes, and its terminal.
 pub fn chat_tools(s: State, mut v: ui.View<Msg>, at: u64) {
     let l = s.look
-    let t = s.threads[s.panes[at]]
+    let t = s.threads[s.thread_on(at)]
     let more = v.style(ink(12.5, TEXT_MEDIUM, l.finished))
     let less = v.style(ink(12.5, TEXT_MEDIUM, l.failed))
     let added: u64 = 0

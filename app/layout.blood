@@ -54,9 +54,14 @@ priv fn fits(t: gush.core.BoardTab, wide: f32, high: f32) -> bool {
 /// Whether another one can go beside or below part `at`.
 pub fn State.can_split(s: State, at: u64, side: gush.core.Edge, thread: u64) -> bool {
     if s.page != .Threads || at >= s.panes.len() { return false }
-    let t = s.front_tab()
     let lay = s.layout(if s.win_w < 1.0 { 1440.0 } else { s.win_w })
-    t.place(thread, at, side) && (side == .Middle || fits(t, lay.wide, lay.high))
+    s.takes(at, side, thread, lay.wide, lay.high)
+}
+
+/// Whether it would fit in this much room.
+fn State.takes(s: State, at: u64, side: gush.core.Edge, part: u64, wide: f32, high: f32) -> bool {
+    let t = s.front_tab()
+    t.place(part, at, side) && (side == .Middle || fits(t, wide, high))
 }
 
 priv fn State.number_of(s: State, thread: u64) -> u64 { if thread == NEW_ONE { NEW_ONE } else { s.panes.find_index({ p => p == thread }) ?? 0 } }

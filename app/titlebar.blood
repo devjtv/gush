@@ -39,10 +39,11 @@ pub fn strip_buttons(s: State, w: f32) -> Vec<f32> {
         let end = p.x + p.w - (if p.x + p.w > w - 1.0 { caption_w() + TOGGLE_W } else { 0.0 })
         for n in [end - 220.0, 0.0, 220.0, TOP_H] { out.push(n) }
         // A thread's name is a button too, and a text box while it's being changed.
-        let t = s.threads[s.panes[p.pane]]
+        let t = s.threads[s.thread_on(p.pane)]
+        let called = s.part_name(s.panes[p.pane])
         let start = p.x + 14.0
         let font = ui.Font.sized(14.0, TEXT_BOLD)
-        let wide = if s.naming_thread is .Some((id, _)) && id == t.id { p.w } else { (s.widths.of(t.title, font) ?? t.title.len().to_f32() * 7.5) + 16.0 }
+        let wide = if s.naming_thread is .Some((id, _)) && id == t.id { p.w } else { (s.widths.of(called, font) ?? called.len().to_f32() * 7.5) + 16.0 }
         for n in [start, 0.0, std.num.max(0.0, std.num.min(wide, end - 220.0 - start)), TOP_H] { out.push(n) }
     }
     if lay.panel > 0.0 { for n in [w - lay.panel, 0.0, 240.0, TOP_H] { out.push(n) } }

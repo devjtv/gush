@@ -44,7 +44,7 @@ fn State.looks_of(s: State, thread: u64, block: u64) -> u64 {
 
 /// How tall the empty room for a block is, or nothing when it has to be drawn.
 pub fn State.far_off(s: State, pane: u64, block: u64, wide: f32) -> Option<f32> {
-    let thread = s.panes[pane]
+    let thread = s.thread_on(pane)
     let t = s.threads[thread]
     if pane >= s.sights.len() || t.items.len() < SHORT || s.draws_all { return .None }
     let sight = s.sights[pane]
@@ -70,7 +70,7 @@ pub fn see_blocks(w: ui.Scene<Msg>, mut s: State) -> bool {
     let all: Vec<Sight> = []
     for pane in 0..s.panes.len() {
         let id = s.talk_id(pane)
-        let thread = s.panes[pane]
+        let thread = s.thread_on(pane)
         let name = s.threads[thread].id.clone()
         let had = if pane < s.sights.len() && s.sights[pane].thread == name { s.sights[pane].clone() } else { Sight { thread: name } }
         let (.Some(range), .Some(lines)) = (w.scroll_range_of(id), w.rect_of(s.lines_id(pane))) else { all.push(Sight {}); continue }

@@ -45,7 +45,7 @@ pub fn State.term_at(s: State, thread: u64, kind: gush.core.TermKind) -> Option<
 pub fn State.in_terminal(s: State, thread: u64) -> bool { if s.term_at(thread, .Agent) is .Some(i) { s.terms[i].shown } else { false } }
 
 /// The shell on the right side, when it's what's on show.
-pub fn State.shell_shown(s: State) -> bool { s.live && s.page == .Threads && s.side_open && s.tab == .Terminal && !s.panes.is_empty() }
+pub fn State.shell_shown(s: State) -> bool { s.live && s.page == .Threads && s.side_open && s.tab == .Terminal && !s.panes.is_empty() && s.beside(.Terminal) is .None }
 
 /// Goes to the agent's own terminal, or back to the chat. Going back while it's busy asks first.
 pub fn State.flip_terminal(mut s: State, thread: u64, sure: bool) {
@@ -80,8 +80,11 @@ pub fn State.fit_terminals(mut s: State) {
     // Dragging a line would ask for a new size at every step, so that waits until it's let go.
     if s.split_held { return }
     for p in lay.places {
-        let t = s.panes[p.pane]
-        if s.in_terminal(t) { s.fit_one(t, .Agent, p.w, p.h - (if s.has_head() { TOP_H } else { 0.0 })) }
+        let t = s.thread_on(p.pane)
+        if gush.core.kind_of(s.panes[p.pane]) == .Terminal {
+            if s.term_at(t, .Shell) is .None { s.terms.push(OpenTerm { thread: t, kind: .Shell }) }
+            s.fit_one(t, .Shell, p.w, p.h - TOP_H)
+        } else if s.is_chat(p.pane) && s.in_terminal(t) { s.fit_one(t, .Agent, p.w, p.h - (if s.has_head() { TOP_H } else { 0.0 })) }
     }
 }
 
@@ -103,7 +106,7 @@ priv fn State.fit_one(mut s: State, thread: u64, kind: gush.core.TermKind, width
 /// How soon to look for what a terminal drew: often while something is going on.
 pub fn State.term_wait(s: State) -> Option<u64> {
     if !s.live || s.page != .Threads { return .None }
-    if !s.shell_shown() && !s.panes.any({ p => s.in_terminal(p) }) { return .None }
+    if !s.shell_shown() && !s.panes.any({ p => gush.core.kind_of(p) == .Terminal || s.in_terminal(p) }) { return .None }
     .Some(if s.now_ms < s.heard_term_ms + TERM_BUSY_MS { 16 } else { 120 })
 }
 
@@ -149,7 +152,7 @@ pub fn State.restart_shell(mut s: State, thread: u64) {
 pub fn State.term_point(mut s: State, thread: u64, kind: gush.core.TermKind, row: u64, col: u64, press: Press) {
     let i = s.term_at(thread, kind) ?? return
     match press {
-        .Down => { s.terms[i].from = .Some(Cell { row, col }); s.terms[i].upto = Cell { row, col }; s.terms[i].held = true; s.typing = .Some(kind); s.to_field = true; if kind == .Agent { for p in 0..s.panes.len() { if s.panes[p] == thread { s.focus = p } } } }
+        .Down => { s.terms[i].from = .Some(Cell { row, col }); s.terms[i].upto = Cell { row, col }; s.terms[i].held = true; s.typing = .Some(kind); s.to_field = true; if s.panes.find_index({ p => p == gush.core.part_of(thread, if kind == .Agent { .Chat } else { .Terminal }) }) is .Some(p) { s.focus = p } }
         .Drag => s.terms[i].upto = Cell { row, col }
         .Up => { s.terms[i].held = false; if s.terms[i].from is .Some(f) && f == s.terms[i].upto { s.terms[i].from = .None } }
     }
@@ -215,7 +218,8 @@ pub fn pressed(key: ui.KeyIn, mods: ui.Mods, mac: bool) -> Option<gush.core.Term
 
 /// Shortcuts of the window that work from inside a terminal too. Everything else belongs to the program.
 priv fn State.keeps(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
-    for a in [gush.core.Action.Search, .Sidebar, .RightSide, .Terminal, .Bigger, .Smaller, .NormalSize] {
+    if s.panes.len() > 1 && mods.cmd && mods.opt && (key == .Left || key == .Right || key == .Up || key == .Down) { return true }
+    for a in [gush.core.Action.Search, .NextTab, .PreviousTab, .Sidebar, .RightSide, .Terminal, .Bigger, .Smaller, .NormalSize] {
         let k = s.settings.keys(a)
         if key_of(k.key) is .Some(own) && own == key && k.cmd == mods.cmd && k.shift == mods.shift && k.alt == mods.opt { return true }
     }

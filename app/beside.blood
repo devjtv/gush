@@ -1,0 +1,147 @@
+/// A thread's terminal or its changes as a part of their own, beside or below its chat. Both are on the right side otherwise, and go
+/// back there when their part is closed: what runs in a terminal goes on.
+namespace gush
+
+pub fn Tab.part(t: Tab) -> Option<gush.core.PartKind> { match t { .Changes => .Some(.Changes), .Terminal => .Some(.Terminal), _ => .None } }
+
+/// What a part is called.
+pub fn State.part_name(s: State, part: u64) -> str {
+    match gush.core.kind_of(part) { .Chat => s.threads[part].title.clone(), .Terminal => "Terminal", .Changes => "Changes" }
+}
+
+/// The picture of one that isn't a chat.
+fn part_icon(part: u64) -> Option<str> { match gush.core.kind_of(part) { .Chat => .None, .Terminal => .Some("terminal"), .Changes => .Some("file-diff") } }
+
+/// Where the terminal or the changes of the thread in front are on screen, when they have a part there.
+pub fn State.beside(s: State, kind: gush.core.PartKind) -> Option<u64> {
+    if s.panes.is_empty() { return .None }
+    let part = gush.core.part_of(s.shown(), kind)
+    s.panes.find_index({ p => p == part })
+}
+
+/// Goes there. False when it has no part.
+pub fn State.go_beside(mut s: State, kind: gush.core.PartKind) -> bool {
+    let at = s.beside(kind) ?? return false
+    s.focus = at
+    s.typing = .None
+    s.to_field = true
+    s.wait_for_shell()
+    true
+}
+
+/// The part in front is a terminal.
+pub fn State.in_front_shell(s: State) -> bool { s.live && s.page == .Threads && s.focus < s.panes.len() && gush.core.kind_of(s.panes[s.focus]) == .Terminal }
+
+/// A terminal that has just come into view takes the keyboard once it's drawn.
+pub fn State.wait_for_shell(mut s: State) { if s.in_front_shell() { s.shell_waits = true; s.to_field = true } }
+
+/// The key for the terminal or the changes goes to their part, and back to the chat. False when they're on the right side.
+fn State.flips_beside(mut s: State, t: Tab) -> bool {
+    let .Some(kind) = t.part() else { return false }
+    if s.page != .Threads { return false }
+    let .Some(at) = s.beside(kind) else { return false }
+    if at == s.focus && s.beside(.Chat) is .Some(_) { s.go_beside(.Chat) } else { s.go_beside(kind) }
+}
+
+/// Which part it goes next to, and at what side: a terminal is best below, and changes beside. None without enough room for that.
+fn State.place_for(s: State, part: u64) -> Option<(u64, gush.core.Edge)> {
+    if s.page != .Threads || s.panes.is_empty() || s.panes.contains(part) { return .None }
+    let chat = gush.core.thread_of(part)
+    let at = s.panes.find_index({ p => p == chat }) ?? s.focus
+    let lay = s.layout(if s.win_w < 1.0 { 1440.0 } else { s.win_w })
+    // The right side makes room when that's where it comes from.
+    let wide = lay.wide + (if s.tab.part() == .Some(gush.core.kind_of(part)) { lay.panel } else { 0.0 })
+    let ways: [gush.core.Edge; 2] = if gush.core.kind_of(part) == .Terminal { [.Below, .Right] } else { [.Right, .Below] }
+    for side in ways { if s.takes(at, side, part, wide, lay.high) { return .Some((at, side)) } }
+    .None
+}
+
+pub fn State.can_put(s: State, kind: gush.core.PartKind) -> bool { !s.panes.is_empty() && s.place_for(gush.core.part_of(s.shown(), kind)) is .Some(_) }
+
+pub fn State.put_beside(mut s: State, part: u64) {
+    s.over = .None
+    let (at, side) = s.place_for(part) ?? return
+    let _ = s.land_on(part, at, side)
+}
+
+/// What a right-click offers for a thread whose chat is on screen.
+fn State.beside_lines(s: State, thread: u64) -> Vec<MenuLine> {
+    let out: Vec<MenuLine> = []
+    if !s.panes.contains(thread) { return out }
+    for t in [Tab.Terminal, .Changes] {
+        let kind = t.part() ?? continue
+        let part = gush.core.part_of(thread, kind)
+        if s.place_for(part) is .Some((_, side)) { out.push(MenuLine { does: .PutBeside(part), icon: part_icon(part) ?? "", says: "${t.title()} ${if side == .Below { "below" } else { "beside" }} the chat" }) }
+    }
+    out
+}
+
+fn panel_names_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("panel").child("full").child("body").child("tabs").child("names") }
+
+/// The terminal or the changes, when they're taken by their name on the right side.
+fn State.pulled_out(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> Option<u64> {
+    if y >= TOP_H || s.panes.is_empty() { return .None }
+    for t in s.tabs() {
+        let kind = t.part() ?? continue
+        if s.beside(kind) is .Some(_) { continue }
+        if w.rect_of(panel_names_id().child(t.title())) is .Some(r) && x >= r.x && x < r.x + r.w { return .Some(gush.core.part_of(s.shown(), kind)) }
+    }
+    .None
+}
+
+/// A press anywhere in one makes it the part someone is in. A terminal does that by itself.
+pub fn press_beside(mut s: State, pressed: Option<(f32, f32)>) -> bool {
+    let (x, y) = pressed ?? return false
+    if s.over != .None || s.page != .Threads { return false }
+    for p in s.layout(s.win_w).places {
+        if x < p.x + 4.0 || x >= p.x + p.w - 4.0 || y < p.y + 4.0 || y >= p.y + p.h - 4.0 { continue }
+        if p.pane >= s.panes.len() || gush.core.kind_of(s.panes[p.pane]) != .Changes || s.focus == p.pane { return false }
+        s.focus = p.pane
+        s.typing = .None
+        return true
+    }
+    false
+}
+
+/// Where typing goes in the part in front.
+fn State.beside_id(s: State) -> ui.Id {
+    if gush.core.kind_of(s.panes[s.focus]) != .Terminal { return ui.Id.none() }
+    ui.Id.root().child("window").child("parts").child("panes").child("pane${s.focus}").child("body").child("term")
+}
+
+/// The part itself, with what it is and whose at the top.
+fn beside_part(s: State, mut v: ui.View<Msg>, at: u64, place: Area, corner: f32) {
+    let l = s.look
+    let part = s.panes[at]
+    let id = s.thread_on(at)
+    let t = s.threads[id]
+    let font = ui.Font.sized(14.0, TEXT_BOLD)
+    let name = s.part_name(part)
+    v.row("pane$at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: place.x, top: place.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("body", ui.Box { w: .Fixed { pt: place.w }, h: .Fixed { pt: place.h }, style: v.style(arrives(ui.Style { bg: .Some(l.sheet), clip_children: true })) }) { mut v =>
+            v.row("head$part", ui.Box { h: .Fixed { pt: TOP_H }, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0 + corner, bottom: 0.0 } }) { mut v =>
+                v.on_click(.Focus(at))
+                v.text_box("t", name, .Hug, .Hug, v.style(ui.Style { font, color: .Some(if s.focus == at { l.ink } else { l.quiet }) }))
+                let small = ui.Font.sized(13.0, TEXT)
+                let room = place.w - 18.0 - v.measure_text(name, font) - 8.0 - 76.0 - corner
+                if room > 60.0 { v.text_box("p", fit(mut v, t.title, small, room), .Hug, .Hug, v.style(ui.Style { font: small, color: .Some(l.faint) })) }
+                v.space()
+                v.row("tools", ui.Box { w: .Hug, align: .Center, gap: TOOL_GAP }) { mut v =>
+                    if s.panes.len() > 1 && s.page == .Threads && s.layout(s.win_w).places.len() == 1 { tool(s, mut v, "next", "columns-2", "Show the next of ${s.panes.len()}", false, l.sheet, .Focus((at + 1) % s.panes.len())) }
+                    tool(s, mut v, "close", "x", if gush.core.kind_of(part) == .Terminal { "Close this side. What runs in it goes on" } else { "Close this side" }, false, l.sheet, .ClosePane(at))
+                }
+            }
+            if gush.core.kind_of(part) == .Terminal { terminal(s, mut v, id, .Shell) } else { changes(s, mut v, id, place.w) }
+        }
+    }
+}
+
+/// The right side says where it went, and brings it back.
+fn is_beside(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
+    let l = s.look
+    let terminal = gush.core.kind_of(s.panes[at]) == .Terminal
+    v.col("away", ui.Box { align: .Start, gap: 12.0, pad: ui.Insets { left: 18.0, top: 10.0, right: 18.0, bottom: 4.0 } }) { mut v =>
+        nothing_here(l, mut v, if terminal { "The terminal is in a split" } else { "The changes are in a split" }, "Closing it there brings it back here.", width - 57.0)
+        button(l, mut v, "back", "Bring it back", false, l.sheet, .ClosePane(at))
+    }
+}

@@ -342,7 +342,7 @@ test "nothing needs a beat when nothing moves" {
 test "pushing after a commit is only done when it's turned on" {
     let s = sample(Look.graphite())
     update(mut s, .FlipCode(true))
-    update(mut s, .Commit)
+    update(mut s, .Commit(0))
     assert s.threads[0].unpushed() == 0
 }
 

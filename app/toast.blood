@@ -133,9 +133,10 @@ priv fn State.toasts_up(s: State, mut v: ui.View<Msg>, w: f32) -> f32 {
     if s.page != .Threads || lay.panel > 0.0 || lay.places.is_empty() { return 16.0 }
     // The last one is at the lower right.
     let last = lay.places[lay.places.len() - 1]
+    if !s.is_chat(last.pane) { return 16.0 }
     let read = read_w(last.w)
     if (last.w - read) / 2.0 >= TOAST_W + 24.0 { return 16.0 }
-    16.0 + line_h(s, mut v, s.threads[s.panes[last.pane]], last.pane, read) + 40.0
+    16.0 + line_h(s, mut v, s.threads[s.thread_on(last.pane)], last.pane, read) + 40.0
 }
 
 pub fn toasts(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {

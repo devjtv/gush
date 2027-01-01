@@ -8,12 +8,12 @@ priv const AGAIN_MS: u64 = 5_000
 /// An answer that takes longer than this isn't coming.
 priv const LOST_MS: u64 = 40_000
 
-pub fn State.shows_changes(s: State) -> bool { s.page == .Threads && s.side_open && s.tab == .Changes && !s.panes.is_empty() }
+pub fn State.shows_changes(s: State) -> bool { s.page == .Threads && s.side_open && s.tab == .Changes && !s.panes.is_empty() && s.beside(.Changes) is .None }
 
 /// How soon to listen for git's answer, if one is on its way. Someone who opens a file is waiting for it.
 pub fn State.git_wait(s: State) -> Option<u64> {
     let wait: Option<u64> = .None
-    for at in s.panes {
+    for at in s.threads_on() {
         let t = s.threads[at]
         if t.changes.any({ f => f.asked }) { return .Some(40) }
         if t.repo.looking || !t.repo.doing.is_empty() { wait = .Some(150) }
@@ -25,13 +25,13 @@ pub fn State.git_wait(s: State) -> Option<u64> {
 pub fn State.look_around(mut s: State) {
     if s.page != .Threads || s.old_on(s.now_on()) { return }
     let open = s.shows_changes()
-    for at in s.panes.clone() {
+    for at in s.threads_on() {
         let r = s.threads[at].repo.clone()
         let since = s.now_ms - std.num.min(s.now_ms, r.asked_ms)
         if r.looking && since > LOST_MS { s.threads[at].repo.looking = false }
         if s.threads[at].repo.looking || !r.doing.is_empty() { continue }
         // A folder that takes long to look at is looked at less often.
-        let again = open && at == s.shown() && since > std.num.max(AGAIN_MS, r.took_ms * 8)
+        let again = (open && at == s.shown() || s.panes.contains(gush.core.part_of(at, .Changes))) && since > std.num.max(AGAIN_MS, r.took_ms * 8)
         if !(r.stale && since > SETTLE_MS) && !again { continue }
         s.threads[at].repo.looking = true
         s.threads[at].repo.stale = false

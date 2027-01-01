@@ -342,6 +342,8 @@ pub enum Msg {
     /// Its tabs come back or, when they're here already, its threads fold away.
     GoProject(u64)
     ClosePane(u64)
+    /// Puts a thread's terminal or changes beside its chat.
+    PutBeside(u64)
     CloseThread(u64)
     /// The agent's own terminal in place of the chat, or back. `sure` also stops what it's doing.
     FlipTerminal { thread: u64, sure: bool }
@@ -389,11 +391,11 @@ pub enum Msg {
     FoldFolder(str)
     Read(str)
     FindFile(str)
-    CommitSays(str)
-    Commit
+    CommitSays { thread: u64, text: str }
+    Commit(u64)
     /// In or out of the next commit.
     FlipFile { thread: u64, path: str }
-    Push
+    Push(u64)
     SetUpSite
     ShowSettings(gush.core.SettingsPage)
     SetColours(gush.core.Colours)
@@ -587,15 +589,28 @@ pub fn State.fresh_root(s: State) -> ui.Id {
     if s.shows_chats() { parts.child("panes").child("new-at").child("box") } else { parts }
 }
 
-pub fn State.shown(s: State) -> u64 { if s.focus < s.panes.len() { s.panes[s.focus] } else { 0 } }
+/// The thread someone is with: the chat in front, or the one whose terminal or changes are.
+pub fn State.shown(s: State) -> u64 { if s.focus < s.panes.len() { s.thread_on(s.focus) } else { 0 } }
+
+/// Whose part `pane` is.
+pub fn State.thread_on(s: State, pane: u64) -> u64 { gush.core.thread_of(s.panes[pane]) }
+
+pub fn State.is_chat(s: State, pane: u64) -> bool { pane < s.panes.len() && gush.core.kind_of(s.panes[pane]) == .Chat }
+
+/// Every thread that has a part on screen, once.
+pub fn State.threads_on(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in s.panes { let t = gush.core.thread_of(p); if !out.contains(t) { out.push(t) } }
+    out
+}
 
 pub fn update(mut s: State, move msg: Msg) {
     s.changed = true
     // Files and the site aren't there yet for real projects.
     if s.live && (msg is .ShowTab(t) && !s.tabs().contains(t) || msg is .OpenTab(o) && !s.tabs().contains(o)) { return }
     if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .Send(_) | .Answer { .. } | .Choose { s.to_end = true }
-    if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .Split(_) | .LandOn { .. } | .GoPart(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Send(_) | .Answer { .. } | .Choose | .ShowPage(_) | .NewIn(_) | .ToggleSearch | .CloseOver | .AskKeys(_) | .Do(_) | .Pick(_) | .PickIn { .. } | .Picked(_) | .Focus(_) | .ChooseModel | .PickModel(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .MakeDefault(_) | .BringBack(_) | .OpenHow(_) | .UseAccount { .. } | .ShowAccounts | .FoldUsage | .NameAccount | .GoOnWith { .. } | .WaitForLimit(_) | .StopWaiting { .. } | .TryAgain(_) { s.to_field = true }
-    if msg is .Draft { .. } | .Write { .. } | .Send(_) | .Open(_) | .OpenInTab(_) | .Split(_) | .LandOn { .. } | .GoPart(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Focus(_) { s.typing = .None; s.shell_waits = false }
+    if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .Split(_) | .LandOn { .. } | .PutBeside(_) | .GoPart(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Send(_) | .Answer { .. } | .Choose | .ShowPage(_) | .NewIn(_) | .ToggleSearch | .CloseOver | .AskKeys(_) | .Do(_) | .Pick(_) | .PickIn { .. } | .Picked(_) | .Focus(_) | .ChooseModel | .PickModel(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .MakeDefault(_) | .BringBack(_) | .OpenHow(_) | .UseAccount { .. } | .ShowAccounts | .FoldUsage | .NameAccount | .GoOnWith { .. } | .WaitForLimit(_) | .StopWaiting { .. } | .TryAgain(_) { s.to_field = true }
+    if msg is .Draft { .. } | .Write { .. } | .Send(_) | .Open(_) | .OpenInTab(_) | .Split(_) | .LandOn { .. } | .PutBeside(_) | .GoPart(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Focus(_) { s.typing = .None; s.shell_waits = false }
     let project = s.site_project()
     let first = s.page == .Welcome
     let msg_ends = msg is .CloseOver
@@ -618,7 +633,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .Split(side) => s.split(side)
         .LandOn { thread, side } => { let _ = s.land_on(thread, s.focus, side) }
         .GoPart(side) => s.go_part(side)
-        .HoldLine { n, held } => s.hold_line(n, held)
+        .HoldLine { n, held } => { s.hold_line(n, held); if !held { s.to_field = true } }
         .MoveLine { n, to } => s.move_line(n, to, s.win_w, s.win_h)
         .CloseOthers(at) => s.close_others(at)
         .ShowThread(at) => { s.menu = ProjectMenu { project: s.threads[at].project, thread: .Some(at) }; s.over = .Project }
@@ -628,7 +643,8 @@ pub fn update(mut s: State, move msg: Msg) {
         .CloseTab(at) => s.close_tab(at)
         .GoProject(at) => if s.moving is .None { if s.show_project(at) { s.projects[at].folded = false } else { s.projects[at].folded = !s.projects[at].folded } }
         .ClosePane(at) => s.close_pane(at)
-        .Focus(at) => { s.focus = at; if s.page == .New { s.page = .Threads; s.to_field = true } }
+        .PutBeside(part) => s.put_beside(part)
+        .Focus(at) => { s.focus = at; s.wait_for_shell(); if s.page == .New { s.page = .Threads; s.to_field = true } }
         .CloseThread(at) => { if s.over == .Project { s.over = .None }; s.close_thread(at) }
         .FlipTerminal { thread, sure } => { s.flip_terminal(thread, sure); s.typing = if s.in_terminal(thread) { .Some(.Agent) } else { .None }; s.to_field = true }
         .TermAsk { thread, kind, ask } => s.term_ask(thread, kind, ask)
@@ -677,7 +693,7 @@ pub fn update(mut s: State, move msg: Msg) {
             s.opened_part = true
             if s.opened.contains((thread, item)) { s.opened.retain({ o => o != (thread, item) }) } else { s.opened.push((thread, item)) }
         }
-        .Review(thread) => { for i in 0..s.panes.len() { if s.panes[i] == thread { s.focus = i } }; s.side_open = true; s.tab = .Changes }
+        .Review(thread) => { for i in 0..s.panes.len() { if s.panes[i] == thread { s.focus = i } }; if !s.go_beside(.Changes) { s.side_open = true; s.tab = .Changes } }
         .JoinKind(k) => s.joining.kind = k
         .JoinHere => { s.show_join = true; s.joining.placing = ""; s.to_field = true }
         // Everything of that computer, in the list.
@@ -688,17 +704,17 @@ pub fn update(mut s: State, move msg: Msg) {
         .HoldSide(on) => s.hold_side(on)
         .ToggleSide => { s.side_open = !s.side_open; s.type_in_shell() }
         .ShowTab(t) => { s.tab = t; s.asking = .None; s.type_in_shell() }
-        .OpenTab(t) => { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
-        .Widen { to, window } => { s.wide = to; s.wide = s.panel_w(window) }
+        .OpenTab(t) => if !s.flips_beside(t) { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
+        .Widen { to, window } => { s.wide = to; s.wide = s.panel_w(window); s.to_field = true }
         .FoldFolder(path) => {
             if s.open_folders.contains(path) { s.open_folders = [f.clone() for f in s.open_folders if f != path] } else { s.open_folders.push(move path) }
         }
         .Read(path) => s.reading = move path
         .FindFile(text) => s.finding = move text
-        .CommitSays(text) => { let id = s.shown(); s.threads[id].commit_says = move text }
+        .CommitSays { thread, text } => s.threads[thread].commit_says = move text
         .FlipFile { thread, path } => s.flip_file(thread, path)
-        .Commit => if s.live { let id = s.shown(); s.commit_live(id) } else { let id = s.shown(); s.threads[id].commit(); if s.settings.push_after_commit { update(mut s, .Push) } }
-        .Push => if s.live { let id = s.shown(); s.push_live(id) } else { let id = s.shown(); for c in mut s.threads[id].commits { c.pushed = true } }
+        .Commit(id) => if s.live { s.commit_live(id) } else { s.threads[id].commit(); if s.settings.push_after_commit { update(mut s, .Push(id)) } }
+        .Push(id) => if s.live { s.push_live(id) } else { for c in mut s.threads[id].commits { c.pushed = true } }
         .SetUpSite => {
             s.projects[project].site.environments.push(gush.core.Environment { name: "production" })
             s.env = 0
@@ -706,9 +722,8 @@ pub fn update(mut s: State, move msg: Msg) {
         }
         .ChangesOf(at) => {
             let same = s.side_open && s.tab == .Changes && s.focus == at
-            s.side_open = !same
-            s.tab = .Changes
             s.focus = at
+            if !s.go_beside(.Changes) { s.side_open = !same; s.tab = .Changes }
         }
         .PickEnv(at) => { s.env = at; s.asking = .None }
         .AskRun(way) => s.asking = .Some(way)
@@ -786,7 +801,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .UseAccount { agent, account } => { s.settings.use_account(agent, account); s.forget_causes(agent); if s.over == .Accounts { s.over = .None } }
         .AccountDo { agent, account, what } => s.account_do(agent, account, what)
         .AccountCalled(text) => if s.renaming is .Some((a, id, _)) { s.renaming = .Some((a, id.clone(), text.clone())) }
-        .NameThread(pane) => if pane < s.panes.len() && s.tab_held is .None { s.focus = pane; let t = s.panes[pane]; s.naming_thread = .Some((s.threads[t].id.clone(), s.threads[t].title.clone())); s.to_field = true }
+        .NameThread(pane) => if s.is_chat(pane) && s.tab_held is .None { s.focus = pane; let t = s.thread_on(pane); s.naming_thread = .Some((s.threads[t].id.clone(), s.threads[t].title.clone())); s.to_field = true }
         .ThreadCalled(text) => if s.naming_thread is .Some((id, _)) { s.naming_thread = .Some((id.clone(), text.clone())) }
         .ThreadNamed(stays) => s.name_thread(stays)
         .Find(what) => s.find_do(what)
@@ -1165,6 +1180,7 @@ pub fn State.field_id(s: State) -> ui.Id {
     match s.page {
         .New => if s.past_find is .Some(_) { s.fresh_root().child("fresh").child("past").child("head").child("q") } else { box_id(s.fresh_root().child("fresh")) }
         .Threads => if s.typing == .Some(.Shell) && s.shell_shown() { parts.child("panel").child("full").child("body").child("${s.tab.title()}${s.shown()}").child("term") }
+        else if s.focus < s.panes.len() && !s.is_chat(s.focus) { s.beside_id() }
         else if !s.panes.is_empty() && s.in_terminal(s.shown()) { parts.child("panes").child("pane${s.focus}").child("body").child("term") }
         else if s.find is .Some(_) { s.find_id() }
         else if s.naming_thread is .Some(_) && s.strip_on() && s.panes.len() == 1 { s.tab_name_id() }
@@ -1232,7 +1248,7 @@ pub fn State.talk_id(s: State, pane: u64) -> ui.Id {
 
 /// What the window has to do after a change, beyond drawing it.
 pub fn follow(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    if s.shell_waits { if s.shell_shown() && s.over == .None { s.to_field = true } else { s.shell_waits = false } }
+    if s.shell_waits { if (s.shell_shown() || s.in_front_shell()) && s.over == .None { s.to_field = true } else { s.shell_waits = false } }
     if std.mem.take(mut s.to_field) { let id = s.field_id(); if !id.is_none() { cmds.focus(id) } }
 }
 

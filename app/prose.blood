@@ -573,7 +573,7 @@ pub fn exact_width(host: u64, text: str, font: ui.Font) -> f32 needs { ui.Window
 pub fn State.learn_widths(mut s: State, host: u64) needs { ui.WindowHost } {
     if !s.shows_chats() { return }
     if s.widths.count > MOST_WIDTHS { s.widths = Widths {} }
-    for pane in s.panes {
+    for pane in s.threads_on() {
         // The window's bar has to know where the name is.
         let called = s.threads[pane].title.clone()
         s.widths.learn(host, called, ui.Font.sized(14.0, TEXT_BOLD))

@@ -1,0 +1,90 @@
+namespace gush
+
+priv fn wide_one() -> State { let s = two_projects(); s.win_w = 1440.0; s.win_h = 900.0; s }
+priv fn shell_of(t: u64) -> u64 { gush.core.part_of(t, .Terminal) }
+priv fn diff_of(t: u64) -> u64 { gush.core.part_of(t, .Changes) }
+
+test "the terminal goes below its chat, and the changes beside it" {
+    let s = wide_one()
+    s.side_open = true
+    s.tab = .Terminal
+    update(mut s, .PutBeside(shell_of(0)))
+    assert s.panes == [0, shell_of(0)] && s.focus == 1 && !s.side_open && s.shown() == 0
+    update(mut s, .PutBeside(diff_of(0)))
+    assert s.panes == [0, shell_of(0), diff_of(0)] && s.layout(1440.0, 900.0).places.len() == 3
+    // It's there already.
+    update(mut s, .PutBeside(shell_of(0)))
+    assert s.panes.len() == 3
+}
+
+test "another thread takes the chat's place, never the terminal's" {
+    let s = wide_one()
+    update(mut s, .PutBeside(shell_of(0)))
+    assert s.focus == 1
+    update(mut s, .Open(1))
+    assert s.panes == [1, shell_of(0)] && s.focus == 0 && s.shown() == 1
+    // Its key goes by the thread in front, and that one's is on the right side.
+    update(mut s, .Do(.Terminal))
+    assert s.side_open && s.tab == .Terminal && s.focus == 0
+}
+
+test "the key for the terminal goes to its part and back to the chat" {
+    let s = wide_one()
+    update(mut s, .PutBeside(shell_of(0)))
+    update(mut s, .Do(.Terminal))
+    assert s.focus == 0 && !s.side_open
+    update(mut s, .Do(.Terminal))
+    assert s.focus == 1 && !s.side_open
+}
+
+test "closing the part leaves the terminal as it is" {
+    let s = wide_one()
+    s.live = true
+    s.terms.push(OpenTerm { thread: 0, kind: .Shell })
+    update(mut s, .PutBeside(shell_of(0)))
+    s.fit_terminals()
+    let asked = s.orders.len()
+    assert s.terms[0].rows > 0 && s.orders[asked - 1] is .Term { ask, .. } && ask is .Open { .. }
+    update(mut s, .ClosePane(1))
+    assert s.panes == [0] && s.terms.len() == 1 && !s.orders.any({ o => o is .Term { ask, .. } && ask is .Close })
+    // By itself in a tab, closing it brings its chat back.
+    update(mut s, .PutBeside(shell_of(0)))
+    update(mut s, .ClosePane(0))
+    assert s.panes == [shell_of(0)] && s.has_head() && s.closes_tab()
+    update(mut s, .Do(.CloseThread))
+    assert s.panes == [0] && !s.threads[0].closed
+}
+
+test "closing a thread takes its terminal and changes along" {
+    let s = wide_one()
+    update(mut s, .PutBeside(shell_of(0)))
+    update(mut s, .LandOn { thread: 1, side: .Right })
+    update(mut s, .CloseThread(0))
+    assert s.panes == [1]
+}
+
+test "a commit in the changes is that thread's, whoever is in front" {
+    let s = wide_one()
+    update(mut s, .PutBeside(diff_of(0)))
+    update(mut s, .Open(1))
+    update(mut s, .CommitSays { thread: 0, text: "Count seats" })
+    assert s.shown() == 1 && s.threads[0].commit_says == "Count seats" && s.threads[1].commit_says.is_empty()
+}
+
+test "a low and narrow window says there's no room" {
+    let s = wide_one()
+    s.win_w = 700.0
+    s.win_h = 480.0
+    assert !s.can_put(.Terminal) && !s.can_put(.Changes)
+    update(mut s, .PutBeside(shell_of(0)))
+    assert s.panes == [0]
+}
+
+test "parts that aren't chats come back after Gush was closed" {
+    let s = wide_one()
+    update(mut s, .PutBeside(shell_of(0)))
+    let kept = s.kept_boards()
+    let next = two_projects()
+    next.take_boards(kept, s.board)
+    assert next.panes == [0, shell_of(0)] && next.focus == 1
+}

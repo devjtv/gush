@@ -75,7 +75,7 @@ fn State.offer_names(mut s: State, typed: Option<u64>) {
     let side = typed ?? (if s.offer is .Some(o) { o.side } else { return })
     let had = s.offer.take()
     if typed is .Some(_) { s.offer_waits = .None }
-    if s.over != .None || !(s.page == .New || s.page == .Threads) || (s.page == .Threads && side >= s.panes.len()) { return }
+    if s.over != .None || !(s.page == .New || s.page == .Threads) || (s.page == .Threads && !s.is_chat(side)) { return }
     let owner = s.owner_of(side)
     if typed is .None && (side != s.focus && s.page == .Threads || !(had is .Some(o) && o.owner == owner)) { return }
     let w = s.writing(side)
@@ -192,7 +192,7 @@ fn State.want_files(mut s: State, owner: u64, again_ms: u64, wanted: bool) {
 /// A message that was left half written can name files too, and they're only known once they're asked for.
 fn State.look_for_files(mut s: State) {
     if s.page == .New { let has = s.fresh.draft.contains("@"); s.want_files(NEW_ONE, FILES_KEEP_MS, has) }
-    if s.page == .Threads { for at in s.panes.clone() { let has = s.threads[at].draft.contains("@"); s.want_files(at, FILES_KEEP_MS, has) } }
+    if s.page == .Threads { for at in s.threads_on() { let has = s.threads[at].draft.contains("@"); s.want_files(at, FILES_KEEP_MS, has) } }
 }
 
 /// A list came in.
@@ -239,7 +239,7 @@ pub fn name_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     let live = s.offer is .Some(_)
     let Some(o) = (if live { s.offer.clone() } else { s.last_offer.clone() }) else { return }
     if !live && seen < 0.01 { return }
-    if !(s.page == .New || s.page == .Threads) || (s.page == .Threads && o.side >= s.panes.len()) { return }
+    if !(s.page == .New || s.page == .Threads) || (s.page == .Threads && !s.is_chat(o.side)) { return }
     let l = s.look
     let new = s.page == .New
     let place = s.box_place(w, h, o.side)
@@ -247,7 +247,7 @@ pub fn name_menu(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     let left = place.x + (place.w - read) / 2.0
     let box_top = place.y + fresh_top(place.h)
     let wide = std.num.min(read, NAMES_W)
-    let line = line_h(s, mut v, if new { s.fresh.clone() } else { s.threads[s.panes[o.side]].clone() }, o.side, read)
+    let line = line_h(s, mut v, if new { s.fresh.clone() } else { s.threads[s.thread_on(o.side)].clone() }, o.side, read)
     let tall = v.spring("names-tall", o.rows.len().to_f32() * (NAME_ROW + 1.0) + 9.0, TOUCH)
     let y = if new { box_top + line + 6.0 } else { place.y + place.h - WRITE_LOW - line - 6.0 - tall }
     if new && y + tall > h - 8.0 { y = box_top - 6.0 - tall }

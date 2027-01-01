@@ -80,6 +80,7 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         // Two presses without moving end without a word, so letting go is seen here.
         if s.side_drag is .Some(_) && (let_go || w.eph.press.is_none()) { ui.dispatch_with(mut w, mut s, .HoldSide(false), draw, on) }
         if s.follow_rail(w) { w.invalidate() }
+        if press_beside(mut s, pressed) { w.invalidate() }
         if follow_tab(w, mut s, pressed, let_go) || follow_carry(w, mut s, pressed, let_go) { w.invalidate() }
         for i in 0..32 { let e = events.get(i); if e.kind == ui.engine.EV_DOWN && (e.mods >> ui.engine.BUTTON_SHIFT) & 3 == 2 { ui.dispatch_with(mut w, mut s, middle_press(w, s), draw, on) } }
         if follow_move(mut w, mut s, mut pressed, let_go) { w.invalidate() }
@@ -142,7 +143,7 @@ fn keep_in_view(mut w: ui.Scene<Msg>, mut s: State, mut talks: Vec<Talk>) {
         for i in 0..s.panes.len() {
             let id = s.talk_id(i)
             let .Some(range) = w.scroll_range_of(id) else { continue }
-            let thread = s.threads[s.panes[i]].id.clone()
+            let thread = s.threads[s.thread_on(i)].id.clone()
             let before: Option<f32> = .None
             let going = false
             let at = w.eph.scroll_of(id)
@@ -180,7 +181,7 @@ fn keep_in_view(mut w: ui.Scene<Msg>, mut s: State, mut talks: Vec<Talk>) {
             // It's on its way there, or following: not away.
             let away = !sent && range.most - w.eph.scroll_of(id) > AWAY && !going && !goes_to_end(before, range.most, at, false)
             let was = s.away.find_index({ a => a.0 == thread })
-            if away && was is .None { s.away.push((thread.clone(), s.threads[s.panes[i]].items.len())); w.invalidate() }
+            if away && was is .None { s.away.push((thread.clone(), s.threads[s.thread_on(i)].items.len())); w.invalidate() }
             if !away && was is .Some(_) { s.away = [a.clone() for a in s.away if a.0 != thread]; w.invalidate() }
             up.push((thread.clone(), std.num.max(0.0, range.most - w.eph.scroll_of(id))))
             let here = w.eph.scroll_of(id)

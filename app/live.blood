@@ -45,7 +45,7 @@ pub fn State.desk(s: State) -> gush.core.Desk {
             permission: t.permission.clone(), at_ms: t.at_ms, seen: t.seen, draft: t.draft.clone(), files: t.files.clone(), closed: t.closed
             on: if t.computer == 0 { "" } else { s.computers[t.computer].name.clone() }
         } for t in s.threads if !s.computers[t.computer].gone]
-        shown: [s.threads[at].id.clone() for at in s.panes], boards: s.kept_boards(), front: s.board.clone()
+        shown: [s.threads[at].id.clone() for at in s.panes if gush.core.kind_of(at) == .Chat], boards: s.kept_boards(), front: s.board.clone()
     }
 }
 
@@ -239,7 +239,7 @@ pub fn State.settle(mut s: State) {
     s.look_for_files()
     s.send_far()
     if s.page != .Threads { s.send_list(); return }
-    for at in s.panes.clone() {
+    for at in s.threads_on() {
         s.follow_thread(at)
         s.threads[at].seen = std.num.max(s.threads[at].seen, s.threads[at].last)
         if s.threads[at].status == .Finished { s.threads[at].status = .Idle }

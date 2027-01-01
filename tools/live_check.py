@@ -10,6 +10,7 @@
         --chat --folders                                                    project folders, closing threads, and the system's folder window
         --chat --list                                                       dragging projects to another place, and sorting them
         --chat --tabs                                                       tabs: opening, going to, dragging, naming and closing them, and still there next time
+        --chat --beside                                                     the terminal and the changes in a place of their own, and back
         --chat --splits                                                     chats beside and below each other: dragging them there, and the lines between them
         --chat --four                                                       what it costs when one chat writes, and when four beside each other do
         --chat --fields                                                     selecting, copying and replacing words in a small text box
@@ -189,6 +190,7 @@ def work():
             elif "--left" in sys.argv: left_over(hwnd, text)
             elif "--four" in sys.argv: four(hwnd, shot, click, text, key)
             elif "--splits" in sys.argv: splits(hwnd, shot, click, drag, text, key)
+            elif "--beside" in sys.argv: beside_chat(hwnd, shot, click, drag, text, key)
             elif "--tabs" in sys.argv: tabs(hwnd, shot, click, drag, text, key)
             elif "--list" in sys.argv: the_list(hwnd, shot, click, drag, key)
             elif "--projects" in sys.argv:
@@ -644,6 +646,34 @@ def terminals(hwnd, shot, click, drag, text, key):
     text("hello again"); key(0x0D, 1.5); hist().count('"Ended"') == 2 or fails.append("the chat didn't go on")
     held(hwnd, 0xC0); time.sleep(3.5); shot("t6-shell"); text("mkdir from-the-shell"); key(0x0D); until(lambda: made("from-the-shell"), 15, "the shell didn't run a command"); shot("t7-shell-ran")
     drag(-440, 60, -300, 60); shot("t8-selected")
+
+def beside_chat(hwnd, shot, click, drag, text, key):
+    """The terminal and the changes leave the right side for a place of their own, by button and by hand, and go back. What runs goes on."""
+    data = os.environ["GUSH_DATA"]; place = os.path.join(data, "ferry"); made = lambda n: os.path.isdir(os.path.join(place, n))
+    def until(good, what, secs=12):
+        t = time.time()
+        while time.time() - t < secs:
+            if good(): return
+            time.sleep(0.1)
+        fails.append(what)
+    def parts():
+        d = json.load(open(os.path.join(data, "desk.json"), encoding="utf-8")); b = (d.get("boards") or [{"tabs": []}])[0]
+        return [[[p.get("kind") or "chat" for p in col["parts"]] for col in t["columns"]] for t in b["tabs"]]
+    def expects(what, want): until(lambda: parts() == want, "%s: %r, not %r" % (what, parts(), want), 4)
+    if chats:
+        time.sleep(2.0); shot("b9-next-time"); expects("next time", [[["chat", "terminal"], ["changes"]]]); click(600, 700, 0.5); text("mkdir next-time"); key(0x0D); until(lambda: made("next-time"), "the terminal in its part didn't come back"); return
+    chats.append(1); subprocess.run(["git", "init", "-q", "-b", "main"], cwd=place); open(os.path.join(place, "tide.txt"), "w").write("high\n")
+    text("hello"); key(0x0D, 2.0); held(hwnd, 0xC0); time.sleep(3.0); text("$tide = 'harbour'; mkdir first"); key(0x0D); until(lambda: made("first"), "the shell didn't run"); shot("b1-right-side")
+    drag(980, 400, 900, 400); time.sleep(0.8); text("mkdir widened"); key(0x0D); until(lambda: made("widened"), "typing stopped after widening the right side"); drag(900, 400, 980, 400); time.sleep(0.8)
+    click(1154, 22, 1.5); shot("b2-moved-out"); expects("the button", [[["chat", "terminal"]]])
+    # It's the same shell, and what's typed goes there at once.
+    text("mkdir $tide"); key(0x0D); until(lambda: made("harbour"), "the same shell didn't go on in its part"); shot("b3-typed")
+    held(hwnd, 0xC0); time.sleep(0.4); text("to the agent"); key(0x0D, 1.6); said = lambda t: any(t in open(os.path.join(r, "history.jsonl"), encoding="utf-8").read() for r, _, n in os.walk(os.path.join(data, "threads")) if "history.jsonl" in n)
+    said("to the agent") or fails.append("the key didn't go back to the chat")
+    # Closed, it's on the right side again and still the same.
+    click(1414, 471, 0.8); shot("b4-closed"); expects("closing it", [[["chat"]]]); held(hwnd, 0xC0); time.sleep(1.0); text("mkdir again-$tide"); key(0x0D); until(lambda: made("again-harbour"), "the shell was gone after closing its part"); shot("b5-right-side-again")
+    drag(1090, 22, 600, 800); time.sleep(0.8); shot("b6-dragged-out"); expects("dragged by its name", [[["chat", "terminal"]]])
+    click(600, 300, 0.4); held(hwnd, 0x44); time.sleep(1.5); shot("b7-changes"); click(1154, 22, 1.0); shot("b8-all-three"); expects("the changes too", [[["chat", "terminal"], ["changes"]]])
 
 def changes(shot, click, text, key):
     place = os.path.join(os.environ["GUSH_DATA"], "ferry"); server = os.path.join(os.environ["GUSH_DATA"], "server.git")

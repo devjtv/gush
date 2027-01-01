@@ -23,13 +23,13 @@ pub fn panel(s: State, mut v: ui.View<Msg>, shown: f32, full: f32) {
         v.row("full", ui.Box { w: .Fixed { pt: full }, h: .Fill }) { mut v =>
             v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: gap })
             v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                tabs(s, mut v)
+                tabs(s, mut v, full)
                 // Another tab, or another thread's: either way it's new, so it fades in.
                 let st = v.style(arrives(ui.Style {}))
                 v.col("${s.tab.title()}${s.shown()}", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
                     match s.tab {
-                        .Changes => changes(s, mut v, full)
-                        .Terminal => if s.panes.is_empty() {} else { terminal(s, mut v, s.shown(), .Shell) }
+                        .Changes => if s.beside(.Changes) is .Some(at) { is_beside(s, mut v, at, full) } else { changes(s, mut v, s.shown(), full) }
+                        .Terminal => if s.panes.is_empty() {} else if s.beside(.Terminal) is .Some(at) { is_beside(s, mut v, at, full) } else { terminal(s, mut v, s.shown(), .Shell) }
                         .Files => files(s, mut v, full)
                         .Site => site_panel(s, mut v, full)
                     }
@@ -39,7 +39,7 @@ pub fn panel(s: State, mut v: ui.View<Msg>, shown: f32, full: f32) {
     }
 }
 
-priv fn tabs(s: State, mut v: ui.View<Msg>) {
+priv fn tabs(s: State, mut v: ui.View<Msg>, full: f32) {
     let l = s.look
     let font = ui.Font.sized(13.5, TEXT_MEDIUM)
     let x: f32 = 18.0
@@ -63,6 +63,9 @@ priv fn tabs(s: State, mut v: ui.View<Msg>) {
                     v.text_box("t", t.title(), .Hug, .Hug, text)
                 }
             }
+            let ends: f32 = 7.0
+            for t in s.tabs() { ends += v.measure_text(t.title(), font) + 22.0 }
+            if s.tab.part() is .Some(kind) && ends + 32.0 + caption_w() + TOGGLE_W + 10.0 <= full && s.can_put(kind) { tool(s, mut v, "out", "columns-2", "Put it beside the chat", false, l.sheet, .PutBeside(gush.core.part_of(s.shown(), kind))) }
         }
     }
 }

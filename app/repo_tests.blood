@@ -79,8 +79,8 @@ test "a commit takes what's picked, once, under the thread's name unless you typ
     s.hear_repo(0, a_look(["a.txt", "b.txt", "new.txt"]))
     update(mut s, .FlipFile { thread: 0, path: "a.txt" })
     s.orders = []
-    update(mut s, .Commit)
-    update(mut s, .Commit)
+    update(mut s, .Commit(0))
+    update(mut s, .Commit(0))
     assert s.orders == [.Repo { thread: s.threads[0].id.clone(), ask: .Commit { says: "Fix the timetable", paths: ["b.txt", "new.txt"], fresh: ["new.txt"] } }]
     s.hear_repo(0, .Committed { problem: "The tests failed." })
     assert s.threads[0].repo.problem == "The tests failed." && s.threads[0].repo.doing.is_empty() && picked(s.threads[0]).len() == 2
@@ -103,7 +103,7 @@ test "an engine from before an update isn't asked, and a lost one says so" {
     s.settle()
     assert looks_asked(s) == 1 && s.git_wait() is .Some(_)
     s.hear_repo(0, a_look(["a.txt"]))
-    update(mut s, .Commit)
+    update(mut s, .Commit(0))
     s.take_news(.Ready { old: false })
     assert s.threads[0].repo.doing.is_empty() && !s.threads[0].repo.problem.is_empty()
 }

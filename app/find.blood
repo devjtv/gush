@@ -43,7 +43,7 @@ fn State.found(s: State, at: u64, what: str) -> Vec<(Place, Place)> {
 }
 
 pub fn State.find_do(mut s: State, what: FindDo) {
-    if s.page != .Threads || s.panes.is_empty() { return }
+    if s.page != .Threads || !s.is_chat(s.focus) { return }
     s.to_field = true
     let id = s.threads[s.shown()].id.clone()
     let had = s.find.clone()
@@ -81,7 +81,7 @@ priv fn State.show_hit(mut s: State, move f: Find) {
 /// Another chat has other words.
 pub fn State.fit_find(mut s: State) {
     let .Some(f) = s.find.clone() else { return }
-    if s.page != .Threads || s.focus >= s.panes.len() || s.threads[s.shown()].id != f.thread || s.in_terminal(s.shown()) { s.find = .None }
+    if s.page != .Threads || !s.is_chat(s.focus) || s.threads[s.shown()].id != f.thread || s.in_terminal(s.shown()) { s.find = .None }
 }
 
 pub fn State.find_id(s: State) -> ui.Id { ui.Id.root().child("window").child("parts").child("panes").child("pane${s.focus}").child("body").child("find").child("box").child("q") }
@@ -90,7 +90,7 @@ pub fn State.find_id(s: State) -> ui.Id { ui.Id.root().child("window").child("pa
 pub fn State.hit_at(s: State, pane: u64, f: Find) -> Option<ui.Id> {
     if f.at >= f.hits.len() { return .None }
     let at = f.hits[f.at].0
-    let parts = parts_of(s.threads[s.panes[pane]].items[at.item])
+    let parts = parts_of(s.threads[s.thread_on(pane)].items[at.item])
     if at.part >= parts.len() { return .None }
     .Some(part_id(s.item_id(pane, at.item), parts[at.part]))
 }

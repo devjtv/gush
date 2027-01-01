@@ -73,6 +73,15 @@ priv fn pose(mut s: State, screen: str) {
             if screen == "thread-menu" { update(mut s, .ShowThread(3)); s.menu.x = 150.0; s.menu.y = 330.0; s.menu.placed = true }
             if screen == "tab-menu" { update(mut s, .ShowTabMenu(1)); s.menu.x = 520.0; s.menu.y = 34.0; s.menu.placed = true }
         }
+        "beside" | "beside-both" | "beside-narrow" | "beside-alone" | "beside-back" => {
+            s.win_w = 1440.0
+            s.win_h = 900.0
+            s.terms.push(sample_shell(0))
+            update(mut s, .PutBeside(gush.core.part_of(0, .Terminal)))
+            if screen == "beside-both" || screen == "beside-back" { update(mut s, .Focus(0)); update(mut s, .PutBeside(gush.core.part_of(0, .Changes))) }
+            if screen == "beside-alone" { update(mut s, .ClosePane(0)) }
+            if screen == "beside-back" { s.side_open = true; s.tab = .Terminal }
+        }
         "split" => { s.panes = [0, 1]; s.focus = 1; s.write_in = .Some(1) }
         "new" => s.page = .New
         "search" => s.over = .Search
@@ -138,8 +147,8 @@ priv fn pose(mut s: State, screen: str) {
         "usage-far" => {
             s.live = true
             s.panes = [s.threads.find_index({ t => t.computer == 1 && t.agent == .Claude }) ?? 0]
-            s.threads[s.panes[0]].computer = 1
-            s.threads[s.panes[0]].agent = .Claude
+            s.threads[s.thread_on(0)].computer = 1
+            s.threads[s.thread_on(0)].agent = .Claude
             s.far[0].ready = true
             s.far[0].accounts = [gush.core.AccountLook { agent: .Claude, signed_in: true, who: "sam@example.com", at_ms: s.now_ms, limits: [gush.core.Limit { span: .Hours, used: 32.0, resets_ms: s.now_ms + 7_200_000 }, gush.core.Limit { span: .Week, used: 41.0, resets_ms: s.now_ms + 200_000_000 }] }]
         }

@@ -106,9 +106,9 @@ fn word_at(text: str, at: u64) -> (u64, u64) {
 }
 
 pub fn State.pick_press(mut s: State, pane: u64, press: ChatPress) {
-    if pane >= s.panes.len() { return }
+    if !s.is_chat(pane) { return }
     s.focus = pane
-    let thread = s.threads[s.panes[pane]].id.clone()
+    let thread = s.threads[s.thread_on(pane)].id.clone()
     let had = s.pick is .Some(p) && p.thread == thread
     if press.extend && had { if s.pick is .Some(p) { s.pick = .Some(Pick { thread, from: p.from, to: p.to, held: true, press: .Some(press) }) } }
     else { s.pick = .Some(Pick { thread, held: true, press: .Some(ChatPress { extend: false, ..press }) }) }
@@ -147,7 +147,7 @@ fn part_id(item: ui.Id, p: Piece) -> ui.Id { let id = item; for k in p.keys { id
 
 /// The place at `x`, `y` in a chat.
 priv fn State.place_under(s: State, w: ui.Scene<Msg>, host: u64, pane: u64, x: f32, y: f32) -> Option<Place> needs { ui.WindowHost } {
-    let items = s.threads[s.panes[pane]].items
+    let items = s.threads[s.thread_on(pane)].items
     if items.is_empty() { return .None }
     let at: Option<u64> = .None
     // Later items are further down, so the last one that begins above it is the one.
@@ -179,7 +179,7 @@ pub fn State.link_under(s: State, w: ui.Scene<Msg>, host: u64, x: f32, y: f32) -
         let .Some(view) = w.rect_of(s.talk_id(pane)) else { continue }
         if x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h { continue }
         let at = s.place_under(w, host, pane, x, y) ?? return ""
-        let parts = parts_of(s.threads[s.panes[pane]].items[at.item])
+        let parts = parts_of(s.threads[s.thread_on(pane)].items[at.item])
         if at.part >= parts.len() { return "" }
         let r = w.rect_of(part_id(s.item_id(pane, at.item), parts[at.part])) ?? return ""
         return parts[at.part].link_under({ t, f => s.widths.of(t, f) ?? exact_width(host, t, f) }, r.w, x - r.x, y - r.y)
@@ -193,7 +193,7 @@ pub fn State.over_text(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     for pane in 0..s.panes.len() {
         let .Some(view) = w.rect_of(s.talk_id(pane)) else { continue }
         if x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h { continue }
-        let items = s.threads[s.panes[pane]].items
+        let items = s.threads[s.thread_on(pane)].items
         for i in 0..items.len() {
             let id = s.item_id(pane, i)
             let .Some(r) = w.rect_of(id) else { continue }
@@ -209,13 +209,13 @@ pub fn follow_pick(mut w: ui.Scene<Msg>, mut s: State, host: u64) -> bool needs 
     let .Some(p) = s.pick else { return false }
     if !p.held && p.press is .None { return false }
     let (thread, press, had) = (p.thread.clone(), p.press, p.to)
-    let pane = s.panes.find_index({ t => s.threads[t].id == thread }) ?? { s.pick = .None; return true }
+    let pane = s.panes.find_index({ t => gush.core.kind_of(t) == .Chat && s.threads[t].id == thread }) ?? { s.pick = .None; return true }
     if press is .Some(d) {
         let .Some(r) = w.rect_of(s.talk_id(pane).child("mid")) else { return false }
         let to = s.place_under(w, host, pane, r.x + d.x, r.y + d.y) ?? return false
         let from = to
         if d.clicks >= 2 {
-            let parts = parts_of(s.threads[s.panes[pane]].items[to.item])
+            let parts = parts_of(s.threads[s.thread_on(pane)].items[to.item])
             if to.part < parts.len() {
                 let whole = parts[to.part].shown()
                 let (a, b): (u64, u64) = if d.clicks == 2 { word_at(whole, to.at) } else { (0, whole.len()) }

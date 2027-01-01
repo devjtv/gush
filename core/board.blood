@@ -1,9 +1,24 @@
 /// What's on screen in a project: tabs, and in each one up to four parts beside and below each other. Only the rules are here. A
-/// chat is known by its number, and those stay the same for as long as the window is open.
+/// part is a chat, or the terminal or the changes of a thread. It's known by one number: the thread's, with what it is on top.
+/// Those stay the same for as long as the window is open.
 namespace gush.core
 
 /// The most parts in one tab.
 pub const MOST_PARTS: u64 = 4
+
+@derive(Copy, Eq, std.Show)
+pub enum PartKind { Chat, Terminal, Changes }
+
+priv const KIND_STEP: u64 = 1_099_511_627_776
+priv const WORDS: [(PartKind, str); 3] = [(.Chat, ""), (.Terminal, "terminal"), (.Changes, "changes")]
+
+/// The number of a thread's terminal, changes or chat. A chat's is the thread's own.
+pub fn part_of(thread: u64, kind: PartKind) -> u64 { thread + (match kind { .Chat => 0, .Terminal => KIND_STEP, .Changes => KIND_STEP * 2 }) }
+
+pub fn kind_of(part: u64) -> PartKind { match part / KIND_STEP { 1 => .Terminal, 2 => .Changes, _ => .Chat } }
+
+/// Whose it is. Numbers that are no thread's, such as the one for a new thread, stay as they are.
+pub fn thread_of(part: u64) -> u64 { if kind_of(part) == .Chat { part } else { part % KIND_STEP } }
 
 @derive(Copy, Eq, std.Show)
 pub struct Pane { pub thread: u64, pub share: u64 = 100 }
@@ -42,8 +57,10 @@ priv fn BoardTab.spot(t: BoardTab, at: u64) -> Option<(u64, u64)> {
     .None
 }
 
-/// Shows a thread in the part someone is in.
+/// Shows a thread in the part someone is in. In a terminal or changes that's the first chat beside it, if there is one.
 pub fn BoardTab.put(mut t: BoardTab, thread: u64) {
+    let all = t.threads()
+    if t.at < all.len() && kind_of(all[t.at]) != .Chat && all.find_index({ p => kind_of(p) == .Chat }) is .Some(i) { t.at = i }
     if t.spot(t.at) is .Some((c, r)) { t.columns[c].parts[r].thread = thread } else { t.columns = [Column { parts: [Pane { thread }] }]; t.at = 0 }
 }
 
@@ -112,12 +129,12 @@ pub fn Board.move_tab(mut b: Board, from: u64, to: u64) {
     b.tabs = [b.tabs[k].clone() for k in next]
 }
 
-/// Takes a thread out of every tab, and closes those that had nothing else.
+/// Takes a thread out of every tab with its terminal and changes, and closes those that had nothing else.
 pub fn Board.forget(mut b: Board, thread: u64) {
     let i = b.tabs.len()
     while i > 0 {
         i -= 1
-        while b.tabs[i].threads().find_index({ t => t == thread }) is .Some(n) { b.tabs[i].take(n) }
+        while b.tabs[i].threads().find_index({ t => thread_of(t) == thread }) is .Some(n) { b.tabs[i].take(n) }
         if b.tabs[i].columns.is_empty() { b.close_tab(i) }
     }
 }
@@ -125,7 +142,7 @@ pub fn Board.forget(mut b: Board, thread: u64) {
 // How it's kept. A thread is written down by its id, since its number is another one next time.
 
 @derive(Eq, std.Show, std.Json)
-pub struct KeptPart { pub thread: str, pub share: u64 = 100 }
+pub struct KeptPart { pub thread: str, pub share: u64 = 100, pub kind: str = "" }
 @derive(Eq, std.Show, std.Json)
 pub struct KeptColumn { pub parts: Vec<KeptPart> = [], pub share: u64 = 100 }
 @derive(Eq, std.Show, std.Json)
@@ -133,11 +150,13 @@ pub struct KeptTab { pub columns: Vec<KeptColumn> = [], pub at: u64 = 0 }
 @derive(Eq, std.Show, std.Json)
 pub struct KeptBoard { pub project: str, pub tabs: Vec<KeptTab> = [], pub at: u64 = 0 }
 
+priv fn word_of(part: u64) -> str { for w in WORDS { if w.0 == kind_of(part) { return w.1.clone() } }; "" }
+
 priv fn name_in(ids: Vec<str>, t: u64) -> str { if t < ids.len() { ids[t].clone() } else { "" } }
 
 /// `ids` says what each number stands for.
 pub fn Board.keep(b: Board, ids: Vec<str>) -> KeptBoard {
-    KeptBoard { project: b.project.clone(), at: b.at, tabs: [KeptTab { at: t.at, columns: [KeptColumn { share: c.share, parts: [KeptPart { thread: name_in(ids, p.thread), share: p.share } for p in c.parts] } for c in t.columns] } for t in b.tabs] }
+    KeptBoard { project: b.project.clone(), at: b.at, tabs: [KeptTab { at: t.at, columns: [KeptColumn { share: c.share, parts: [KeptPart { thread: name_in(ids, thread_of(p.thread)), share: p.share, kind: word_of(p.thread) } for p in c.parts] } for c in t.columns] } for t in b.tabs] }
 }
 
 /// What was kept, without the threads that `find` doesn't know any more. Nothing in it is taken on trust: someone may have changed the file.
@@ -149,7 +168,10 @@ pub fn KeptBoard.board(k: KeptBoard, find: |str| -> Option<u64>) -> Board {
         for c in k.tabs[i].columns {
             let parts: Vec<Pane> = []
             for p in c.parts {
-                let .Some(n) = find(p.thread) else { continue }
+                let .Some(whose) = find(p.thread) else { continue }
+                // One from a newer Gush can be something this one doesn't know.
+                let .Some(w) = WORDS.find_index({ w => w.1 == p.kind }) else { continue }
+                let n = part_of(whose, WORDS[w].0)
                 if seen.contains(n) || seen.len() >= MOST_PARTS { continue }
                 seen.push(n)
                 parts.push(Pane { thread: n, share: std.num.min(p.share, 1_000_000) })

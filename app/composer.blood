@@ -234,7 +234,7 @@ priv fn waiting(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, w
 priv fn question(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, side: u64, width: f32) {
     let l = s.look
     let all: Vec<gush.core.Item> = [i.clone() for i in t.items if i is .Ask { .. }]
-    let thread = if s.page == .New { 0 } else { s.panes[side] }
+    let thread = if s.page == .New { 0 } else { s.thread_on(side) }
     let inner = width - 36.0
     let beside = width >= 540.0
     let title = ""
