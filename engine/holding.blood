@@ -45,8 +45,16 @@ fn holder_for(program: str, data: str) -> gush.link.Contact needs { std.sys.Proc
 /// Starts a program there.
 fn hold_program(program: str, data: str, id: str, p: gush.holder.Program) -> gush.holder.Held needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Unix, std.sys.Poll } fails { Trouble } {
     if !((try std.sys.Fs.stat(std.sys.Fs.resolve(p.folder) ?? "")) is .Ok(info) && info.kind is .Dir) { fail Trouble { why: "the folder ${p.folder} isn't there" } }
-    let contact = holder_for(program, data)?
-    gush.holder.hold(contact, id, p) catch { std.sys.IoError { .. } => fail Trouble { why: "${p.program} didn't start" } }
+    let until = std.sys.Clock.now() + HOLDER_NS
+    loop {
+        let contact = holder_for(program, data)?
+        match move (try gush.holder.hold(contact, id, p)) {
+            .Ok(h) => return move h
+            // One that just died can look alive for a moment. It was never asked anything, so a new one can be.
+            .Err(e) => if !gush.holder.was_nobody(e) || std.sys.Clock.now() > until { fail Trouble { why: "${p.program} didn't start" } }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
 }
 
 /// Carries on with a program an earlier engine left there.

@@ -146,7 +146,7 @@ priv fn past_row(s: State, mut v: ui.View<Msg>, at: u64, r: PastRow, width: f32)
     let from = if r.outside is .Some(_) { "from ${r.agent.title()}" } else { "" }
     let when = past_when(s.now_ms, r.at_ms)
     // The time ends every row at the same place.
-    let when_w: f32 = 66.0
+    let when_w: f32 = 78.0
     // In a narrow window only the title and the time are left.
     let wide = width > 560.0
     let model = if wide { r.model.clone() } else { "" }

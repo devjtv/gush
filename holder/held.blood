@@ -19,6 +19,11 @@ const HELLO_NS: u64 = 15_000_000_000
 
 fn lost() -> std.sys.IoError { std.sys.IoError { kind: .UnexpectedEof, path: "gush-agents" } }
 
+/// Nobody answered there, so nothing was asked either.
+fn nobody() -> std.sys.IoError { std.sys.IoError { kind: .NotFound, path: NOBODY } }
+priv const NOBODY: str = "gush-agents, nobody there"
+pub fn was_nobody(e: std.sys.IoError) -> bool { e.path == NOBODY }
+
 pub fn contact_path(data: str) -> str { gush.link.join(gush.link.private_folder(data), "agents.json") }
 
 /// The holder that says it's there, if one runs.
@@ -38,7 +43,7 @@ priv fn is_held(path: str, data: str) -> bool needs { std.sys.Fs } {
 
 /// Asks the holder for something and gives the connection with its answer.
 priv fn knock(c: gush.link.Contact, ask: Ask) -> (Held, Answer) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let (fd, there) = gush.link.dial(c)?
+    let (fd, there) = gush.link.dial(c) catch { std.sys.IoError { .. } => fail nobody() }
     let .Ok(poller) = (try std.sys.Poll.open()) else { std.sys.Net.close_quiet(move fd); fail lost() }
     let h = Held { id: "", fd: move fd, poller, got: std.bytes.Bytes.new(), said: std.bytes.Bytes.new(), complaints: std.bytes.Bytes.new(), given: 0, taken: false, gone: false }
     let until = std.sys.Clock.now() + HELLO_NS
@@ -48,7 +53,7 @@ priv fn knock(c: gush.link.Contact, ask: Ask) -> (Held, Answer) needs { std.sys.
         if !there {
             let events: Vec<std.sys.PollEvent> = []
             let _ = std.sys.Poll.wait(mut h.poller, mut events, .Some(HELLO_NS))?
-            std.sys.Net.connect_finish(h.fd)?
+            std.sys.Net.connect_finish(h.fd) catch { std.sys.IoError { .. } => fail nobody() }
             std.sys.Poll.modify_fd(mut h.poller, h.fd.borrow(), SOCKET, any)?
         }
         h.send(std.bytes.of_str("${c.key}\n${gush.link.write_line(ask)}\n"), until)?

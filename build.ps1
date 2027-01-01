@@ -71,8 +71,9 @@ if ($Task -eq "checks" -or ($Task -in "all", "test" -and -not $Rest)) {
     }
     finally { Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }
 }
-if ($Task -in "all", "build") { Move-RunningExe out\gush-window.exe; Invoke-Step "build the window" { blood build gush.main -o out/gush-window.exe @Rest }; Move-RunningExe out\gush.exe; Invoke-Step "build gush" { blood build gush.cli.main -o out/gush.exe @Rest } }
+if ($Task -in "all", "build") { Move-RunningExe out\gush-window.exe; Invoke-Step "build the window" { blood build gush.main -o out/gush-window.exe @Rest }; Invoke-Step "mark it as a window" { python tools\window_program.py out\gush-window.exe }; Move-RunningExe out\gush.exe; Invoke-Step "build gush" { blood build gush.cli.main -o out/gush.exe @Rest } }
 if ($Task -eq "pack") {
+    Invoke-Step "see that it opens no terminal" { python tools\window_program.py out\gush-window.exe --check }
     $to = "out\pack\gush-windows-x64"
     if (Test-Path $to) { Remove-Item $to -Recurse -Force }
     New-Item -ItemType Directory -Force "$to\assets" | Out-Null
