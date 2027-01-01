@@ -48,7 +48,8 @@ pub fn run_window(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, draw: |
         if !(kind is .Idle) {
             keep_in_view(mut w, mut s, mut talks)
             // A jump to a part that wasn't drawn: that comes first, so nothing empty is ever shown.
-            if see_blocks(w, mut s) { w.invalidate(); let _ = w.step_host_with(s, mut sh, draw); keep_in_view(mut w, mut s, mut talks); let _ = see_blocks(w, mut s) }
+            let files_moved = see_files(w, mut s)
+            if see_blocks(w, mut s) || files_moved { w.invalidate(); let _ = w.step_host_with(s, mut sh, draw); keep_in_view(mut w, mut s, mut talks); let _ = see_blocks(w, mut s); let _ = see_files(w, mut s) }
         }
         if s.learn_boxes(w, sh.host_handle()) { w.invalidate(); let _ = w.step_host_with(s, mut sh, draw) }
         let active = w.wants_frame()

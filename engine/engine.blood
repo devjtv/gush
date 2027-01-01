@@ -465,7 +465,7 @@ fn Hub.start_with(mut h: Hub, at: u64, left: Option<AgentLeft>) {
 
 fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) needs { std.sys.Fs, std.sys.Clock } {
     let asker = h.conns[conn].asker.clone()
-    if !asker.is_empty() && message is .Shutdown | .HandOver { .. } | .Account { ask: .SignIn { .. } | .Cancel { .. } | .Remove { .. } } {
+    if !asker.is_empty() && message is .Shutdown | .HandOver { .. } | .ReadFile { .. } | .Account { ask: .SignIn { .. } | .Cancel { .. } | .Remove { .. } } {
         h.say(conn, .Problem { thread: "", text: "You're an agent running inside Gush. Only a person can do that." })
         return
     }
@@ -478,7 +478,8 @@ fn Hub.answer<T: Speaks>(mut h: Hub, conn: u64, message: gush.link.ToEngine) nee
         .Models { agent } => h.tell_models(conn, agent, std.sys.Clock.now()),
         .Projects { folders, open, faces } => h.want_projects(conn, ProjectWant { conn, folders: folders.clone(), open: open.clone(), faces: faces.clone() }),
         .Past { folder } => h.want_past<T>(folder),
-        .Files { folder } => h.want_files(conn, folder),
+        .Files { folder, had } => h.want_files(conn, folder, had),
+        .ReadFile { thread, path, had } => h.want_file(conn, thread, path, had),
         .Find { name, address } => h.want_project(conn, .Find { name: name.clone(), address: address.clone(), near: h.near_projects() }),
         .Fetch { name, address, folder } => h.want_project(conn, .Fetch { name: name.clone(), address: address.clone(), folder: folder.clone() }),
         .Skills { agent, folder } => h.want_skills<T>(conn, agent, folder),

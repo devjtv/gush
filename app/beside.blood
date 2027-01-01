@@ -1,21 +1,22 @@
-/// A thread's terminal or its changes as a part of their own, beside or below its chat. Both are on the right side otherwise, and go
+/// A thread's terminal, changes or files as a part of their own, beside or below its chat. They're on the right side otherwise, and go
 /// back there when their part is closed: what runs in a terminal goes on.
 namespace gush
 
-pub fn Tab.part(t: Tab) -> Option<gush.core.PartKind> { match t { .Changes => .Some(.Changes), .Terminal => .Some(.Terminal), _ => .None } }
+pub fn Tab.part(t: Tab) -> Option<gush.core.PartKind> { match t { .Changes => .Some(.Changes), .Terminal => .Some(.Terminal), .Files => .Some(.Files), .Site => .None } }
 
 /// What a part is called.
 pub fn State.part_name(s: State, part: u64) -> str {
-    match gush.core.kind_of(part) { .Chat => s.threads[part].title.clone(), .Terminal => "Terminal", .Changes => "Changes" }
+    match gush.core.kind_of(part) { .Chat => s.threads[part].title.clone(), .Terminal => "Terminal", .Changes => "Changes", .Files => "Files" }
 }
 
 /// The picture of one that isn't a chat.
-fn part_icon(part: u64) -> Option<str> { match gush.core.kind_of(part) { .Chat => .None, .Terminal => .Some("terminal"), .Changes => .Some("file-diff") } }
+fn part_icon(part: u64) -> Option<str> { match gush.core.kind_of(part) { .Chat => .None, .Terminal => .Some("terminal"), .Changes => .Some("file-diff"), .Files => .Some("folder") } }
 
-/// Where the terminal or the changes of the thread in front are on screen, when they have a part there.
-pub fn State.beside(s: State, kind: gush.core.PartKind) -> Option<u64> {
-    if s.panes.is_empty() { return .None }
-    let part = gush.core.part_of(s.shown(), kind)
+/// Where the terminal, the changes or the files of the thread in front are on screen, when they have a part there.
+pub fn State.beside(s: State, kind: gush.core.PartKind) -> Option<u64> { if s.panes.is_empty() { .None } else { s.beside_of(s.shown(), kind) } }
+
+fn State.beside_of(s: State, thread: u64, kind: gush.core.PartKind) -> Option<u64> {
+    let part = gush.core.part_of(thread, kind)
     s.panes.find_index({ p => p == part })
 }
 
@@ -35,7 +36,7 @@ pub fn State.in_front_shell(s: State) -> bool { s.live && s.page == .Threads && 
 /// A terminal that has just come into view takes the keyboard once it's drawn.
 pub fn State.wait_for_shell(mut s: State) { if s.in_front_shell() { s.shell_waits = true; s.to_field = true } }
 
-/// The key for the terminal or the changes goes to their part, and back to the chat. False when they're on the right side.
+/// The key for the terminal, the changes or the files goes to their part, and back to the chat. False when they're on the right side.
 fn State.flips_beside(mut s: State, t: Tab) -> bool {
     let .Some(kind) = t.part() else { return false }
     if s.page != .Threads { return false }
@@ -43,7 +44,7 @@ fn State.flips_beside(mut s: State, t: Tab) -> bool {
     if at == s.focus && s.beside(.Chat) is .Some(_) { s.go_beside(.Chat) } else { s.go_beside(kind) }
 }
 
-/// Which part it goes next to, and at what side: a terminal is best below, and changes beside. None without enough room for that.
+/// Which part it goes next to, and at what side: a terminal is best below, and the others beside. None without enough room for that.
 fn State.place_for(s: State, part: u64) -> Option<(u64, gush.core.Edge)> {
     if s.page != .Threads || s.panes.is_empty() || s.panes.contains(part) { return .None }
     let chat = gush.core.thread_of(part)
@@ -68,7 +69,7 @@ pub fn State.put_beside(mut s: State, part: u64) {
 fn State.beside_lines(s: State, thread: u64) -> Vec<MenuLine> {
     let out: Vec<MenuLine> = []
     if !s.panes.contains(thread) { return out }
-    for t in [Tab.Terminal, .Changes] {
+    for t in [Tab.Terminal, .Changes, .Files] {
         let kind = t.part() ?? continue
         let part = gush.core.part_of(thread, kind)
         if s.place_for(part) is .Some((_, side)) { out.push(MenuLine { does: .PutBeside(part), icon: part_icon(part) ?? "", says: "${t.title()} ${if side == .Below { "below" } else { "beside" }} the chat" }) }
@@ -78,7 +79,7 @@ fn State.beside_lines(s: State, thread: u64) -> Vec<MenuLine> {
 
 fn panel_names_id() -> ui.Id { ui.Id.root().child("window").child("parts").child("panel").child("full").child("body").child("tabs").child("names") }
 
-/// The terminal or the changes, when they're taken by their name on the right side.
+/// The terminal, the changes or the files, when they're taken by their name on the right side.
 fn State.pulled_out(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> Option<u64> {
     if y >= TOP_H || s.panes.is_empty() { return .None }
     for t in s.tabs() {
@@ -95,7 +96,7 @@ pub fn press_beside(mut s: State, pressed: Option<(f32, f32)>) -> bool {
     if s.over != .None || s.page != .Threads { return false }
     for p in s.layout(s.win_w).places {
         if x < p.x + 4.0 || x >= p.x + p.w - 4.0 || y < p.y + 4.0 || y >= p.y + p.h - 4.0 { continue }
-        if p.pane >= s.panes.len() || gush.core.kind_of(s.panes[p.pane]) != .Changes || s.focus == p.pane { return false }
+        if p.pane >= s.panes.len() || !(gush.core.kind_of(s.panes[p.pane]) is .Changes | .Files) || s.focus == p.pane { return false }
         s.focus = p.pane
         s.typing = .None
         return true
@@ -131,7 +132,7 @@ fn beside_part(s: State, mut v: ui.View<Msg>, at: u64, place: Area, corner: f32)
                     tool(s, mut v, "close", "x", if gush.core.kind_of(part) == .Terminal { "Close this side. What runs in it goes on" } else { "Close this side" }, false, l.sheet, .ClosePane(at))
                 }
             }
-            if gush.core.kind_of(part) == .Terminal { terminal(s, mut v, id, .Shell) } else { changes(s, mut v, id, place.w) }
+            match gush.core.kind_of(part) { .Terminal => terminal(s, mut v, id, .Shell), .Files => files(s, mut v, id, place.w), _ => changes(s, mut v, id, place.w) }
         }
     }
 }
@@ -139,9 +140,8 @@ fn beside_part(s: State, mut v: ui.View<Msg>, at: u64, place: Area, corner: f32)
 /// The right side says where it went, and brings it back.
 fn is_beside(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
     let l = s.look
-    let terminal = gush.core.kind_of(s.panes[at]) == .Terminal
     v.col("away", ui.Box { align: .Start, gap: 12.0, pad: ui.Insets { left: 18.0, top: 10.0, right: 18.0, bottom: 4.0 } }) { mut v =>
-        nothing_here(l, mut v, if terminal { "The terminal is in a split" } else { "The changes are in a split" }, "Closing it there brings it back here.", width - 57.0)
+        nothing_here(l, mut v, match gush.core.kind_of(s.panes[at]) { .Terminal => "The terminal is in a split", .Files => "The files are in a split", _ => "The changes are in a split" }, "Closing it there brings it back here.", width - 57.0)
         button(l, mut v, "back", "Bring it back", false, l.sheet, .ClosePane(at))
     }
 }

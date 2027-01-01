@@ -11,6 +11,7 @@
         --chat --list                                                       dragging projects to another place, and sorting them
         --chat --tabs                                                       tabs: opening, going to, dragging, naming and closing them, and still there next time
         --chat --beside                                                     the terminal and the changes in a place of their own, and back
+        --chat --files                                                      looking through a project's files, reading, selecting and copying, and as a part
         --chat --splits                                                     chats beside and below each other: dragging them there, and the lines between them
         --chat --four                                                       what it costs when one chat writes, and when four beside each other do
         --chat --fields                                                     selecting, copying and replacing words in a small text box
@@ -191,6 +192,7 @@ def work():
             elif "--four" in sys.argv: four(hwnd, shot, click, text, key)
             elif "--splits" in sys.argv: splits(hwnd, shot, click, drag, text, key)
             elif "--beside" in sys.argv: beside_chat(hwnd, shot, click, drag, text, key)
+            elif "--files" in sys.argv: the_files(hwnd, shot, click, drag, text, key)
             elif "--tabs" in sys.argv: tabs(hwnd, shot, click, drag, text, key)
             elif "--list" in sys.argv: the_list(hwnd, shot, click, drag, key)
             elif "--projects" in sys.argv:
@@ -574,6 +576,9 @@ def far(shot, click, hover, text, key):
     # Taking a computer out asks first, and the cross is there without looking for it.
     a = shot("j5-before-out"); click(1112, 307, 0.6); hover(700, 700); b = shot("j5-asks-out"); a != b or fails.append("the cross did nothing"); json.load(open(os.path.join(os.environ["GUSH_DATA"], "computers.json"), encoding="utf-8")) or fails.append("it was taken out without asking")
     click(130, 115, 1.2); shot("j6-opened"); text("and from here"); key(0x0D, 2.0); shot("j7-answered"); "you said: and from here" in said() or fails.append("it didn't get there: " + said())
+    # Its files are read over there too.
+    open(os.path.join(os.environ["PRETEND_HOSTS"], "hub", "code", "ferry", "boat.txt"), "w").write("lighthouse keeper\n"); held(hub["window"], 0x45); time.sleep(3.0); shot("j7-files"); click(1200, 103, 2.0); click(1060, 99, 0.05); click(1060, 99, 0.5); shot("j7-file")
+    copy = os.environ["GUSH_COPY_TO"]; held(hub["window"], 0x43); time.sleep(0.5); got = open(copy, encoding="utf-8").read() if os.path.exists(copy) else ""; got == "lighthouse" or fails.append("a file over there: %r" % got); held(hub["window"], 0x45); time.sleep(0.5)
     # Everything in a project's menu works for one that's only over there. Its list is where that's kept.
     click(75, 73, 0.7, True); shot("j7-menu"); click(130, 193, 2.0); shot("j7-letters")
     theirs = json.load(open(os.path.join(hub["env"]["GUSH_DATA"], "list.json"), encoding="utf-8"))["projects"]; [p.get("picture") for p in theirs if p["name"] == "ferry"] == ["letters"] or fails.append("its letters weren't kept there: %r" % theirs)
@@ -665,15 +670,56 @@ def beside_chat(hwnd, shot, click, drag, text, key):
     chats.append(1); subprocess.run(["git", "init", "-q", "-b", "main"], cwd=place); open(os.path.join(place, "tide.txt"), "w").write("high\n")
     text("hello"); key(0x0D, 2.0); held(hwnd, 0xC0); time.sleep(3.0); text("$tide = 'harbour'; mkdir first"); key(0x0D); until(lambda: made("first"), "the shell didn't run"); shot("b1-right-side")
     drag(980, 400, 900, 400); time.sleep(0.8); text("mkdir widened"); key(0x0D); until(lambda: made("widened"), "typing stopped after widening the right side"); drag(900, 400, 980, 400); time.sleep(0.8)
-    click(1154, 22, 1.5); shot("b2-moved-out"); expects("the button", [[["chat", "terminal"]]])
+    click(1207, 22, 1.5); shot("b2-moved-out"); expects("the button", [[["chat", "terminal"]]])
     # It's the same shell, and what's typed goes there at once.
     text("mkdir $tide"); key(0x0D); until(lambda: made("harbour"), "the same shell didn't go on in its part"); shot("b3-typed")
     held(hwnd, 0xC0); time.sleep(0.4); text("to the agent"); key(0x0D, 1.6); said = lambda t: any(t in open(os.path.join(r, "history.jsonl"), encoding="utf-8").read() for r, _, n in os.walk(os.path.join(data, "threads")) if "history.jsonl" in n)
     said("to the agent") or fails.append("the key didn't go back to the chat")
     # Closed, it's on the right side again and still the same.
     click(1414, 471, 0.8); shot("b4-closed"); expects("closing it", [[["chat"]]]); held(hwnd, 0xC0); time.sleep(1.0); text("mkdir again-$tide"); key(0x0D); until(lambda: made("again-harbour"), "the shell was gone after closing its part"); shot("b5-right-side-again")
-    drag(1090, 22, 600, 800); time.sleep(0.8); shot("b6-dragged-out"); expects("dragged by its name", [[["chat", "terminal"]]])
-    click(600, 300, 0.4); held(hwnd, 0x44); time.sleep(1.5); shot("b7-changes"); click(1154, 22, 1.0); shot("b8-all-three"); expects("the changes too", [[["chat", "terminal"], ["changes"]]])
+    drag(1150, 22, 600, 800); time.sleep(0.8); shot("b6-dragged-out"); expects("dragged by its name", [[["chat", "terminal"]]])
+    click(600, 300, 0.4); held(hwnd, 0x44); time.sleep(1.5); shot("b7-changes"); click(1207, 22, 1.0); shot("b8-all-three"); expects("the changes too", [[["chat", "terminal"], ["changes"]]])
+
+def the_files(hwnd, shot, click, drag, text, key):
+    """A project with thousands of files: opening folders, searching, reading, selecting, and staying fresh. Then as a part of its own."""
+    data = os.environ["GUSH_DATA"]; place = os.path.join(data, "ferry"); copy = os.environ["GUSH_COPY_TO"]
+    def put(n, t): os.makedirs(os.path.dirname(os.path.join(place, n)), exist_ok=True); open(os.path.join(place, n), "wb").write(t if isinstance(t, bytes) else t.encode())
+    def copied(wait=0.5):
+        held(hwnd, 0x43); time.sleep(wait); out = open(copy, encoding="utf-8").read() if os.path.exists(copy) else ""; os.path.exists(copy) and os.remove(copy); return out
+    # Only what's under the tabs on the right side counts, since a chat can move by itself.
+    side = lambda d, x0=990, y0=90, y1=880: b"".join(d[(y * 1440 + x0) * 4:(y * 1440 + 1430) * 4] for y in range(y0, y1))
+    def differs(what, a, b): a != b or fails.append(what)
+    def turns(what, was, secs):
+        t = time.time()
+        while time.time() - t < secs:
+            now = side(shot("t-wait"))
+            if now != was: print(what, "after %.1f s" % (time.time() - t)); return now
+            time.sleep(0.5)
+        fails.append(what + ": nothing changed"); return was
+    if chats: time.sleep(2.5); shot("t9-next-time"); return
+    chats.append(1); subprocess.run(["git", "init", "-q", "-b", "main"], cwd=place)
+    put(".gitignore", "secret.txt\n"); put("secret.txt", "harbour"); put("data.bin", b"ab\0cd"); put("src/boats.ts", "// Boats\nexport const seats = 40;\n\tlet left = seats;\n"); put("src/deep/tide.ts", "export const tide = 'high';\n")
+    for i in range(3000): put("many/file%04d.ts" % i, "export const n = %d;\n" % i)
+    put("long.ts", "".join("export const line%d = \"%s\"; // number %d\n" % (i, "tide " * (i % 30), i) for i in range(1, 9001)))
+    png(os.path.join(place, "logo.png"), 300, 200, bytes((40, 120, 220, 255)) * 60000)
+    text("hello"); key(0x0D, 2.0); held(hwnd, 0x45); time.sleep(3.0); a = side(shot("t1-folders"))
+    click(1200, 131, 0.8); b = side(shot("t2-opened")); differs("the folder didn't open", a, b)
+    click(1200, 187, 1.2); c1 = side(shot("t3-read")); differs("the file didn't open", b, c1)
+    # It has the same words as the file, and a tab is four spaces.
+    drag(1036, 100, 1400, 140); shot("t4-selected"); got = copied(); got == "// Boats\nexport const seats = 40;\n    let left = seats;" or fails.append("selected: %r" % got)
+    click(1120, 120, 0.05); click(1120, 120, 0.5); got = copied(); got == "const" or fails.append("a word: %r" % got)
+    click(1412, 61, 0.5); got = open(copy, encoding="utf-8").read() if os.path.exists(copy) else ""; got == os.path.join(place, "src", "boats.ts") or fails.append("the path: %r" % got); os.path.exists(copy) and os.remove(copy)
+    click(1200, 800, 0.5); was = side(shot("t5-before")); put("src/boats.ts", "// Ferries\nexport const seats = 41;\n"); turns("a changed file", was, 9)
+    was = side(shot("t5-changed")); os.remove(os.path.join(place, "src", "boats.ts")); turns("a file that's gone", was, 9); shot("t5-gone")
+    click(1012, 61, 0.8); was = side(shot("t6-back")); put("src/added.ts", "new\n"); turns("a new file in the list", was, 20); shot("t6-added")
+    # Folders shut again, and what can't be read says why.
+    click(1200, 131, 0.9); click(1200, 187, 1.2); shot("t7-not-text"); click(1012, 61, 0.6); click(1200, 215, 2.0); shot("t7-picture"); click(1012, 61, 0.6)
+    click(1200, 243, 2.0); a = side(shot("t8-long")); wheel(hwnd, int(1200 * SC[0]), int(500 * SC[0]), -40); time.sleep(1.0); b = side(shot("t8-scrolled")); differs("the file didn't scroll", a, b); len(set(b[i:i + 3] for i in range(0, len(b), 4))) > 20 or fails.append("nothing is drawn further down")
+    click(1012, 61, 0.6); click(1200, 103, 1.2); wheel(hwnd, int(1200 * SC[0]), int(500 * SC[0]), -60); time.sleep(1.0); shot("t8-many")
+    click(1200, 65, 0.4); text("tide"); time.sleep(0.8); shot("t9-found"); click(1200, 103, 1.2); shot("t9-tide")
+    # Beside the chat, with the same file open.
+    click(1207, 22, 1.5); click(980, 99, 0.05); click(980, 99, 0.5); shot("t10-beside"); got = copied(); got == "const" or fails.append("a word in the part: %r" % got)
+    d = json.load(open(os.path.join(data, "desk.json"), encoding="utf-8")); kinds = [[p.get("kind") or "chat" for p in col["parts"]] for col in d["boards"][0]["tabs"][0]["columns"]]; kinds == [["chat"], ["files"]] or fails.append("the parts are %r" % kinds)
 
 def changes(shot, click, text, key):
     place = os.path.join(os.environ["GUSH_DATA"], "ferry"); server = os.path.join(os.environ["GUSH_DATA"], "server.git")

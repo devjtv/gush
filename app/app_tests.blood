@@ -243,12 +243,12 @@ test "a tab's shortcut opens it, switches to it, and closes it again" {
     assert !s.side_open
 }
 
-test "going to another project doesn't keep the last one's file or site choices" {
+test "going to another project doesn't keep the last one's site choices, and each thread keeps its own file" {
     let s = sample(Look.graphite())
     s.env = 1
-    update(mut s, .Read("db/schema.sql"))
+    update(mut s, .Read { thread: 0, path: "db/schema.sql" })
     update(mut s, .Open(4))
-    assert s.reading == ""
+    assert s.browses[s.browse_of(0) ?? 9].reading == "db/schema.sql" && s.browse_of(4) is .None
     assert s.env == 0
 }
 

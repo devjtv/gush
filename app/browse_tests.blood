@@ -1,0 +1,168 @@
+namespace gush
+
+/// A real project with a thread whose files are on the right side.
+priv fn looking() -> State {
+    let desk = gush.core.Desk { projects: [gush.core.KeptProject { name: "ferry", folder: "/work/ferry" }] }
+    let s = begin(Look.graphite(), desk, gush.core.Computer { name: "This PC", system: .Windows, here: true })
+    s.now_ms = 5_000_000
+    s.win_w = 1440.0
+    s.win_h = 900.0
+    s.page = .New
+    s.fresh.draft = "Fix the timetable"
+    s.obey()
+    update(mut s, .Send(0))
+    s.asks = []
+    s
+}
+
+priv fn lists_asked(s: State) -> u64 { s.asks.filter({ a => a is .Files { .. } }).len() }
+priv fn files_asked(s: State) -> u64 { s.asks.filter({ a => a is .ReadFile { .. } }).len() }
+priv fn came(mut s: State, files: Vec<str>) { s.take_files("", gush.core.FileList { folder: "/work/ferry", files: files.clone(), mark: "m${s.now_ms}" }) }
+priv fn later(mut s: State, ms: u64) { s.now_ms += ms; s.settle() }
+
+test "files are only asked for while they're on screen, and not more often than needed" {
+    let s = looking()
+    later(mut s, 60_000)
+    assert lists_asked(s) == 0 && s.tabs() == [Tab.Changes, .Files, .Terminal]
+    update(mut s, .OpenTab(.Files))
+    s.settle()
+    s.settle()
+    assert lists_asked(s) == 1 && s.files_for(0) is .None
+    later(mut s, 20_000)
+    // The first answer hasn't come yet.
+    assert lists_asked(s) == 1
+    came(mut s, ["src/boat.ts", "readme.md"])
+    assert s.files_for(0) is .Some(_)
+    later(mut s, 40_000 * 8)
+    assert lists_asked(s) == 2
+    assert s.asks[s.asks.len() - 1] is .Files { had, .. } && !had.is_empty()
+    came(mut s, ["src/boat.ts"])
+    later(mut s, 5_000)
+    assert lists_asked(s) == 2
+    // The agent did something.
+    s.files_stale(0)
+    later(mut s, 100)
+    assert lists_asked(s) == 3
+    came(mut s, ["src/boat.ts"])
+    update(mut s, .OpenTab(.Changes))
+    s.files_stale(0)
+    later(mut s, 600_000)
+    assert lists_asked(s) == 3
+}
+
+test "a file is asked for at once, shows its text, and stays fresh" {
+    let s = looking()
+    update(mut s, .OpenTab(.Files))
+    s.settle()
+    came(mut s, ["src/boat.ts"])
+    update(mut s, .Read { thread: 0, path: "src/boat.ts" })
+    s.settle()
+    assert files_asked(s) == 1 && s.page_wait() is .Some(_)
+    let id = s.threads[0].id.clone()
+    // One that was left meanwhile.
+    s.take_file(id, "readme.md", gush.core.FileText { text: "no" })
+    let i = s.browse_of(0) ?? 9
+    assert !s.browses[i].page.known
+    s.hear([.File { thread: id.clone(), path: "src/boat.ts", file: gush.core.FileText { text: "const a = 1;\r\n\tb\n", mark: "1" } }])
+    assert [c.text.clone() for c in s.browses[i].page.lines] == ["const a = 1;", "    b"] && s.page_wait() is .None
+    later(mut s, 6_000)
+    assert files_asked(s) == 2 && s.asks[s.asks.len() - 1] is .ReadFile { had, .. } && had == "1"
+    s.take_file(id, "src/boat.ts", gush.core.FileText { mark: "1", same: true })
+    assert s.browses[i].page.lines.len() == 2
+    s.take_file(id, "src/boat.ts", gush.core.FileText { mark: "2", why: "This file isn't there any more." })
+    assert s.browses[i].page.lines.is_empty() && !s.browses[i].page.why.is_empty()
+    update(mut s, .Read { thread: 0, path: "" })
+    later(mut s, 60_000)
+    assert files_asked(s) == 2
+}
+
+test "an older Gush on another computer is named, and isn't asked" {
+    let s = looking()
+    s.set_computers([gush.link.FarComputer { name: "hub", host: "me@hub" }])
+    s.threads[0].computer = 1
+    s.projects[0].places = [gush.core.FarPlace { on: "hub", folder: "/home/me/ferry" }]
+    update(mut s, .OpenTab(.Files))
+    assert s.no_files(0) is .Some((says, _)) && says.contains("hub can't be reached")
+    s.take_far("hub", .Ready { old: true, level: 23 })
+    s.far[0].asks = []
+    later(mut s, 60_000)
+    assert s.no_files(0) is .Some((says, _)) && says == "hub needs a newer Gush" && !s.far[0].asks.any({ a => a is .Files { .. } | .ReadFile { .. } })
+    s.take_far("hub", .Ready { old: false, level: 24 })
+    later(mut s, 60_000)
+    assert s.no_files(0) is .None && s.far[0].asks.any({ a => a is .Files { folder, .. } && folder == "/home/me/ferry" })
+    s.take_files("hub", gush.core.FileList { folder: "/home/me/ferry", files: ["a.ts"] })
+    update(mut s, .Read { thread: 0, path: "a.ts" })
+    s.settle()
+    assert s.far[0].asks.any({ a => a is .ReadFile { .. } }) && s.full_path(0, "a.ts") == "/home/me/ferry/a.ts"
+}
+
+test "each thread reads its own file, beside each other" {
+    let s = two_projects()
+    s.win_w = 1900.0
+    s.win_h = 900.0
+    update(mut s, .PutBeside(gush.core.part_of(0, .Files)))
+    assert s.panes == [0, gush.core.part_of(0, .Files)] && s.part_name(s.panes[1]) == "Files"
+    update(mut s, .Read { thread: 0, path: "src/booking/seats.ts" })
+    update(mut s, .LandOn { thread: 1, side: .Right })
+    update(mut s, .OpenTab(.Files))
+    update(mut s, .Read { thread: 1, path: "db/schema.sql" })
+    assert s.browses[s.browse_of(0) ?? 9].reading == "src/booking/seats.ts" && s.browses[s.browse_of(1) ?? 9].reading == "db/schema.sql"
+    assert s.shows_files(0) && s.shows_files(1)
+    let next = two_projects()
+    next.take_boards(s.kept_boards(), s.board)
+    assert next.panes.contains(gush.core.part_of(0, .Files))
+}
+
+test "a long line goes on below itself, whatever letters are in it" {
+    let all = code_of("short\n${"ab".repeat(50)}\n${"é".repeat(25)}\n${"船".repeat(8)}\n", "")
+    assert all.len() == 4 && [c.rows(10) for c in all] == [1, 10, 3, 2]
+    assert all[1].part(9, 10) == (90, 100) && all[2].part(1, 10) == (20, 40) && all[2].part(2, 10) == (40, 50) && all[3].part(1, 10) == (15, 24)
+    assert row_line(all, 0, 10) == (0, 0) && row_line(all, 3, 10) == (1, 2) && row_line(all, 11, 10) == (2, 0) && row_line(all, 99, 10) == (3, 1)
+    for c in all { let joined = ""; for r in 0..c.rows(10) { let (a, b) = c.part(r, 10); joined.push(c.text[a..b]) }; assert joined == c.text }
+}
+
+priv fn rows_of(c: CodeLine, cols: u64) -> Vec<str> { [{ let (a, b) = c.part(r, cols); c.text[a..b].clone() } for r in 0..c.rows(cols)] }
+
+test "a long line breaks between words, and its later rows are moved in" {
+    let all = code_of("  // seats left on one sailing\n  a ${"b".repeat(30)}\nné à côté de la mer\n", "")
+    assert rows_of(all[0], 16) == ["  // seats left ", "on one ", "sailing"] && all[0].hang(16) == 4
+    assert rows_of(all[1], 16) == ["  a ${"b".repeat(12)}", "b".repeat(12), "b".repeat(6)]
+    assert rows_of(all[2], 12) == ["né à côté de ", "la mer"] && all[2].hang(12) == 2
+    for c in all { for cols in 12..40 { let joined = ""; for part in rows_of(c, cols) { joined.push(part) }; assert joined == c.text } }
+}
+
+test "what's selected in a file is copied as it is, across lines" {
+    let s = two_projects()
+    update(mut s, .OpenTab(.Files))
+    update(mut s, .Read { thread: 0, path: "src/booking/seats.ts" })
+    s.pick = .Some(Pick { thread: "id0", from: Place { item: 3, at: 6 }, to: Place { item: 1, at: 0 }, file: .Some(0) })
+    assert s.picked_text() == "\n// Seats left on one sailing, counted from the bookings themselves.\nexport"
+    let lines = s.browses[s.browse_of(0) ?? 9].page.lines
+    let p = code_place(lines, 600.0, 7.2, text_x(lines.len()) + 7.2 * 6.0 + 1.0, 10.0 + 20.0 * 3.0 + 4.0, { _, _ => 0.0 })
+    assert p == Place { item: 3, at: 6 }
+    update(mut s, .Read { thread: 0, path: "" })
+    assert s.pick is .None
+}
+
+test "thousands of files and lines only draw what's near" {
+    let s = two_projects()
+    s.win_w = 1440.0
+    s.win_h = 900.0
+    let files = ["f${i}.ts" for i in 0..20_000]
+    s.known_files[0].tree = gush.core.tree_of(files.view_of())
+    s.known_files[0].files = files
+    update(mut s, .OpenTab(.Files))
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(8000, 1440.0, 900.0)
+    defer scene.close()
+    for _ in 0..40 { scene.now_ns += 16_000_000; let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw) }
+    let _ = see_files(scene, mut s)
+    let id = s.files_scroll(s.browses[0])
+    let most = if scene.scroll_range_of(id) is .Some(r) { r.most } else { 0.0 }
+    assert most > 20_000.0 * 27.0 && scene.rect_of(id.child("r-f0.ts")) is .Some(_) && scene.rect_of(id.child("r-f9999.ts")) is .None
+    glide(mut scene, id, most, most, true)
+    assert see_files(scene, mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(id.child("r-f9999.ts")) is .Some(_) && scene.rect_of(id.child("r-f0.ts")) is .None
+}

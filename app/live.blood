@@ -170,8 +170,8 @@ pub fn State.hear(mut s: State, news: Vec<gush.link.FromEngine>) {
             .Entry { entry } => if s.thread_called(entry.thread) is .Some(at) {
                 s.threads[at].hear(entry)
                 // It may have changed something. Reading and searching don't.
-                if entry.what is .Ended { .. } { s.threads[at].repo.stale = true }
-                if entry.what is .StepEnded { step, .. } && step.kind != .Read && step.kind != .Search && step.kind != .Web { s.threads[at].repo.stale = true }
+                let changes = entry.what is .Ended { .. } || entry.what is .StepEnded { step, .. } && step.kind != .Read && step.kind != .Search && step.kind != .Web
+                if changes { s.threads[at].repo.stale = true; s.files_stale(at) }
             }
             .Problem { thread, text, about } => match s.thread_called(thread) {
                 .Some(at) => {
@@ -194,6 +194,7 @@ pub fn State.hear(mut s: State, news: Vec<gush.link.FromEngine>) {
             .Logo { logo } => if s.faces.contains(logo.folder) || s.projects.any({ p => p.folder == logo.folder }) { s.new_logos.push(logo.clone()) }
             .Past { list } => s.take_past(list)
             .Files { list } => s.take_files("", list)
+            .File { thread, path, file } => s.take_file(thread, path, file)
             .Machine { about } => s.machines.insert(s.computers[0].name.clone(), about.clone())
             .Found { name, places, into, .. } => s.found_project(0, name, places, into)
             .Fetched { name, folder, why } => s.fetched_project(0, name, folder, why)
@@ -246,6 +247,7 @@ pub fn State.settle(mut s: State) {
     }
     s.send_list()
     s.look_around()
+    s.look_at_files()
     s.fit_terminals()
 }
 

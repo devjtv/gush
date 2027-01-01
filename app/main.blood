@@ -57,8 +57,12 @@ priv fn pose(mut s: State, screen: str) {
         "shell" => { s.side_open = true; s.tab = .Terminal; s.typing = .Some(.Shell); s.terms.push(sample_shell(0)) }
         "agent-screen" => { s.panes = [4]; s.typing = .Some(.Agent); s.terms.push(sample_screen(4)) }
         "leaving" => { s.panes = [4]; let t = sample_screen(4); t.leaving = true; s.terms.push(move t) }
-        "files" => { s.side_open = true; s.tab = .Files; s.open_folders = ["src", "src/booking", "db"] }
-        "reading" => { s.side_open = true; s.tab = .Files; s.reading = "src/booking/seats.ts" }
+        "files" | "files-find" => {
+            update(mut s, .OpenTab(.Files))
+            for f in ["src", "src/booking", "db"] { update(mut s, .FoldFolder { thread: 0, path: f.clone() }) }
+            if screen == "files-find" { update(mut s, .FindFile { thread: 0, text: "book" }) }
+        }
+        "reading" | "reading-none" => { update(mut s, .OpenTab(.Files)); update(mut s, .Read { thread: 0, path: if screen == "reading" { "src/booking/seats.ts" } else { "src/app.ts" } }) }
         "no-site" => { s.side_open = true; s.tab = .Site; s.panes = [4] }
         "tabs" | "tabs-many" | "tabs-new" | "tabs-split" | "splits" | "split-new" | "split-below" | "split-drag" | "thread-menu" | "tab-menu" => {
             let open: Vec<u64> = if screen == "tabs-many" { [0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4] } else { [0, 1, 4] }
@@ -73,10 +77,15 @@ priv fn pose(mut s: State, screen: str) {
             if screen == "thread-menu" { update(mut s, .ShowThread(3)); s.menu.x = 150.0; s.menu.y = 330.0; s.menu.placed = true }
             if screen == "tab-menu" { update(mut s, .ShowTabMenu(1)); s.menu.x = 520.0; s.menu.y = 34.0; s.menu.placed = true }
         }
-        "beside" | "beside-both" | "beside-narrow" | "beside-alone" | "beside-back" => {
+        "beside" | "beside-both" | "beside-narrow" | "beside-alone" | "beside-back" | "beside-files" => {
             s.win_w = 1440.0
             s.win_h = 900.0
             s.terms.push(sample_shell(0))
+            if screen == "beside-files" {
+                update(mut s, .PutBeside(gush.core.part_of(0, .Files)))
+                update(mut s, .Read { thread: 0, path: "src/booking/seats.ts" })
+                return
+            }
             update(mut s, .PutBeside(gush.core.part_of(0, .Terminal)))
             if screen == "beside-both" || screen == "beside-back" { update(mut s, .Focus(0)); update(mut s, .PutBeside(gush.core.part_of(0, .Changes))) }
             if screen == "beside-alone" { update(mut s, .ClosePane(0)) }
@@ -509,7 +518,7 @@ pub fn main() -> u8 {
                                 if s.swap.arriving is .None { keep(mut s, data); keep_looks(mut s, data) }
                             }
                             let swaps: Option<u64> = if s.live { sooner(s.step_in(host, data), s.step_out(host, data, env)) } else { .None }
-                            let git = sooner(swaps, sooner(sooner(sooner(s.git_wait(), s.names_wait()), s.term_wait()), if shots_wait { .Some(40) } else { .None }))
+                            let git = sooner(swaps, sooner(sooner(sooner(sooner(s.git_wait(), s.page_wait()), s.names_wait()), s.term_wait()), if shots_wait { .Some(40) } else { .None }))
                             follow(mut s, mut cmds)
                             s.draw_logos(host, 2)
                             s.art.tint_agents(host, s.look)

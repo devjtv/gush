@@ -50,7 +50,7 @@ pub fn State.find_do(mut s: State, what: FindDo) {
     match what {
         .Open => {
             // A few selected words are what someone wants to find.
-            let said = if s.pick is .Some(p) && p.thread == id && !p.held { s.picked_text() } else { "" }
+            let said = if s.pick is .Some(p) && p.thread == id && !p.held && p.file is .None { s.picked_text() } else { "" }
             let again = if had is .Some(f) && f.thread == id { f.text.clone() } else { "" }
             s.find = .Some(Find { thread: id, text: "" })
             s.find_text(if said.is_empty() || said.contains("\n") || said.len() > 80 { again } else { said })

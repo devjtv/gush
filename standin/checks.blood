@@ -1293,6 +1293,21 @@ priv fn files(p: Place) -> str needs { Everything } fails { Wrong } {
     std.sys.write_text(gush.link.join(p.work, ".gitignore"), "*.log\nnode_modules\n") catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write .gitignore" } }
     make_sure(listed(mut w, p.work) == [".gitignore", ".hidden/no", "read me.md", "src/deep/boat.ts"], "with git it found ${w.files}")?
     make_sure(listed(mut w, gush.link.join(p.work, "nowhere")).is_empty(), "it found files in no folder")?
+    // One that git knows and that's gone from the disk isn't there.
+    let add = std.sys.command("git")
+    add.args = ["add", "-A"]
+    add.cwd = p.work.clone()
+    make_sure((try std.sys.run_bytes(add, 65536)).is_ok(), "git add didn't run")?
+    std.sys.Fs.remove(gush.link.join(p.work, ".hidden/no")) catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't remove a file" } }
+    make_sure(listed(mut w, p.work) == [".gitignore", "read me.md", "src/deep/boat.ts"], "with one gone it found ${w.files}")?
+    let mark = w.files[0].mark.clone()
+    make_sure(listed(mut w, gush.link.join(p.work, "src")) == ["deep/boat.ts"] && w.files[0].inside == "src/", "in a folder of the project it found ${w.files}")?
+    w.files = []
+    w.client.ask(.Files { folder: p.work.clone(), had: mark })
+    let same = std.sys.Clock.now() + 15 * SECOND
+    while w.files.is_empty() && std.sys.Clock.now() < same { w.look(SECOND / 50) }
+    make_sure(w.files.len() == 1 && w.files[0].same && w.files[0].files.is_empty(), "the same list came again: ${w.files}")?
+    reads(p, mut w)?
     // What the computer looks like. A made-up icon and something that isn't a picture change nothing.
     for ask in [gush.core.ComputerAsk.Show, .Picture { data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGM8YWPDAANMcBZeDgBAEAFIQjWJLAAAAABJRU5ErkJggg==" }, .Icon { name: "pc-rack" }, .Icon { name: "teapot" }, .Picture { data: "aGVsbG8gdGhlcmU=" }, .Show, .Name { name: "  Desk by   the window " }] { w.client.ask(.Computer { ask: ask.clone() }) }
     let looked = std.sys.Clock.now() + 5 * SECOND
@@ -1313,6 +1328,37 @@ priv fn files(p: Place) -> str needs { Everything } fails { Wrong } {
         make_sure(got == want, "${a.title()} has: $got")?
     }
     ""
+}
+
+/// Reading one, with a real link to a folder outside the project.
+priv fn reads(p: Place, mut w: Window) needs { Everything } fails { Wrong } {
+    let away = gush.link.join(p.data, "away")
+    try {
+        std.sys.Fs.make_dir_all(away)?
+        std.sys.write_text(gush.link.join(away, "key.txt"), "harbour")?
+    } catch { std.sys.IoError { .. } => fail Wrong { what: "couldn't write the files" } }
+    let link = std.sys.command(if std.os.target() is .Windows { "cmd.exe" } else { "ln" })
+    // A junction needs no administrator.
+    link.args = if std.os.target() is .Windows { ["/c", "mklink", "/J", "out", away.clone()] } else { ["-s", away.clone(), "out"] }
+    link.cwd = p.work.clone()
+    make_sure((try std.sys.run_bytes(link, 65536)).is_ok(), "the link couldn't be made")?
+    make_sure(std.sys.Fs.exists(gush.link.join(p.work, "out/key.txt")) ?? false, "the link wasn't made")?
+    w.client.order(.Open(setup(p, "reader")))
+    let good = read_there(mut w, "reader", "src/deep/boat.ts", "")
+    make_sure(good.text == "x" && good.why.is_empty(), "it read $good")?
+    make_sure(read_there(mut w, "reader", "src/deep/boat.ts", good.mark).same, "the same file came again")?
+    for path in ["out/key.txt", "../away/key.txt", gush.link.join(away, "key.txt"), "src/deep/gone.ts", "src"] {
+        let no = read_there(mut w, "reader", path, "")
+        make_sure(no.text.is_empty() && !no.why.is_empty() && no.why != "nothing came", "$path gave $no")?
+    }
+    make_sure(read_there(mut w, "nobody", "src/deep/boat.ts", "").why.contains("doesn't know"), "it read for a thread that isn't there")?
+}
+
+priv fn read_there(mut w: Window, thread: str, path: str, had: str) -> gush.core.FileText needs { Everything } {
+    w.client.ask(.ReadFile { thread: thread.clone(), path: path.clone(), had: had.clone() })
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while std.sys.Clock.now() < until { for m in w.client.wait(SECOND / 50) { if m is .File { path: theirs, file, .. } && theirs == path { return file.clone() } } }
+    gush.core.FileText { why: "nothing came" }
 }
 
 priv fn listed(mut w: Window, folder: str) -> Vec<str> needs { Everything } {

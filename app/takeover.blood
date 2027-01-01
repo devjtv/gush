@@ -49,6 +49,10 @@ pub struct ShownTerm { pub thread: str, pub agent: bool, pub shown: bool, pub ty
 @derive(Eq, std.Show, std.Json)
 pub struct InChat { pub thread: str, pub n: i64 }
 
+/// What's open in the files of a thread.
+@derive(Eq, std.Show, std.Json)
+pub struct Browsed { pub thread: str, pub reading: str = "", pub open: Vec<str> = [] }
+
 /// Everything on screen that isn't kept anywhere else.
 @derive(Eq, std.Show, std.Json)
 pub struct OnScreen {
@@ -64,8 +68,7 @@ pub struct OnScreen {
     pub tab: u64 = 0
     /// In hundredths of a point.
     pub wide: i64 = 0
-    pub reading: str = ""
-    pub open_folders: Vec<str> = []
+    pub browsed: Vec<Browsed> = []
     pub unsent: Vec<Unsent> = []
     pub fresh: Option<NewThread> = .None
     pub terms: Vec<ShownTerm> = []
@@ -155,8 +158,8 @@ priv fn cents(x: f32) -> i64 { (x * 100.0).to_i64() }
 pub fn State.on_screen(s: State) -> OnScreen {
     let o = OnScreen {
         page: match s.page { .New => "new", .Settings => "settings", .Computers => "computers", _ => "threads" }
-        settings_page: s.settings_page.title(), shown: [s.threads[i].id.clone() for i in s.panes if gush.core.kind_of(i) == .Chat], focus: s.focus, boards: s.kept_boards(), front: s.board.clone(), fresh_tab: s.fresh_tab, side_open: s.side_open, wide: cents(s.wide), reading: s.reading.clone()
-        open_folders: s.open_folders.clone(), list_down: cents(s.swap.list_down), settings_down: cents(s.swap.settings_down), open_row: s.open_row.clone(), write_in: s.write_in, up: [InChat { thread: x.0.clone(), n: cents(x.1) } for x in s.swap.up]
+        settings_page: s.settings_page.title(), shown: [s.threads[i].id.clone() for i in s.panes if gush.core.kind_of(i) == .Chat], focus: s.focus, boards: s.kept_boards(), front: s.board.clone(), fresh_tab: s.fresh_tab, side_open: s.side_open, wide: cents(s.wide), browsed: [Browsed { thread: s.threads[b.thread].id.clone(), reading: b.reading.clone(), open: b.open.clone() } for b in s.browses]
+        list_down: cents(s.swap.list_down), settings_down: cents(s.swap.settings_down), open_row: s.open_row.clone(), write_in: s.write_in, up: [InChat { thread: x.0.clone(), n: cents(x.1) } for x in s.swap.up]
         opened: [InChat { thread: s.threads[x.0].id.clone(), n: x.1.to_i64() } for x in s.opened if x.0 < s.threads.len()]
         terms: [ShownTerm { thread: s.threads[t.thread].id.clone(), agent: t.kind == .Agent, shown: t.shown, typing: s.typing == .Some(t.kind) && s.threads[t.thread].id == s.threads[s.shown()].id } for t in s.terms if t.over is .None]
     }
@@ -200,8 +203,7 @@ pub fn State.carry_on(mut s: State, o: OnScreen) {
     s.side_open = o.side_open
     if o.tab < TABS.len && s.tabs().contains(TABS[o.tab]) { s.tab = TABS[o.tab] }
     if o.wide > 0 { s.wide = o.wide.to_f32() / 100.0 }
-    s.reading = o.reading.clone()
-    s.open_folders = o.open_folders.clone()
+    for b in o.browsed { if s.thread_called(b.thread) is .Some(at) { let i = s.browse_in(at); s.browses[i].open = b.open.clone(); s.browses[i].reading = b.reading.clone() } }
     for i in 0..s.threads.len() { s.threads[i].draft = ""; s.threads[i].files = [] }
     for u in o.unsent {
         let at = s.thread_called(u.thread) ?? continue

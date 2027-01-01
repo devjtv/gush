@@ -1,30 +1,58 @@
 namespace gush.core
 
-priv fn some() -> Vec<str> { ["src/pay/refund.ts", "readme.md", "src/app.ts", "db/schema.sql", "src/pay/card.ts"] }
+priv fn some() -> Vec<str> { ["src/pay/refund.ts", "readme.md", "src/app.ts", "db/schema.sql", "src/pay/card.ts", "Makefile", "boats/"] }
 
-test "folders come first, in order, and stay closed until opened" {
-    let rows = file_rows(some().view_of(), [], "")
-    assert [r.name.clone() for r in rows] == ["db", "src", "readme.md"]
-    assert !rows[0].open
+test "a tree has each folder once, in order, with its own files" {
+    let t = tree_of(some().view_of())
+    assert [t.all[i].name.clone() for i in t.all[0].folders] == ["db", "src"]
+    assert t.all[0].files == ["Makefile", "readme.md"]
+    let src = t.all[t.all[0].folders[1]].clone()
+    assert src.path == "src" && src.files == ["src/app.ts"] && src.folders.len() == 1
+    assert t.all[src.folders[0]].path == "src/pay" && t.all[src.folders[0]].files == ["src/pay/card.ts", "src/pay/refund.ts"]
+    assert tree_of([]).all.len() == 1
 }
 
-test "an open folder shows what's in it, one step further in" {
-    let open: Vec<str> = ["src", "src/pay"]
-    let rows = file_rows(some().view_of(), open.view_of(), "")
-    assert [r.path.clone() for r in rows] == ["db", "src", "src/pay", "src/pay/card.ts", "src/pay/refund.ts", "src/app.ts", "readme.md"]
-    assert rows[3].depth == 2
+test "only what's in open folders counts as rows" {
+    let t = tree_of(some().view_of())
+    assert t.rows_in(0, []) == 4
+    assert t.rows_in(0, ["src"]) == 6
+    assert t.rows_in(0, ["src", "src/pay"]) == 8
+    // Shut, with an open one inside.
+    assert t.rows_in(0, ["src/pay"]) == 4
 }
 
-test "finding looks in every folder and ignores capitals" {
-    let rows = file_rows(some().view_of(), [], "CARD")
-    assert rows.len() == 1
-    assert rows[0].path == "src/pay/card.ts"
-    assert folder_of(rows[0].path) == "src/pay/"
-    assert folder_of("readme.md") == ""
+test "finding looks in every folder, ignores capitals, and puts names first" {
+    assert files_with(some().view_of(), "CARD") == ["src/pay/card.ts"]
+    assert files_with(["app/one.ts", "one/app.ts", "two.ts"], "app") == ["one/app.ts", "app/one.ts"]
+    assert files_with(some().view_of(), "pay\\ref") == ["src/pay/refund.ts"]
+    assert files_with(some().view_of(), "  ").is_empty()
+    assert folder_of("src/pay/card.ts") == "src/pay/" && folder_of("readme.md") == "" && last_part("readme.md") == "readme.md"
 }
 
-test "a folder's own rows can be asked for alone" {
-    let rows = rows_inside(some().view_of(), [], "src/pay/", 2)
-    assert [r.name.clone() for r in rows] == ["card.ts", "refund.ts"]
-    assert rows[0].depth == 2
+test "thousands of files make a tree and a search in no time" {
+    let all: Vec<str> = []
+    for i in 0..20_000 { all.push("part${i / 400}/deep${i / 40}/file$i.ts") }
+    let t = tree_of(all.view_of())
+    assert t.all.len() == 551 && t.rows_in(0, []) == 50
+    assert files_with(all.view_of(), "file").len() == MOST_MATCHES
+}
+
+test "only paths inside the folder can be read" {
+    for w in [true, false] {
+        for p in ["readme.md", "src/a b.ts", ".github/x.yml", "..a/b", "a..b", "console.log", "com10.txt"] { assert stays_inside(p, w) }
+        for p in ["", "/etc/hosts", "../x", "a/../../x", "a/..", "./a", "a//b", "a/", "a\nb", "a\u{0}"] { assert !stays_inside(p, w) }
+    }
+    for p in ["C:/x", "c:x", "a\\..\\..\\x", "\\\\server\\x", "a/.. /x", "a/... /b", "a.txt:hidden", "nul", "a/NUL.txt", "com1", "src/aux.c", "x."] { assert !stays_inside(p, true) }
+    // Those are ordinary names everywhere else.
+    assert stays_inside("a:b", false) && stays_inside("aux.c", false)
+}
+
+test "a list's mark changes with what's in it" {
+    assert mark_of(["a", "b"], false) == mark_of(["a", "b"], false)
+    for other in [["ab", ""], ["a", "c"], ["b", "a"]] { assert mark_of(other, false) != mark_of(["a", "b"], false) }
+    assert mark_of(["a", "b"], true) != mark_of(["a", "b"], false)
+}
+
+test "a file's language comes from its name" {
+    assert language_of("src/app.TS") == "ts" && language_of("x/Dockerfile") == "shell" && language_of("LICENSE") == "" && language_of("main.go") == "generic"
 }

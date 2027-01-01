@@ -1,5 +1,5 @@
 /// What's on screen in a project: tabs, and in each one up to four parts beside and below each other. Only the rules are here. A
-/// part is a chat, or the terminal or the changes of a thread. It's known by one number: the thread's, with what it is on top.
+/// part is a chat, or the terminal, the changes or the files of a thread. It's known by one number: the thread's, with what it is on top.
 /// Those stay the same for as long as the window is open.
 namespace gush.core
 
@@ -7,15 +7,15 @@ namespace gush.core
 pub const MOST_PARTS: u64 = 4
 
 @derive(Copy, Eq, std.Show)
-pub enum PartKind { Chat, Terminal, Changes }
+pub enum PartKind { Chat, Terminal, Changes, Files }
 
 priv const KIND_STEP: u64 = 1_099_511_627_776
-priv const WORDS: [(PartKind, str); 3] = [(.Chat, ""), (.Terminal, "terminal"), (.Changes, "changes")]
+priv const WORDS: [(PartKind, str); 4] = [(.Chat, ""), (.Terminal, "terminal"), (.Changes, "changes"), (.Files, "files")]
 
-/// The number of a thread's terminal, changes or chat. A chat's is the thread's own.
-pub fn part_of(thread: u64, kind: PartKind) -> u64 { thread + (match kind { .Chat => 0, .Terminal => KIND_STEP, .Changes => KIND_STEP * 2 }) }
+/// The number of a thread's terminal, changes, files or chat. A chat's is the thread's own.
+pub fn part_of(thread: u64, kind: PartKind) -> u64 { thread + (match kind { .Chat => 0, .Terminal => KIND_STEP, .Changes => KIND_STEP * 2, .Files => KIND_STEP * 3 }) }
 
-pub fn kind_of(part: u64) -> PartKind { match part / KIND_STEP { 1 => .Terminal, 2 => .Changes, _ => .Chat } }
+pub fn kind_of(part: u64) -> PartKind { match part / KIND_STEP { 1 => .Terminal, 2 => .Changes, 3 => .Files, _ => .Chat } }
 
 /// Whose it is. Numbers that are no thread's, such as the one for a new thread, stay as they are.
 pub fn thread_of(part: u64) -> u64 { if kind_of(part) == .Chat { part } else { part % KIND_STEP } }
@@ -57,7 +57,7 @@ priv fn BoardTab.spot(t: BoardTab, at: u64) -> Option<(u64, u64)> {
     .None
 }
 
-/// Shows a thread in the part someone is in. In a terminal or changes that's the first chat beside it, if there is one.
+/// Shows a thread in the part someone is in. In anything but a chat that's the first chat beside it, if there is one.
 pub fn BoardTab.put(mut t: BoardTab, thread: u64) {
     let all = t.threads()
     if t.at < all.len() && kind_of(all[t.at]) != .Chat && all.find_index({ p => kind_of(p) == .Chat }) is .Some(i) { t.at = i }
@@ -129,7 +129,7 @@ pub fn Board.move_tab(mut b: Board, from: u64, to: u64) {
     b.tabs = [b.tabs[k].clone() for k in next]
 }
 
-/// Takes a thread out of every tab with its terminal and changes, and closes those that had nothing else.
+/// Takes a thread out of every tab with everything that's beside it, and closes those that had nothing else.
 pub fn Board.forget(mut b: Board, thread: u64) {
     let i = b.tabs.len()
     while i > 0 {

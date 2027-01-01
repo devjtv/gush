@@ -1,0 +1,224 @@
+/// Reading one file: its text in colours with numbers, or its picture. Only the lines near the view are drawn. What's selected in it
+/// is kept in `State.pick` like in a chat, with a line of the file as the item.
+namespace gush
+
+const CODE_ROW: f32 = 20.0
+/// Above the first line, and after the last.
+priv const CODE_TOP: f32 = 10.0
+/// At both sides of what scrolls.
+priv const CODE_SIDE: f32 = 10.0
+
+priv fn code_font() -> ui.Font { ui.Font.sized(12.0, CODE) }
+
+/// Where the text begins: after the widest number.
+fn text_x(lines: u64) -> f32 { std.num.max(30.0, "$lines".len().to_f32() * 7.0) + 20.0 }
+
+/// How many letters fit beside each other. It's never so few that a small window takes for ever.
+fn letters_in(wide: f32, lines: u64, cell: f32) -> u64 { std.num.max(12, (std.num.max(0.0, wide - text_x(lines) - 10.0) / std.num.max(1.0, cell)).to_u64()) }
+
+fn reading(s: State, mut v: ui.View<Msg>, at: u64, width: f32) {
+    let l = s.look
+    let b = s.browses[at]
+    let p = b.page
+    let base = gush.core.last_part(b.reading)
+    let path = s.full_path(b.thread, b.reading)
+    let medium = ui.Font.sized(13.0, TEXT_MEDIUM)
+    let small = ui.Font.sized(12.5, TEXT)
+    let name = fit(mut v, base, medium, width - 110.0)
+    let room = width - 122.0 - v.measure_text(name, medium)
+    v.row("file", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 4.0 } }) { mut v =>
+        tool(s, mut v, "back", "arrow-left", "Back to the files", false, l.sheet, .Read { thread: b.thread, path: "" })
+        v.text_box("n", name, .Hug, .Hug, v.style(ink(13.0, TEXT_MEDIUM, l.ink)))
+        if room > 40.0 { v.text_box("d", fit(mut v, gush.core.folder_of(b.reading), small, room), .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+        v.space()
+        let done = s.just_copied == path
+        tool(s, mut v, "copy", if done { "check" } else { "copy" }, if done { "Copied" } else { "Copy the path" }, false, l.sheet, .CopyText(path))
+    }
+    v.scroll("text${b.turn}", ui.Box { h: .Fill, pad: ui.Insets { left: CODE_SIDE, top: 0.0, right: CODE_SIDE, bottom: 16.0 } }) { mut v =>
+        if !p.known { return }
+        let bad = !p.picture.is_empty() && s.shots.no_good(p.picture)
+        if !p.why.is_empty() || p.picture.is_empty() && p.lines.is_empty() || bad {
+            v.col("none", ui.Box { style: v.style(arrives(ui.Style {})), pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                nothing_here(l, mut v, if p.why.is_empty() && !bad { "This file is empty" } else { "Nothing to show" }, if bad { "Gush can't show this picture." } else { p.why }, width - 57.0)
+            }
+        } else if p.picture.is_empty() { source(s, mut v, at, width - CODE_SIDE * 2.0) }
+        else { page_picture(s, mut v, b, width - CODE_SIDE * 2.0 - 12.0) }
+    }
+}
+
+priv fn page_picture(s: State, mut v: ui.View<Msg>, b: Browse, wide: f32) {
+    let shot = s.page_shot(b)
+    let (pw, ph) = shot.size ?? return
+    // Never larger than it is.
+    let (w, h) = gush.core.fitted(pw.to_f32(), ph.to_f32(), wide, 4000.0)
+    let small = "$pw × $ph"
+    v.col("picture", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+        v.row("frame", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { radius: 8.0, clip_children: true, bg: .Some(s.look.tint(s.look.sheet, 0.05)) }) }) { mut v =>
+            v.on_click(.View { all: [shot.clone()], at: 0 })
+            v.describe_label("Open ${shot.label}")
+            shot_image(s, mut v, shot.key, w, h)
+        }
+        v.text_box("size", small, .Hug, .Hug, v.style(ink(12.5, TEXT, s.look.faint)))
+    }
+}
+
+priv fn source(s: State, mut v: ui.View<Msg>, at: u64, wide: f32) {
+    let l = s.look
+    let b = s.browses[at]
+    let lines = b.page.lines
+    let font = code_font()
+    let cell = v.measure_text("0000000000", font) / 10.0
+    let cols = letters_in(wide, lines.len(), cell)
+    let x = text_x(lines.len())
+    let (from, upto) = s.near(b)
+    let rows: u64 = 0
+    for c in lines { rows += c.rows(cols) }
+    let marks = s.code_marks(b.thread)
+    // A part without a message box has nothing else that hears the keys.
+    if marks is .Some(_) { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyCode) }
+    let box = v.style(arrives(ui.Style { bg: .Some(l.tint(l.sheet, 0.035)), radius: 8.0, clip_children: true }))
+    v.stack("lines", ui.Box { h: .Fixed { pt: rows.to_f32() * CODE_ROW + CODE_TOP * 2.0 }, style: box }) { mut v =>
+        let row: u64 = 0
+        for i in 0..lines.len() {
+            let n = lines[i].rows(cols)
+            let y = CODE_TOP + row.to_f32() * CODE_ROW
+            row += n
+            if y + n.to_f32() * CODE_ROW < from { continue }
+            if y > upto { break }
+            if y + CODE_ROW >= from { let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect.new(8.0, y + 1.0, x - 20.0, CODE_ROW), color: l.faint, font: ui.Font.aligned(11.0, CODE, .Right) }) }
+            let marked: Option<(u64, u64)> = if marks is .Some((a, z)) { Marks { on: true, item: i, from: a, upto: z }.of(0, lines[i].text.len()) } else { .None }
+            // An empty line in the middle of it shows too.
+            if marks is .Some((a, z)) && lines[i].text.is_empty() && i >= a.item && i < z.item { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, y, 5.0, CODE_ROW), fill: l.tint(l.raised, 0.22) }) }
+            for r in 0..n {
+                let top = y + r.to_f32() * CODE_ROW
+                if top + CODE_ROW < from { continue }
+                if top > upto { break }
+                line_row(l, mut v, lines[i], r, cols, if r == 0 { x } else { x + lines[i].hang(cols).to_f32() * cell }, top, cell, marked)
+            }
+        }
+        v.describe_label("The text of ${b.reading}")
+    }
+    // This goes to what was closed last.
+    code_picks(mut v, b.thread)
+}
+
+/// One row of a line, with its part of what's selected.
+priv fn line_row(l: Look, mut v: ui.View<Msg>, c: CodeLine, row: u64, cols: u64, x: f32, y: f32, cell: f32, marked: Option<(u64, u64)>) {
+    let font = code_font()
+    let (from, upto) = c.part(row, cols)
+    if upto <= from { return }
+    if marked is .Some((a, b)) && a < upto && b > from {
+        let first = std.num.max(a, from)
+        let last = std.num.min(b, upto)
+        let left = if c.spacing == .Loose { v.measure_text(c.text[from..first].clone(), font) } else { c.cells_in(from, first).to_f32() * cell }
+        let wide = if c.spacing == .Loose { v.measure_text(c.text[first..last].clone(), font) } else { c.cells_in(first, last).to_f32() * cell }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + left - 1.0, y, wide + 2.0, CODE_ROW), fill: l.tint(l.raised, 0.22), radius: 2.0 })
+    }
+    if c.spacing == .Loose || c.spans.is_empty() {
+        let _ = v.paint_text(c.text[from..upto].clone(), ui.PaintText { at: ui.Rect.new(x, y, std.num.max((cols + 4).to_f32() * cell, (upto - from).to_f32() * 9.0), CODE_ROW), color: l.ink, font })
+        return
+    }
+    for p in c.spans {
+        if p.tone == .Space || p.end <= from || p.start >= upto { continue }
+        let (a, b) = (std.num.max(p.start, from), std.num.min(p.end, upto))
+        if b <= a { continue }
+        let _ = v.paint_text(c.text[a..b].clone(), ui.PaintText { at: ui.Rect.new(x + c.cells_in(from, a).to_f32() * cell, y, c.cells_in(a, b).to_f32() * cell + 6.0, CODE_ROW), color: l.tone(p.tone), font })
+    }
+}
+
+// Selecting
+
+/// What's selected in the file that a thread shows.
+priv fn State.code_marks(s: State, thread: u64) -> Option<(Place, Place)> {
+    let .Some(p) = s.pick else { return .None }
+    if p.file != .Some(thread) || p.press is .Some(_) || p.from == p.to { .None } else { .Some(p.ends()) }
+}
+
+/// The same as text, with a line break after each line.
+fn State.picked_code(s: State, thread: u64, p: Pick) -> str {
+    let .Some(i) = s.browse_of(thread) else { return "" }
+    let (from, upto) = p.ends()
+    let out = ""
+    let lines = s.browses[i].page.lines
+    for n in from.item..std.num.min(upto.item + 1, lines.len()) {
+        let t = lines[n].text
+        if n > from.item { out.push("\n") }
+        let a = if n == from.item { std.num.min(from.at, t.len()) } else { 0 }
+        let b = if n == upto.item { std.num.min(upto.at, t.len()) } else { t.len() }
+        if b > a { out.push(t[a..b]) }
+    }
+    out
+}
+
+pub fn State.code_press(mut s: State, thread: u64, press: ChatPress) {
+    let id = s.threads[thread].id.clone()
+    if s.pick is .Some(p) && p.file == .Some(thread) && press.extend { s.pick = .Some(Pick { thread: id, from: p.from, to: p.to, held: true, press: .Some(press), file: .Some(thread) }); return }
+    s.pick = .Some(Pick { thread: id, held: true, press: .Some(ChatPress { extend: false, ..press }), file: .Some(thread) })
+}
+
+priv fn code_picks(mut v: ui.View<Msg>, thread: u64) {
+    v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Up).with(.Cancel), |move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind {
+            .Down { button, clicks } => if button == .Left { .Send(.CodePress { thread, press: ChatPress { x: e.x, y: e.y, clicks, extend: e.mods.shift } }) } else { .Pass }
+            .Up { .. } | .Cancel => .Send(.PickLetGo)
+            _ => .Pass
+        }
+    })
+}
+
+/// The place in the text at `x`, `y` from where it begins. `cell` is how wide a letter is, and `measure` is for the lines where that differs.
+fn code_place(lines: Vec<CodeLine>, wide: f32, cell: f32, x: f32, y: f32, measure: |str, ui.Font| -> f32) -> Place {
+    if lines.is_empty() { return Place { item: 0 } }
+    let cols = letters_in(wide, lines.len(), cell)
+    let (i, row) = row_line(lines, (std.num.max(0.0, y - CODE_TOP) / CODE_ROW).to_u64(), cols)
+    let c = lines[i]
+    let (from, upto) = c.part(row, cols)
+    let left = std.num.max(0.0, x - text_x(lines.len()) - if row == 0 { 0.0 } else { c.hang(cols).to_f32() * cell })
+    let at = if c.spacing == .Loose { from + nearest_letter(measure, c.text[from..upto].clone(), code_font(), left) } else { c.byte_at(c.cells_in(0, from) + (left / cell + 0.5).to_u64()) }
+    Place { item: i, at: std.num.min(at, upto) }
+}
+
+priv fn State.code_id(s: State, b: Browse) -> ui.Id { s.files_scroll(b).child("lines") }
+
+/// Whether the pointer is on the text of a file.
+fn State.over_code(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    for b in s.browses {
+        if b.reading.is_empty() || b.page.lines.is_empty() || !s.shows_files(b.thread) { continue }
+        let (.Some(view), .Some(r)) = (w.rect_of(s.files_scroll(b)), w.rect_of(s.code_id(b))) else { continue }
+        if x >= r.x + text_x(b.page.lines.len()) - 4.0 && x < r.x + r.w && y >= std.num.max(r.y, view.y) && y < std.num.min(r.y + r.h, view.y + view.h) { return true }
+    }
+    false
+}
+
+/// What `follow_pick` does, for a file.
+fn follow_code(mut w: ui.Scene<Msg>, mut s: State, host: u64, thread: u64, p: Pick) -> bool needs { ui.WindowHost } {
+    let i = s.browse_of(thread) ?? { s.pick = .None; return true }
+    if s.browses[i].page.lines.is_empty() || !s.shows_files(thread) { s.pick = .None; return true }
+    let id = s.files_scroll(s.browses[i])
+    let (.Some(view), .Some(r)) = (w.rect_of(id), w.rect_of(s.code_id(s.browses[i]))) else { return false }
+    let cell = exact_width(host, "0000000000", code_font()) / 10.0
+    if p.press is .Some(d) {
+        let to = code_place(s.browses[i].page.lines, r.w, cell, d.x, d.y, { t, f => exact_width(host, t, f) })
+        let from = to
+        if d.clicks >= 2 {
+            let whole = s.browses[i].page.lines[to.item].text.clone()
+            let (a, b): (u64, u64) = if d.clicks == 2 { word_at(whole, to.at) } else { (0, whole.len()) }
+            from.at = a
+            to.at = b
+        }
+        s.pick = .Some(Pick { thread: p.thread.clone(), from: if d.extend { p.from } else { from }, to, held: p.held && d.clicks < 2, file: .Some(thread) })
+        return true
+    }
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let by = if y < view.y + NEAR_EDGE { y - view.y - NEAR_EDGE } else if y > view.y + view.h - NEAR_EDGE { y - view.y - view.h + NEAR_EDGE } else { 0.0 }
+    let moved = false
+    if by != 0.0 && w.scroll_range_of(id) is .Some(range) {
+        let now = w.eph.scroll_of(id)
+        let to = std.f32.clamp(now + std.f32.clamp(by / 3.0, -22.0, 22.0), 0.0, range.most)
+        if to != now { glide(mut w, id, to, range.most, true); moved = true }
+    }
+    let to = code_place(s.browses[i].page.lines, r.w, cell, x - r.x, std.f32.clamp(y, view.y, view.y + view.h - 1.0) - r.y, { t, f => exact_width(host, t, f) })
+    if to == p.to { return moved }
+    s.pick = .Some(Pick { thread: p.thread.clone(), from: p.from, to, held: p.held, file: .Some(thread) })
+    true
+}

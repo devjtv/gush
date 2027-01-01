@@ -100,7 +100,6 @@ pub struct State {
     pub side_open: bool = false
     pub tab: Tab = .Changes
     pub wide: f32 = PANEL_W
-    pub open_folders: Vec<str> = []
     /// Long messages of yours that show all of themselves, by thread and place.
     pub opened: Vec<(u64, u64)> = []
     /// The projects the engine was last asked to look at, and the one whose page was open. None when it has to be asked anew.
@@ -110,10 +109,10 @@ pub struct State {
     /// Logos that came in and aren't drawn yet, and a page or folder to open outside Gush.
     pub new_logos: Vec<gush.core.Logo> = []
     pub open_link: str = ""
-    /// The file being read, or "" for the list of files.
-    pub reading: str = ""
-    pub finding: str = ""
-    /// Made-up files' text, until there's an engine to read real ones.
+    /// What's open in each thread's files, and what of it is in view.
+    pub browses: Vec<Browse> = []
+    pub file_sights: Vec<FileSight> = []
+    /// What's in some of the made-up files.
     pub texts: Vec<(str, str)> = []
     pub over: Over = .None
     pub moving: Option<Moving> = .None
@@ -388,9 +387,10 @@ pub enum Msg {
     OpenTab(Tab)
     ChangesOf(u64)
     Widen { to: f32, window: f32 }
-    FoldFolder(str)
-    Read(str)
-    FindFile(str)
+    FoldFolder { thread: u64, path: str }
+    /// Opens a file, or goes back to the folders with "".
+    Read { thread: u64, path: str }
+    FindFile { thread: u64, text: str }
     CommitSays { thread: u64, text: str }
     Commit(u64)
     /// In or out of the next commit.
@@ -532,6 +532,10 @@ pub enum Msg {
     TakeBack { side: u64, id: str }
     /// A press in a chat's text, and the end of it.
     PickPress { pane: u64, press: ChatPress }
+    /// The same in the file that a thread's Files show.
+    CodePress { thread: u64, press: ChatPress }
+    /// Copies what's selected there.
+    CopyCode
     PickLetGo
     CopyText(str)
     /// Shows what a computer can look like, by its name. Empty shuts it.
@@ -589,7 +593,7 @@ pub fn State.fresh_root(s: State) -> ui.Id {
     if s.shows_chats() { parts.child("panes").child("new-at").child("box") } else { parts }
 }
 
-/// The thread someone is with: the chat in front, or the one whose terminal or changes are.
+/// The thread someone is with: the chat in front, or the one whose terminal, changes or files are.
 pub fn State.shown(s: State) -> u64 { if s.focus < s.panes.len() { s.thread_on(s.focus) } else { 0 } }
 
 /// Whose part `pane` is.
@@ -606,7 +610,7 @@ pub fn State.threads_on(s: State) -> Vec<u64> {
 
 pub fn update(mut s: State, move msg: Msg) {
     s.changed = true
-    // Files and the site aren't there yet for real projects.
+    // The site isn't there yet for real projects.
     if s.live && (msg is .ShowTab(t) && !s.tabs().contains(t) || msg is .OpenTab(o) && !s.tabs().contains(o)) { return }
     if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .Send(_) | .Answer { .. } | .Choose { s.to_end = true }
     if msg is .Open(_) | .OpenBeside(_) | .OpenInTab(_) | .Split(_) | .LandOn { .. } | .PutBeside(_) | .GoPart(_) | .NewTab | .GoTab(_) | .CloseTab(_) | .GoProject(_) | .Send(_) | .Answer { .. } | .Choose | .ShowPage(_) | .NewIn(_) | .ToggleSearch | .CloseOver | .AskKeys(_) | .Do(_) | .Pick(_) | .PickIn { .. } | .Picked(_) | .Focus(_) | .ChooseModel | .PickModel(_) | .PickEffort(_) | .UsePermission(_) | .UseComputer(_) | .MakeDefault(_) | .BringBack(_) | .OpenHow(_) | .UseAccount { .. } | .ShowAccounts | .FoldUsage | .NameAccount | .GoOnWith { .. } | .WaitForLimit(_) | .StopWaiting { .. } | .TryAgain(_) { s.to_field = true }
@@ -706,11 +710,9 @@ pub fn update(mut s: State, move msg: Msg) {
         .ShowTab(t) => { s.tab = t; s.asking = .None; s.type_in_shell() }
         .OpenTab(t) => if !s.flips_beside(t) { let same = s.side_open && s.tab == t; s.side_open = !same; s.tab = t; s.type_in_shell() }
         .Widen { to, window } => { s.wide = to; s.wide = s.panel_w(window); s.to_field = true }
-        .FoldFolder(path) => {
-            if s.open_folders.contains(path) { s.open_folders = [f.clone() for f in s.open_folders if f != path] } else { s.open_folders.push(move path) }
-        }
-        .Read(path) => s.reading = move path
-        .FindFile(text) => s.finding = move text
+        .FoldFolder { thread, path } => s.fold_folder(thread, path)
+        .Read { thread, path } => s.read_file(thread, path)
+        .FindFile { thread, text } => s.find_file(thread, move text)
         .CommitSays { thread, text } => s.threads[thread].commit_says = move text
         .FlipFile { thread, path } => s.flip_file(thread, path)
         .Commit(id) => if s.live { s.commit_live(id) } else { s.threads[id].commit(); if s.settings.push_after_commit { update(mut s, .Push(id)) } }
@@ -845,6 +847,8 @@ pub fn update(mut s: State, move msg: Msg) {
         .Write { side, first, ask } => s.write(side, first, ask)
         .WriteFocus { side, on } => { s.offer_leaves = !on && s.offer is .Some(o) && o.side == side; s.write_in = if on { .Some(side) } else if s.write_in == .Some(side) { .None } else { s.write_in } }
         .PickPress { pane, press } => s.pick_press(pane, press)
+        .CodePress { thread, press } => s.code_press(thread, press)
+        .CopyCode => { let said = s.picked_text(); if !said.is_empty() { s.copied = said } }
         .PickLetGo => s.pick_let_go()
         .NameComputer(name) => if s.computers.find_index({ c => c.name == name && !c.gone }) is .Some(at) { s.naming_computer = .Some((name.clone(), s.computers[at].called())); s.name_note = ""; s.to_field = true }
         .ComputerCalled(text) => if s.naming_computer is .Some((id, _)) { s.naming_computer = .Some((id.clone(), text.clone())); s.name_note = "" }
@@ -960,7 +964,7 @@ pub fn update(mut s: State, move msg: Msg) {
     // Going anywhere else is a fine way out of the first start too.
     if first && s.page != .Welcome { s.settings.welcomed = true }
     s.obey()
-    if s.page == .Threads { s.keep_board() }
+    if s.page == .Threads { s.keep_board(); for at in s.threads_on() { if s.shows_files(at) { let _ = s.browse_in(at) } } }
     if s.page != .New { s.fresh_side = .None }
     if msg_ends { s.carry = .None }
     s.offer_names(typed)
@@ -977,8 +981,8 @@ pub fn update(mut s: State, move msg: Msg) {
     if s.naming_thread is .Some((id, _)) && !(s.page == .Threads && s.focus < s.panes.len() && s.threads[s.shown()].id == id && s.over == .None && s.typing is .None) { s.name_thread(true) }
     if s.over != .Pick || shuts { s.how_open = .None }
     if s.over != .Accounts && s.page != .Settings { s.renaming = .None; s.taking_out = .None; s.account_more = .None; s.account_trouble = "" }
-    // Another project has its own site and files.
-    if s.site_project() != project { s.env = 0; s.asking = .None; s.reading = ""; s.finding = ""; s.open_folders = [] }
+    // Another project has its own site.
+    if s.site_project() != project { s.env = 0; s.asking = .None }
 }
 
 /// The thread the message box is talking about.

@@ -10,7 +10,19 @@ pub struct Offered { pub icon: str, pub name: str, pub note: str, pub put: str }
 pub struct Offer { pub side: u64, owner: u64, pub from: u64, query: str, pub rows: Vec<Offered> }
 
 /// The files of one project on one computer, as they were last told, and when they were last asked for.
-pub struct KnownFiles { key: str, asked_ms: u64, pub files: Vec<str> = [] }
+pub struct KnownFiles {
+    key: str
+    asked_ms: u64
+    pub files: Vec<str> = []
+    pub tree: gush.core.FileTree = gush.core.FileTree {}
+    /// The rest of what the engine said, whether it has said anything yet, and how long that took.
+    pub more: bool = false
+    pub inside: str = ""
+    mark: str = ""
+    pub known: bool = false
+    waits: bool = false
+    took_ms: u64 = 0
+}
 
 /// What one agent has in one project, the same way.
 pub struct KnownSkills { key: str, agent: gush.core.Agent, asked_ms: u64, all: Vec<gush.core.Skill> = [] }
@@ -86,7 +98,7 @@ fn State.offer_names(mut s: State, typed: Option<u64>) {
     // It's there in full already.
     let whole = s.named_at(owner, w.text).any({ n => n.from == a.from && n.upto <= w.caret })
     if whole && a.sign != '/' { return }
-    s.want_files(owner, FILES_AGAIN_MS, a.sign == '@')
+    let _ = s.want_files(owner, FILES_AGAIN_MS, a.sign == '@')
     if a.sign == '/' { s.want_skills(owner) }
     let rows = if a.sign == '/' { s.skills_for(owner, a.query) } else { s.names_for(owner, a.sign, a.query) }
     // Unless there's a longer one that begins the same, Enter sends it.
@@ -174,25 +186,27 @@ pub fn State.take_skills(mut s: State, on: str, list: gush.core.SkillList) {
     s.offer_again()
 }
 
-/// Asks for the files of a thread's project, unless that was done not long ago.
-fn State.want_files(mut s: State, owner: u64, again_ms: u64, wanted: bool) {
-    if !s.live || !wanted { return }
+/// Asks for the files of a thread's project, unless that was done not long ago. True when it did.
+fn State.want_files(mut s: State, owner: u64, again_ms: u64, wanted: bool) -> bool {
+    if !s.live || !wanted { return false }
     let t = s.boxed(owner)
-    if t.project >= s.projects.len() || s.old_on(t.computer) || (t.computer > 0 && !s.far[t.computer - 1].ready) { return }
+    if t.project >= s.projects.len() || s.old_on(t.computer) || (t.computer > 0 && !s.far[t.computer - 1].ready) { return false }
     let folder = s.folder_on(t.project, t.computer)
-    if folder.is_empty() { return }
+    if folder.is_empty() { return false }
     let key = s.past_key(t.project, t.computer)
     let at = s.known_files.find_index({ k => k.key == key }) ?? { s.known_files.push(KnownFiles { key, asked_ms: 0 }); s.known_files.len() - 1 }
-    if s.known_files[at].asked_ms > 0 && s.now_ms < s.known_files[at].asked_ms + again_ms { return }
+    if s.known_files[at].asked_ms > 0 && s.now_ms < s.known_files[at].asked_ms + (if s.known_files[at].waits { std.num.max(again_ms, FILES_LOST_MS) } else { again_ms }) { return false }
     s.known_files[at].asked_ms = s.now_ms
+    s.known_files[at].waits = true
     s.names_asked_ms = s.now_ms
-    s.ask_on(t.computer, .Files { folder })
+    s.ask_on(t.computer, .Files { folder, had: s.known_files[at].mark.clone() })
+    true
 }
 
 /// A message that was left half written can name files too, and they're only known once they're asked for.
 fn State.look_for_files(mut s: State) {
-    if s.page == .New { let has = s.fresh.draft.contains("@"); s.want_files(NEW_ONE, FILES_KEEP_MS, has) }
-    if s.page == .Threads { for at in s.threads_on() { let has = s.threads[at].draft.contains("@"); s.want_files(at, FILES_KEEP_MS, has) } }
+    if s.page == .New { let has = s.fresh.draft.contains("@"); let _ = s.want_files(NEW_ONE, FILES_KEEP_MS, has) }
+    if s.page == .Threads { for at in s.threads_on() { let has = s.threads[at].draft.contains("@"); let _ = s.want_files(at, FILES_KEEP_MS, has) } }
 }
 
 /// A list came in.
@@ -206,12 +220,26 @@ priv fn State.offer_again(mut s: State) {
 pub fn State.names_wait(s: State) -> Option<u64> { if s.names_asked_ms > 0 && s.now_ms < s.names_asked_ms + 20_000 { .Some(60) } else { .None } }
 
 /// A connection is new. What was asked on the old one may never be answered.
-fn State.names_anew(mut s: State) { for k in mut s.known_files { k.asked_ms = 0 }; for k in mut s.known_skills { k.asked_ms = 0 } }
+fn State.names_anew(mut s: State) { for k in mut s.known_files { k.asked_ms = 0; k.waits = false }; s.files_anew(); for k in mut s.known_skills { k.asked_ms = 0 } }
 
 /// `on` is the far computer they're on, or empty.
 pub fn State.take_files(mut s: State, on: str, list: gush.core.FileList) {
     let key = if on.is_empty() { list.folder.clone() } else { "$on:${list.folder}" }
-    for k in mut s.known_files { if k.key == key { k.files = list.files.clone() } }
+    let new = false
+    for k in mut s.known_files {
+        if k.key != key { continue }
+        k.took_ms = s.now_ms - std.num.min(s.now_ms, k.asked_ms)
+        k.waits = false
+        if list.same { continue }
+        new = true
+        k.files = list.files.clone()
+        k.tree = gush.core.tree_of(list.files.view_of())
+        k.more = list.more
+        k.inside = list.inside.clone()
+        k.mark = list.mark.clone()
+        k.known = true
+    }
+    if new { s.files_changed(key); s.changed = true }
     s.offer_again()
 }
 

@@ -46,7 +46,7 @@ pub fn strip_buttons(s: State, w: f32) -> Vec<f32> {
         let wide = if s.naming_thread is .Some((id, _)) && id == t.id { p.w } else { (s.widths.of(called, font) ?? called.len().to_f32() * 7.5) + 16.0 }
         for n in [start, 0.0, std.num.max(0.0, std.num.min(wide, end - 220.0 - start)), TOP_H] { out.push(n) }
     }
-    if lay.panel > 0.0 { for n in [w - lay.panel, 0.0, 240.0, TOP_H] { out.push(n) } }
+    if lay.panel > 0.0 { for n in [w - lay.panel, 0.0, 290.0, TOP_H] { out.push(n) } }
     for n in [w - caption_w() - 40.0, 0.0, 40.0, TOP_H] { out.push(n) }
     out
 }

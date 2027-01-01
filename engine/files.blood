@@ -1,11 +1,12 @@
-/// The files in a project's folder, so one can be named in a message.
+/// The files in a project's folder, so one can be named in a message or looked at.
 namespace gush.engine
 
-/// With `ask` it's an agent's commands that are wanted.
-struct FilesJob { folder: str, conn: u64, env: Vec<str>, data: str, ask: Option<(gush.core.Agent, str, gush.harness.Question)> = .None, seek: Option<Seek> = .None }
+/// With `ask` it's an agent's commands that are wanted, and with `read` what's in one file. `had` is the mark of the list that's there.
+struct FilesJob { folder: str, conn: u64, env: Vec<str>, data: str, ask: Option<(gush.core.Agent, str, gush.harness.Question)> = .None, seek: Option<Seek> = .None, had: str = "", read: Option<ReadOne> = .None }
 
 enum FilesDone {
     Files { conn: u64, list: gush.core.FileList }
+    Read { conn: u64, one: ReadOne, file: gush.core.FileText }
     Skills { list: gush.core.SkillList }
     /// About a project someone looks for.
     Project { conn: u64, says: gush.link.FromEngine }
@@ -19,6 +20,11 @@ const MADE: [str; 7] = ["node_modules", "target", "dist", "build", "vendor", "__
 
 fn files_task(jobs: std.sync.Channel<FilesJob>, done: std.sync.Channel<FilesDone>, waker: std.sys.Waker) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let .Ok(j) = jobs.try_recv() else { return }
+    if j.read is .Some(r) {
+        let _ = done.send(.Read { conn: j.conn, one: ReadOne { thread: r.thread.clone(), path: r.path.clone(), had: "" }, file: read_one(j.folder, r.path, r.had) })
+        waker.wake()
+        return
+    }
     if j.seek is .Some(s) {
         let says = match s { .Find { name, address, near } => find_project(j, name, address, near), .Fetch { name, address, folder } => fetch_project(j, name, address, folder), .Machine => gush.link.FromEngine.Machine { about: ask_machine(j) } }
         let _ = done.send(.Project { conn: j.conn, says })
@@ -37,17 +43,27 @@ fn files_task(jobs: std.sync.Channel<FilesJob>, done: std.sync.Channel<FilesDone
 
 priv fn files_in(j: FilesJob) -> gush.core.FileList needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let r = RepoJob { thread: 0, folder: j.folder.clone(), ask: .Look, env: j.env.clone(), data: j.data.clone(), number: 0 }
-    let said = git(r, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"], LOOK_NS)
+    let said = git(r, ["ls-files", "-z", "-t", "--cached", "--others", "--deleted", "--exclude-standard"], LOOK_NS)
     let files: Vec<str> = []
     let more = false
+    let inside = ""
     if said.ok {
-        for f in said.out.split("\0") {
-            if f.is_empty() { continue }
+        for part in said.out.split("\0") {
+            // A letter and a space come first. R is for one that's gone from the disk, right after the same one as git has it.
+            if part.len() < 3 { continue }
+            let f = part[2..part.len()].clone()
+            let again = !files.is_empty() && files[files.len() - 1] == f
+            if part.starts_with("R ") { if again { let _ = files.pop() ?? break }; continue }
+            // One in the middle of a merge is there up to three times.
+            if again { continue }
             if files.len() >= gush.core.MOST_LISTED { more = true; break }
-            files.push(f.clone())
+            files.push(f)
         }
+        inside = git(r, ["rev-parse", "--show-prefix"], LOOK_NS).out.trim().clone()
     } else { more = !walk(j.folder, "", 0, std.sys.Clock.now() + WALK_NS, mut files) }
-    gush.core.FileList { folder: j.folder.clone(), files, more }
+    let mark = gush.core.mark_of(files.view_of(), more)
+    if mark == j.had { return gush.core.FileList { folder: j.folder.clone(), mark, same: true } }
+    gush.core.FileList { folder: j.folder.clone(), files, more, inside, mark }
 }
 
 /// False when it stopped before the end.
@@ -67,9 +83,9 @@ priv fn walk(root: str, at: str, deep: u64, until: u64, mut files: Vec<str>) -> 
     whole
 }
 
-fn Hub.want_files(mut h: Hub, conn: u64, folder: str) {
-    if folder.is_empty() || h.finds.any({ f => f.conn == conn && f.folder == folder && f.ask is .None && f.seek is .None }) { return }
-    h.finds.push(FilesJob { folder: folder.clone(), conn, env: h.env.clone(), data: h.data.clone() })
+fn Hub.want_files(mut h: Hub, conn: u64, folder: str, had: str) {
+    if folder.is_empty() || h.finds.any({ f => f.conn == conn && f.folder == folder && f.ask is .None && f.seek is .None && f.read is .None }) { return }
+    h.finds.push(FilesJob { folder: folder.clone(), conn, env: h.env.clone(), data: h.data.clone(), had: had.clone() })
 }
 
 fn Hub.next_find(mut h: Hub) -> Option<FilesJob> {
@@ -82,6 +98,7 @@ fn Hub.find_done(mut h: Hub, move d: FilesDone) needs { std.sys.Fs } {
     h.finding -= 1
     match move d {
         .Files { conn, list } => if conn < h.conns.len_linear() && h.conns[conn].is_open() { h.say(conn, .Files { list }) },
+        .Read { conn, one, file } => if conn < h.conns.len_linear() && h.conns[conn].is_open() { h.say(conn, .File { thread: one.thread.clone(), path: one.path.clone(), file }) },
         .Project { conn, says } => if conn < h.conns.len_linear() && h.conns[conn].is_open() { h.say(conn, says) },
         // Nothing means it couldn't be asked, and then what's known still counts.
         .Skills { list } => if !list.all.is_empty() { h.keep_skills(list) },

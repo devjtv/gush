@@ -10,6 +10,8 @@ pub enum ShotFrom {
     File(str)
     /// The engine's copy, by its thread's place in the list.
     Kept { thread: u64, name: str }
+    /// What a thread's files show.
+    Page { thread: u64 }
 }
 
 /// What the task beside the window is asked to draw: a file, or the bytes that came from an engine.
@@ -31,6 +33,8 @@ priv const MOST_HELD: u64 = 60
 /// The newest of a chat that are kept ready.
 priv const MOST_EACH: u64 = 30
 const LARGE: str = "large:"
+/// One that fills a page of its own is always drawn large.
+const PAGE: str = "page:"
 
 pub fn picture_key(thread: str, name: str) -> str { "$thread/$name" }
 
@@ -53,6 +57,12 @@ fn State.shots_of(s: State, files: Vec<str>) -> Vec<Shot> {
     out
 }
 
+/// The picture that's open in a thread's files.
+fn State.page_shot(s: State, b: Browse) -> Shot {
+    let size: Option<(u64, u64)> = if s.shots.find(b.page.picture) is .Some(i) { .Some((s.shots.held[i].w, s.shots.held[i].h)) } else { .None }
+    Shot { key: b.page.picture.clone(), label: gush.core.last_part(b.reading), from: .Page { thread: b.thread }, size }
+}
+
 /// What the agent looked at in one go.
 fn State.shots_in(s: State, thread: u64, steps: [gush.core.Step]) -> Vec<Shot> {
     let out: Vec<Shot> = []
@@ -69,6 +79,7 @@ fn State.wanted_shots(s: State) -> Vec<Shot> {
     let out: Vec<Shot> = []
     if s.page == .New { for x in s.shots_of(s.fresh.files) { out.push(x.clone()) } }
     if s.page != .Threads { return out }
+    for b in s.browses { if !b.page.picture.is_empty() && s.shows_files(b.thread) { out.push(s.page_shot(b)) } }
     for t in s.threads_on() {
         for x in s.shots_of(s.threads[t].files) { out.push(x.clone()) }
         let n: u64 = 0
@@ -103,7 +114,7 @@ fn State.ask_shots(mut s: State, asks: std.sync.Channel<ShotAsk>) -> bool {
         }
         let large = "$LARGE$key"
         if s.shots.asked.contains(large) { let _ = asks.send(ShotAsk { key: large, data: data.clone(), most: LARGE_SIDE }) }
-        if s.shots.asked.contains(key) { let _ = asks.send(ShotAsk { key: key.clone(), data: data.clone(), most: SMALL_SIDE }) }
+        if s.shots.asked.contains(key) { let _ = asks.send(ShotAsk { key: key.clone(), data: data.clone(), most: if key.starts_with(PAGE) { LARGE_SIDE } else { SMALL_SIDE } }) }
     }
     for x in s.wanted_shots() { s.ask_shot(x, x.key, SMALL_SIDE, asks) }
     if s.over == .Picture && s.viewing.at < s.viewing.all.len() {
@@ -123,6 +134,8 @@ priv fn State.ask_shot(mut s: State, x: Shot, key: str, most: u64, asks: std.syn
             if on > 0 && !s.far[on - 1].ready { return }
             s.ask_on(on, .Picture { thread: s.threads[thread].id.clone(), name: name.clone() })
         }
+        // It comes with the file, so the file is asked for as if nothing of it was here. Opened large it's the same one.
+        .Page { thread } => { if !key.starts_with(LARGE) && s.browse_of(thread) is .Some(i) && !s.browses[i].page.waits { s.browses[i].page.mark = ""; s.browses[i].page.asked_ms = 0 }; return }
     }
     s.shots.asked.push(key.clone())
 }

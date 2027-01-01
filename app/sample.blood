@@ -75,6 +75,7 @@ pub fn sample(look: Look) -> State {
     ]
     s.threads[0].commits = [gush.core.Commit { says: "Count seats from bookings, not the cache", when: "1h", pushed: true }]
     s.texts = [("src/booking/seats.ts", SEATS), ("db/schema.sql", SCHEMA)]
+    s.know_sample_files()
     s.threads[1].branch = "refund-emails"
     s.threads[1].items = [
         .You { text: "Customers get the refund email twice. Please fix it." },
@@ -349,7 +350,7 @@ fn State.sample_shots(mut s: State, host: u64, folder: str) needs { ui.WindowHos
     let scenes = [e.name.clone() for e in std.sys.Fs.list("$folder/scenes") ?? [] if e.name.ends_with("dark.jpg")]
     for i in 0..wanted.len() {
         let x = wanted[i].clone()
-        let path = match x.from { .File(p) => p.clone(), .Kept { .. } => if scenes.is_empty() { "" } else { "$folder/scenes/${scenes[i % scenes.len()]}" } }
+        let path = match x.from { .File(p) => p.clone(), .Kept { .. } | .Page { .. } => if scenes.is_empty() { "" } else { "$folder/scenes/${scenes[i % scenes.len()]}" } }
         s.drawn_shots.push(draw_shot(ShotAsk { key: x.key.clone(), path: path.clone(), most: SMALL_SIDE }))
         if s.over == .Picture { s.drawn_shots.push(draw_shot(ShotAsk { key: "$LARGE${x.key}", path, most: LARGE_SIDE })) }
     }

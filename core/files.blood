@@ -1,68 +1,151 @@
-/// A project's files as rows to show: folders first, and only what's inside the open ones.
+/// A project's files as a tree of folders, and what a window may read of them.
 namespace gush.core
 
+/// One folder. The one at 0 in a tree is the project's own.
 @derive(Eq, std.Show)
-pub struct FileRow {
-    /// The whole path from the project's folder.
-    pub path: str
-    pub name: str
-    pub depth: u64 = 0
-    pub folder: bool = false
-    pub open: bool = false
+pub struct Folder {
+    /// From the project's folder, without a "/" at the end.
+    pub path: str = ""
+    pub name: str = ""
+    /// The folders in it by their place in the tree, and its files by their whole path. Both in order.
+    pub folders: Vec<u64> = []
+    pub files: Vec<str> = []
 }
 
-/// The rows to show. With something typed in `find`, that's every matching file, whatever folder it's in.
-pub fn file_rows(files: [str], open: [str], find: str) -> Vec<FileRow> {
-    let out: Vec<FileRow> = []
-    let q = std.text.ascii_lower_str(find.trim()).clone()
-    if q.is_empty() { inside(files, open, "", 0, mut out); return out }
+@derive(Eq, std.Show)
+pub struct FileTree { pub all: Vec<Folder> = [] }
+
+/// It's made once for each new list, since there can be thousands.
+pub fn tree_of(files: [str]) -> FileTree {
+    let t = FileTree { all: [Folder {}] }
+    let known = Map.new<str, u64>()
+    known.insert("", 0)
+    let last: (str, u64) = ("", 0)
     for f in files {
-        if out.len() >= 200 { break }
-        if std.text.ascii_lower_str(f).contains(q) { out.push(FileRow { path: f.clone(), name: last_part(f) }) }
+        let n = last_part(f).len()
+        // Another project inside this one is listed as a folder with nothing in it.
+        if n == 0 { continue }
+        let folder = f[0..f.len() - std.num.min(n + 1, f.len())].clone()
+        // Files of one folder mostly come together.
+        if folder != last.0 { last = (folder.clone(), t.folder_at(mut known, folder)) }
+        t.all[last.1].files.push(f.clone())
     }
-    out
+    for at in 0..t.all.len() {
+        t.all[at].files.sort_by_key({ f => f.lower() })
+        let inside = t.all[at].folders.clone()
+        inside.sort_by_key({ i => t.all[i].name.lower() })
+        t.all[at].folders = inside
+    }
+    t
 }
 
-/// The rows inside one folder, and inside the open ones below it. `folder` ends in "/", or is "" for the top.
-pub fn rows_inside(files: [str], open: [str], folder: str, depth: u64) -> Vec<FileRow> {
-    let out: Vec<FileRow> = []
-    inside(files, open, folder, depth, mut out)
-    out
+/// The place of a folder in the tree. One that's new goes in with the folders it's in.
+priv fn FileTree.folder_at(mut t: FileTree, mut known: Map<str, u64>, path: str) -> u64 {
+    if known.lookup(path) is .Some(at) { return at }
+    let name = last_part(path)
+    let above = t.folder_at(mut known, path[0..path.len() - std.num.min(name.len() + 1, path.len())].clone())
+    t.all.push(Folder { path: path.clone(), name })
+    let at = t.all.len() - 1
+    t.all[above].folders.push(at)
+    known.insert(path.clone(), at)
+    at
 }
 
-/// Everything directly in the folder `at` ("" or ending in "/"), and in the open folders below it.
-priv fn inside(files: [str], open: [str], at: str, depth: u64, mut out: Vec<FileRow>) {
-    let folders: Vec<str> = []
-    let here: Vec<str> = []
+/// How many rows are under a folder, with those of the open folders in it.
+pub fn FileTree.rows_in(t: FileTree, at: u64, open: Vec<str>) -> u64 {
+    if at >= t.all.len() { return 0 }
+    let n = t.all[at].folders.len() + t.all[at].files.len()
+    if open.is_empty() { return n }
+    for i in t.all[at].folders { if open.contains(t.all[i].path) { n += t.rows_in(i, open) } }
+    n
+}
+
+/// The most files a search shows.
+pub const MOST_MATCHES: u64 = 200
+
+/// The files with `find` in their path, in whatever folder they are. Those with it in their name come first.
+pub fn files_with(files: [str], find: str) -> Vec<str> {
+    let q = find.trim().replace("\\", "/").lower()
+    let out: Vec<str> = []
+    let rest: Vec<str> = []
+    if q.is_empty() { return out }
     for f in files {
-        if !f.starts_with(at) { continue }
-        let rest = f[at.len()..f.len()].clone()
-        let parts = rest.split("/")
-        if parts.len() > 1 {
-            let name = parts[0].clone()
-            if !folders.contains(name) { folders.push(move name) }
-        } else { here.push(move rest) }
+        if out.len() >= MOST_MATCHES { break }
+        if f.ends_with("/") { continue }
+        let low = f.lower()
+        if !low.contains(q) { continue }
+        if last_part(low).contains(q) { out.push(f.clone()) } else if rest.len() < MOST_MATCHES { rest.push(f.clone()) }
     }
-    folders.sort()
-    here.sort()
-    for name in folders {
-        let path = "$at$name"
-        let is_open = has(open, path)
-        out.push(FileRow { path: path.clone(), name: name.clone(), depth, folder: true, open: is_open })
-        if is_open { inside(files, open, "$path/", depth + 1, mut out) }
-    }
-    for name in here { out.push(FileRow { path: "$at$name", name: name.clone(), depth }) }
-}
-
-priv fn has(all: [str], one: str) -> bool {
-    for x in all { if x == one { return true } }
-    false
+    for f in rest { if out.len() < MOST_MATCHES { out.push(f.clone()) } }
+    out
 }
 
 pub fn last_part(path: str) -> str {
-    let parts = path.split("/")
-    parts.pop() ?? path.clone()
+    let at = path.rfind("/") catch { std.NotFound { .. } => return path.clone() }
+    path[at + 1..path.len()].clone()
 }
 
 /// The folder a file is in, ending in "/", or "" at the top.
 pub fn folder_of(path: str) -> str { path[0..path.len() - last_part(path).len()].clone() }
+
+// Reading one
+
+/// The largest file that's shown as text. What comes of it has to fit in one line of the link.
+pub const MOST_READ: u64 = 1_048_576
+
+/// What's in a file, or why that can't be shown.
+@derive(Eq, std.Show, std.Json)
+pub struct FileText {
+    pub text: str = ""
+    /// A picture no larger than it has to be, in base64.
+    pub picture: str = ""
+    /// Why there's nothing to show, in plain words.
+    pub why: str = ""
+    /// Another one as soon as the file changed. With `same` it's still what the window has already, and nothing else is filled in.
+    pub mark: str = ""
+    pub same: bool = false
+}
+
+/// Names that are a device on Windows, in any folder.
+priv const DEVICES: [str; 6] = ["con", "prn", "aux", "nul", "com", "lpt"]
+
+/// Whether a path names something inside the folder it's counted from. This only looks at the words: a link can still lead out.
+pub fn stays_inside(path: str, windows: bool) -> bool {
+    if path.is_empty() || path.len() > 4000 || std.bytes.of_str(path).any({ b => b < 0x20 || windows && (b == '\\' || b == ':') }) { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+        if !windows { continue }
+        // Windows leaves these off, so the name would be another one.
+        if part.ends_with(".") || part.ends_with(" ") { return false }
+        let stem = part.split(".")[0].trim().lower()
+        for d in DEVICES { if stem.starts_with(d) && stem.len() <= d.len() + (if d == "com" || d == "lpt" { 1 } else { 0 }) { return false } }
+    }
+    true
+}
+
+/// A number for a list of files that's another one when something in it changed.
+pub fn mark_of(files: [str], more: bool) -> str {
+    let n: u64 = if more { 7 } else { 3 }
+    for f in files {
+        for b in std.bytes.of_str(f) { n = (n * 131 + b.to_u64()) % 1_000_000_000_000_037 }
+        n = (n * 131 + 1) % 1_000_000_000_000_037
+    }
+    "${files.len}-$n"
+}
+
+/// The language a file is written in, by its name, in words that the colouring knows. Empty stays in one colour.
+pub fn language_of(path: str) -> str {
+    let name = last_part(path).lower()
+    if name is "dockerfile" | "makefile" | ".gitignore" | ".gitattributes" | ".dockerignore" { return "shell" }
+    let parts = name.split(".")
+    if parts.len() < 2 { return "" }
+    let end = parts[parts.len() - 1].clone()
+    match end {
+        "go" | "java" | "cs" | "php" | "scala" | "dart" | "zig" | "groovy" | "gradle" | "proto" | "glsl" | "wgsl" | "hlsl" => "generic"
+        "rb" => "python"
+        "ps1" | "psm1" => "shell"
+        "ini" | "conf" | "cfg" | "properties" | "editorconfig" | "env" | "lock" => "yaml"
+        "html" | "htm" | "xml" | "svg" | "md" | "txt" | "css" | "scss" | "log" | "csv" => ""
+        _ => end
+    }
+}

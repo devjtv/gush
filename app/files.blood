@@ -1,122 +1,147 @@
-/// The project's files, and reading one.
+/// A project's files: its folders with a search, on the right side or as a part beside chats. `reading.blood` shows one file, and
+/// `browse.blood` has the rules.
 namespace gush
 
-pub fn files(s: State, mut v: ui.View<Msg>, width: f32) {
-    let t = s.threads[s.shown()]
-    let p = s.projects[t.project]
-    let one = p.files.contains(s.reading)
+const FILE_ROW: f32 = 28.0
+
+/// What every row needs to know, and how much of the list is near the view.
+@derive(Copy)
+priv struct Rows { at: u64, known: u64, thread: u64, width: f32, from: f32, upto: f32 }
+
+pub fn files(s: State, mut v: ui.View<Msg>, thread: u64, width: f32) {
     let st = v.style(arrives(ui.Style {}))
+    if s.no_files(thread) is .Some((says, more)) {
+        v.col("none", ui.Box { style: st, pad: ui.Insets { left: 18.0, top: 10.0, right: 18.0, bottom: 4.0 } }) { mut v => nothing_here(s.look, mut v, says, more, width - 57.0) }
+        return
+    }
+    // Both are on their way the first time.
+    let at = s.browse_of(thread) ?? return
+    let one = !s.browses[at].reading.is_empty()
+    if !one && s.files_for(thread) is .None { return }
     v.col(if one { "one" } else { "all" }, ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
-        if one { reading(s, mut v, width) } else { tree(s, mut v, t, p, width) }
+        if one { reading(s, mut v, at, width) } else { tree(s, mut v, at, s.files_for(thread) ?? 0, width) }
     }
 }
 
-priv fn tree(s: State, mut v: ui.View<Msg>, t: gush.core.Thread, p: gush.core.Project, width: f32) {
+priv fn tree(s: State, mut v: ui.View<Msg>, at: u64, known: u64, width: f32) {
     let l = s.look
+    let b = s.browses[at]
+    let k = s.known_files[known]
+    let thread = b.thread
     let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.05)), radius: 8.0 })
-    let text = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if s.finding.is_empty() { l.faint } else { l.ink }), bg: .Some(l.tint(l.sheet, 0.05)), pad: ui.Insets.xy(1.0, 0.0) })
-    v.row("find", ui.Box { h: .Fixed { pt: 46.0 }, pad: ui.Insets { left: 14.0, top: 4.0, right: 14.0, bottom: 8.0 } }) { mut v =>
-        v.row("b", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(10.0, 0.0), style: box }) { mut v =>
+    let text = v.style(ui.Style { font: ui.Font.sized(13.0, TEXT), color: .Some(if b.finding.is_empty() { l.faint } else { l.ink }), bg: .Some(l.tint(l.sheet, 0.05)), pad: ui.Insets.xy(1.0, 0.0) })
+    v.row("find", ui.Box { h: .Fixed { pt: 46.0 }, pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+        v.row("b", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: box }) { mut v =>
             icon(s, mut v, "i", "search", .Faint)
-            v.field("f", "Find a file", s.finding, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: text }) { move typed => .FindFile(move typed) }
+            v.field("f", "Find a file", b.finding, ui.FieldSpec { h: .Fixed { pt: 22.0 }, style: text }) { move typed => .FindFile { thread, text: move typed } }
         }
     }
-    let finding = !s.finding.trim().is_empty()
-    let rows = gush.core.file_rows(p.files.view_of(), s.open_folders.view_of(), s.finding)
-    v.scroll("files", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 16.0 } }) { mut v =>
-        if finding { for r in rows { file_row(s, mut v, r, t, width) } } else { folder(s, mut v, "", 0, p, t, width) }
-        if rows.is_empty() {
-            v.col("none", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
-                if p.files.is_empty() { nothing_here(l, mut v, "No files yet", "They show up here as they're made.", width - 57.0) }
-                else { nothing_here(l, mut v, "No file matches “${s.finding}”", "Try fewer letters.", width - 57.0) }
+    let finding = !b.finding.trim().is_empty()
+    let (from, upto) = s.near(b)
+    let r = Rows { at, known, thread, width, from, upto }
+    v.scroll("files", ui.Box { h: .Fill, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 16.0 } }) { mut v =>
+        if finding {
+            file_rows(s, mut v, r, b.hits, 0, 0.0)
+            if b.hits.len() >= gush.core.MOST_MATCHES { only(l, mut v, "Only the first ${gush.core.MOST_MATCHES} are shown.") }
+        } else {
+            folder(s, mut v, r, 0, 0, 0.0)
+            if k.more { only(l, mut v, if k.files.len() >= gush.core.MOST_LISTED { "Only the first 20,000 files are listed." } else { "Not every file is listed: looking took too long." }) }
+        }
+        if if finding { b.hits.is_empty() } else { k.files.is_empty() } {
+            v.col("none", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+                if k.files.is_empty() { nothing_here(l, mut v, "No files yet", "They show up here as they're made.", width - 57.0) }
+                else { nothing_here(l, mut v, "No file matches “${b.finding}”", "Try fewer letters.", width - 57.0) }
             }
         }
     }
 }
 
-/// What's in one folder. Each folder's contents grow out from under it, so nothing slides across anything.
-priv fn folder(s: State, mut v: ui.View<Msg>, at: str, depth: u64, p: gush.core.Project, t: gush.core.Thread, width: f32) {
-    for r in gush.core.rows_inside(p.files.view_of(), s.open_folders.view_of(), at, depth) {
-        if r.depth != depth { continue }
-        file_row(s, mut v, r, t, width)
-        if !r.folder { continue }
-        let below = "${r.path}/"
-        let tall = if r.open { gush.core.rows_inside(p.files.view_of(), s.open_folders.view_of(), below, 0).len().to_f32() * 28.0 } else { 0.0 }
-        match begin_unfold(mut v, "in-${r.path}", r.open, tall) {
+priv fn only(l: Look, mut v: ui.View<Msg>, says: str) {
+    v.row("only", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text_box("t", says, .Hug, .Hug, v.style(ink(12.5, TEXT, l.faint))) }
+}
+
+/// What's in one folder, which begins at `top`. Each folder's contents grow out from under it, so nothing slides across anything.
+/// What's far from the view is only empty room.
+priv fn folder(s: State, mut v: ui.View<Msg>, r: Rows, at: u64, depth: u64, top: f32) {
+    let t = s.known_files[r.known].tree
+    let open = s.browses[r.at].open
+    let y = top
+    let away: f32 = 0.0
+    let n: u64 = 0
+    for i in t.all[at].folders {
+        let is_open = open.contains(t.all[i].path)
+        let tall = if is_open { t.rows_in(i, open).to_f32() * FILE_ROW } else { 0.0 }
+        if y + FILE_ROW + tall < r.from || y > r.upto { away += FILE_ROW + tall; y += FILE_ROW + tall; continue }
+        if away > 0.0 { v.spacer("away$n", .Fill, .Fixed { pt: away }); away = 0.0; n += 1 }
+        folder_row(s, mut v, r, t.all[i].path, t.all[i].name, depth, is_open)
+        match begin_unfold(mut v, "in-${t.all[i].path}", is_open, tall) {
             .Some { value } => {
                 let all = v.open_col("all", ui.Box {})
-                folder(s, mut v, below, depth + 1, p, t, width)
+                folder(s, mut v, r, i, depth + 1, y + FILE_ROW)
                 v.end(move all)
                 v.end(move value)
             }
             .None => {}
         }
+        y += FILE_ROW + tall
     }
+    if away > 0.0 { v.spacer("away$n", .Fill, .Fixed { pt: away }) }
+    file_rows(s, mut v, r, t.all[at].files, depth, y)
 }
 
-priv fn file_row(s: State, mut v: ui.View<Msg>, r: gush.core.FileRow, t: gush.core.Thread, width: f32) {
+/// The files of one folder, or those that were found, of which the first is at `top`.
+priv fn file_rows(s: State, mut v: ui.View<Msg>, r: Rows, files: Vec<str>, depth: u64, top: f32) {
+    let first = std.num.min(files.len(), (std.num.max(0.0, r.from - top) / FILE_ROW).to_u64())
+    let last = std.num.min(files.len(), (std.num.max(0.0, r.upto - top) / FILE_ROW).to_u64() + 1)
+    if first > 0 { v.spacer("above", .Fill, .Fixed { pt: first.to_f32() * FILE_ROW }) }
+    for i in first..std.num.max(first, last) { file_row(s, mut v, r, files[i], depth) }
+    if std.num.max(first, last) < files.len() { v.spacer("below", .Fill, .Fixed { pt: (files.len() - std.num.max(first, last)).to_f32() * FILE_ROW }) }
+}
+
+priv fn folder_row(s: State, mut v: ui.View<Msg>, r: Rows, path: str, name: str, depth: u64, open: bool) {
     let l = s.look
-    let row = v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) })
-    let name = v.style(ink(13.0, if r.folder { TEXT_MEDIUM } else { TEXT }, if r.folder { l.ink } else { l.quiet }))
-    let small = v.style(ink(12.5, TEXT, l.faint))
-    let more = v.style(ink(12.0, TEXT_MEDIUM, l.finished))
-    let less = v.style(ink(12.0, TEXT_MEDIUM, l.failed))
-    let left = 10.0 + r.depth.to_f32() * 16.0
-    v.row("r-${r.path}", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, pad: ui.Insets { left, top: 0.0, right: 10.0, bottom: 0.0 }, style: row }) { mut v =>
-        v.on_click(if r.folder { .FoldFolder(r.path.clone()) } else { .Read(r.path.clone()) })
-        if r.folder { arrow(s, mut v, "o", r.open) }
-        else { icon(s, mut v, "o", "file-text", .Faint) }
-        v.text_box("n", fit(mut v, r.name, ui.Font.sized(13.0, TEXT_MEDIUM), width - left - 130.0), .Hug, .Hug, name)
-        if !s.finding.is_empty() {
-            let room = width - left - 150.0 - v.measure_text(r.name, ui.Font.sized(13.0, TEXT_MEDIUM))
-            if room > 40.0 { v.text_box("d", fit(mut v, gush.core.folder_of(r.path), ui.Font.sized(12.5, TEXT), room), .Hug, .Hug, small) }
-        }
-        v.space()
-        for c in t.changes {
-            if c.path != r.path { continue }
-            if c.added > 0 { v.text_box("a", "+${c.added}", .Hug, .Hug, more) }
-            if c.removed > 0 { v.text_box("r", "−${c.removed}", .Hug, .Hug, less) }
-        }
+    let left = 8.0 + depth.to_f32() * 16.0
+    v.row("r-$path", ui.Box { h: .Fixed { pt: FILE_ROW }, align: .Center, gap: 7.0, pad: ui.Insets { left, top: 0.0, right: 8.0, bottom: 0.0 }, style: row_style(l, mut v) }) { mut v =>
+        v.on_click(.FoldFolder { thread: r.thread, path: path.clone() })
+        v.describe_label(name)
+        arrow(s, mut v, "o", open)
+        let _ = named(mut v, name, r.width - left - 60.0, TEXT_MEDIUM, l.ink)
     }
 }
 
-priv fn reading(s: State, mut v: ui.View<Msg>, width: f32) {
+priv fn file_row(s: State, mut v: ui.View<Msg>, r: Rows, path: str, depth: u64) {
     let l = s.look
-    let name = v.style(ink(13.0, TEXT_MEDIUM, l.ink))
-    let small = v.style(ink(12.5, TEXT, l.faint))
-    let base = gush.core.last_part(s.reading)
-    let room = width - 80.0 - v.measure_text(base, ui.Font.sized(13.0, TEXT_MEDIUM))
-    v.row("file", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 14.0, bottom: 4.0 } }) { mut v =>
-        tool(s, mut v, "back", "arrow-left", "Back to the files", false, l.sheet, .Read(""))
-        v.text_box("n", base, .Hug, .Hug, name)
-        v.text_box("d", fit(mut v, gush.core.folder_of(s.reading), ui.Font.sized(12.5, TEXT), room), .Hug, .Hug, small)
-    }
-    let text = s.text_of(s.reading)
-    v.scroll("text", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 16.0 } }) { mut v =>
-        if text.is_empty() {
-            v.col("none", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v => nothing_here(l, mut v, "Nothing to show", "This is a made-up project, and this file is only a name.", width - 57.0) }
-        } else { source(l, mut v, text, width - 17.0) }
-    }
-}
-
-priv fn source(l: Look, mut v: ui.View<Msg>, text: str, wide: f32) {
-    let lines = text.split("\n")
-    let row_h: f32 = 20.0
-    let box = v.style(ui.Style { bg: .Some(l.tint(l.sheet, 0.035)), radius: 8.0, clip_children: true })
-    v.stack("lines", ui.Box { h: .Fixed { pt: lines.len().to_f32() * row_h + 12.0 }, style: box }) { mut v =>
-        for i in 0..lines.len() {
-            let y = 7.0 + i.to_f32() * row_h
-            let _ = v.paint_text("${i + 1}", ui.PaintText { at: ui.Rect.new(8.0, y, 30.0, row_h), color: l.faint, font: ui.Font.aligned(11.0, CODE, .Right) })
-            let start = lines[i].trim()
-            let aside = start.starts_with("//") || start.starts_with("--") || start.starts_with("#")
-            let _ = v.paint_text(lines[i], ui.PaintText { at: ui.Rect.new(50.0, y, wide - 54.0, row_h), color: if aside { l.faint } else { l.ink }, font: ui.Font.sized(12.0, CODE) })
+    let finding = !s.browses[r.at].finding.trim().is_empty()
+    let left = 8.0 + depth.to_f32() * 16.0
+    let name = gush.core.last_part(path)
+    v.row("r-$path", ui.Box { h: .Fixed { pt: FILE_ROW }, align: .Center, gap: 7.0, pad: ui.Insets { left, top: 0.0, right: 8.0, bottom: 0.0 }, style: row_style(l, mut v) }) { mut v =>
+        v.on_click(.Read { thread: r.thread, path: path.clone() })
+        v.describe_label(path)
+        icon(s, mut v, "o", "file-text", .Faint)
+        if finding {
+            let font = ui.Font.sized(13.0, TEXT)
+            let said = fit(mut v, name, font, r.width - left - 130.0)
+            v.text_box("n", said, .Hug, .Hug, v.style(ui.Style { font, color: .Some(l.quiet) }))
+            let small = ui.Font.sized(12.5, TEXT)
+            let room = r.width - left - 150.0 - v.measure_text(said, font)
+            if room > 40.0 { v.text_box("d", fit(mut v, gush.core.folder_of(path), small, room), .Hug, .Hug, v.style(ui.Style { font: small, color: .Some(l.faint) })) }
+            v.space()
+        } else { named(mut v, name, r.width - left - 130.0, TEXT, l.quiet) }
+        let inside = s.known_files[r.known].inside
+        for c in s.threads[r.thread].changes {
+            if c.path.len() != inside.len() + path.len() || !c.path.ends_with(path) || !c.path.starts_with(inside) { continue }
+            if c.added == 0 && c.removed == 0 && c.kind == .New { v.text_box("k", "New", .Hug, .Hug, v.style(ink(12.0, TEXT, l.faint))) }
+            if c.added > 0 { v.text_box("a", "+${c.added}", .Hug, .Hug, v.style(ink(12.0, TEXT_MEDIUM, l.finished))) }
+            if c.removed > 0 { v.text_box("r", "−${c.removed}", .Hug, .Hug, v.style(ink(12.0, TEXT_MEDIUM, l.failed))) }
         }
-        v.describe_label("The text of the file")
     }
 }
 
-/// What's in a file. Until there's an engine to read real ones, only a few made-up files have text.
-priv fn State.text_of(s: State, path: str) -> str {
-    for (name, text) in s.texts { if name == path { return text.clone() } }
-    ""
+priv fn row_style(l: Look, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { radius: 7.0, hover_bg: .Some(l.tint(l.sheet, 0.05)) }) }
+
+/// A name that takes all the room there is. Blood only remembers so many widths, so a name is only measured when it may not fit.
+priv fn named(mut v: ui.View<Msg>, name: str, room: f32, face: u8, color: ui.Color) {
+    let font = ui.Font.sized(13.0, face)
+    let said = if name.len().to_f32() * 9.0 <= room { name.clone() } else { fit(mut v, name, font, room) }
+    v.stack("n", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 } }) { mut v => let _ = v.paint_text(said, ui.PaintText { at: ui.Rect.new(0.0, 0.5, room + 8.0, 18.0), color, font }) }
 }

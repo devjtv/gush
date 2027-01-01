@@ -143,7 +143,7 @@ test "a tab that's let go on the one in front is part of it from then on" {
 }
 
 test "a part says what it is and whose" {
-    for k in [PartKind.Chat, .Terminal, .Changes] { assert kind_of(part_of(7, k)) == k && thread_of(part_of(7, k)) == 7 }
+    for k in [PartKind.Chat, .Terminal, .Changes, .Files] { assert kind_of(part_of(7, k)) == k && thread_of(part_of(7, k)) == 7 }
     // The number for a thread that hasn't begun is nobody's.
     assert kind_of(18446744073709551615) == .Chat && thread_of(18446744073709551615) == 18446744073709551615
     let b = Board { project: "p", tabs: [tab_of([0, part_of(0, .Terminal), 1, part_of(1, .Changes)], 1)] }

@@ -11,6 +11,11 @@ pub struct FileList {
     pub files: Vec<str> = []
     /// There are more than these.
     pub more: bool = false
+    /// Where the folder is in its repository, ending in "/", or empty at the top. Git names what changed from there.
+    pub inside: str = ""
+    /// See `mark_of`. With `same` nothing changed since the list with that mark, and no files are filled in.
+    pub mark: str = ""
+    pub same: bool = false
 }
 
 /// The most files the engine lists.

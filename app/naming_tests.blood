@@ -86,9 +86,9 @@ test "files are asked for once, on the computer the thread is on" {
     let s = page()
     s.live = true
     s.now_ms = 50_000
-    s.want_files(0, 10_000, true)
+    assert s.want_files(0, 10_000, true)
     let n = s.asks.len()
-    s.want_files(0, 10_000, true)
+    assert !s.want_files(0, 10_000, true)
     assert s.asks.len() == n && s.asks.any({ a => a is .Files { .. } })
     s.take_files("", gush.core.FileList { folder: s.folder_on(s.threads[0].project, 0), files: ["one.md"] })
     assert s.named_at(0, "@one.md").len() == 1

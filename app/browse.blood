@@ -1,0 +1,372 @@
+/// Looking through a project's files: what's open in each thread's Files, and when the engine is asked for it. What's drawn is in
+/// `files.blood` and `reading.blood`. The lists themselves are the ones that naming a file uses as well.
+namespace gush
+
+/// What someone looks at in one thread's files.
+pub struct Browse {
+    /// By its place in the list.
+    pub thread: u64
+    pub finding: str = ""
+    /// The files with that in their path.
+    pub hits: Vec<str> = []
+    pub open: Vec<str> = []
+    /// The file that's read, or "" for the folders. `turn` goes up with each one, so every file starts at its top.
+    pub reading: str = ""
+    pub turn: u64 = 0
+    pub page: FilePage = FilePage {}
+    /// Something happened in the thread since the list and the file were last asked for.
+    pub stale: bool = false
+    pub stale_page: bool = false
+}
+
+/// What's in the file that's read.
+pub struct FilePage {
+    pub known: bool = false
+    pub mark: str = ""
+    pub why: str = ""
+    /// The key of its picture, or empty.
+    pub picture: str = ""
+    pub lines: Vec<CodeLine> = []
+    pub asked_ms: u64 = 0
+    pub waits: bool = false
+}
+
+/// How wide the letters of a line are: one byte and one place each, one place each, or anything.
+@derive(Copy, Eq, std.Show)
+pub enum Spacing { Plain, Even, Loose }
+
+/// A line of a file, ready to be drawn. `cells` is how many letters wide it is.
+pub struct CodeLine { pub text: str, pub cells: u64, pub spacing: Spacing, pub spans: Vec<syntax.Span> }
+
+/// The part of a long list or file that's in view. What's far from it isn't drawn.
+@derive(Copy)
+pub struct FileSight { pub id: ui.Id, pub at: f32, pub high: f32 }
+
+/// How long after something changed before looking, and how often to look by itself while it's on screen.
+priv const FILES_SETTLE_MS: u64 = 600
+priv const LIST_EACH_MS: u64 = 15_000
+priv const PAGE_EACH_MS: u64 = 5_000
+/// An answer that takes longer isn't coming.
+const FILES_LOST_MS: u64 = 30_000
+/// Engines from before this can't read files.
+const READS_FROM: u64 = 24
+/// As many threads keep the text of their file while nobody sees it.
+priv const KEEP_PAGES: u64 = 4
+/// Longer lines stay in one colour.
+priv const PLAIN_FROM: u64 = 2000
+
+pub fn State.browse_of(s: State, thread: u64) -> Option<u64> { s.browses.find_index({ b => b.thread == thread }) }
+
+/// The same, and made when it isn't there.
+fn State.browse_in(mut s: State, thread: u64) -> u64 { s.browse_of(thread) ?? { s.browses.push(Browse { thread }); s.browses.len() - 1 } }
+
+/// What the files of a project on one computer are kept under.
+pub fn State.files_key(s: State, project: u64, computer: u64) -> str { if s.live { s.past_key(project, computer) } else { "sample$project" } }
+
+/// The list for a thread, once it's here.
+pub fn State.files_for(s: State, thread: u64) -> Option<u64> {
+    let t = s.threads[thread]
+    if t.project >= s.projects.len() { return .None }
+    let key = s.files_key(t.project, t.computer)
+    s.known_files.find_index({ k => k.key == key && k.known })
+}
+
+/// Whether a part of the tab in front can really be seen: a small window shows only one.
+priv fn State.is_part_seen(s: State, part: u64) -> bool {
+    let at = s.panes.find_index({ p => p == part }) ?? return false
+    s.layout(if s.win_w < 1.0 { 1440.0 } else { s.win_w }).of(at) is .Some(_)
+}
+
+pub fn State.shows_files(s: State, thread: u64) -> bool {
+    if s.page != .Threads || s.panes.is_empty() { return false }
+    let part = gush.core.part_of(thread, .Files)
+    s.is_part_seen(part) || (s.side_open && s.tab == .Files && s.shown() == thread && !s.panes.contains(part))
+}
+
+/// Why a thread's files can't be had, and what would help. None when they can.
+pub fn State.no_files(s: State, thread: u64) -> Option<(str, str)> {
+    let t = s.threads[thread]
+    if !s.live { return .None }
+    if t.computer == 0 {
+        return if s.engine_old { .Some(("Waiting for your agents to finish", "Gush was updated. Its new engine starts once no agent is working, and then the files show up here.")) } else { .None }
+    }
+    let far = s.far[t.computer - 1]
+    let on = s.computers[t.computer].called()
+    if !far.ready { return if s.files_for(thread) is .Some(_) { .None } else { .Some(("$on can't be reached", "The files show up here once it's connected.")) } }
+    if far.level < READS_FROM { return .Some(("$on needs a newer Gush", "Files show up here once Gush is updated there. You can do that under Computers.")) }
+    if s.folder_on(t.project, t.computer).is_empty() { return .Some(("This project isn't on $on any more", "So there are no files to show.")) }
+    .None
+}
+
+/// Something in a thread may have changed its files.
+fn State.files_stale(mut s: State, thread: u64) { if s.browse_of(thread) is .Some(i) { s.browses[i].stale = true; s.browses[i].stale_page = true } }
+
+/// Asks for what's on screen and may be out of date. Nothing else is ever asked for.
+fn State.look_at_files(mut s: State) {
+    if s.page != .Threads { return }
+    for at in s.threads_on() {
+        if !s.shows_files(at) { continue }
+        let i = s.browse_in(at)
+        if s.no_files(at) is .Some(_) { continue }
+        let t = s.threads[at]
+        let on = t.computer
+        if on > 0 && !s.far[on - 1].ready { continue }
+        let id = t.id.clone()
+        let took = if s.files_for(at) is .Some(k) { s.known_files[k].took_ms } else { 0 }
+        let stale = s.browses[i].stale
+        // A folder that takes long to list is listed less often.
+        if s.want_files(at, std.num.max(if stale { FILES_SETTLE_MS } else { LIST_EACH_MS }, took * (if stale { 2 } else { 8 })), true) { s.browses[i].stale = false }
+        let path = s.browses[i].reading.clone()
+        if path.is_empty() || id.is_empty() { continue }
+        let p = s.browses[i].page
+        let since = s.now_ms - std.num.min(s.now_ms, p.asked_ms)
+        let due = if p.waits { since > FILES_LOST_MS } else if !p.known || p.asked_ms == 0 { true } else { since > (if s.browses[i].stale_page { FILES_SETTLE_MS } else { PAGE_EACH_MS }) }
+        if !due { continue }
+        let had = p.mark.clone()
+        s.browses[i].page.waits = true
+        s.browses[i].page.asked_ms = s.now_ms
+        s.browses[i].stale_page = false
+        s.ask_on(on, .ReadFile { thread: id, path, had })
+    }
+    if s.browses.len() > KEEP_PAGES {
+        for n in 0..s.browses.len() { if s.browses[n].page.known && !s.shows_files(s.browses[n].thread) { s.browses[n].page = FilePage {} } }
+    }
+}
+
+/// How soon to listen for a file that someone is waiting for.
+pub fn State.page_wait(s: State) -> Option<u64> {
+    for b in s.browses { if b.page.waits && s.now_ms < b.page.asked_ms + FILES_LOST_MS && s.shows_files(b.thread) { return .Some(if b.page.known { 200 } else { 30 }) } }
+    .None
+}
+
+/// What was asked on an older connection may never be answered.
+fn State.files_anew(mut s: State) { for b in mut s.browses { b.page.waits = false; b.page.asked_ms = 0 } }
+
+/// What a file holds came in. It can be for one that was left since.
+pub fn State.take_file(mut s: State, thread: str, path: str, file: gush.core.FileText) {
+    let at = s.thread_called(thread) ?? return
+    let i = s.browse_of(at) ?? return
+    if s.browses[i].reading != path { return }
+    s.browses[i].page.waits = false
+    if file.same { return }
+    let key = if file.picture.is_empty() { "" } else { "$PAGE$thread/$path/${file.mark}" }
+    if !key.is_empty() && !s.shots.asked.contains(key) { s.shots.asked.push(key.clone()); s.came_shots.push((key.clone(), file.picture.clone())) }
+    s.browses[i].page = page_of(path, file, key, s.browses[i].page.asked_ms)
+    // It's about places in the text that was there before.
+    if s.pick is .Some(p) && p.file == .Some(at) { s.pick = .None }
+    s.changed = true
+}
+
+fn page_of(path: str, file: gush.core.FileText, picture: str, asked_ms: u64) -> FilePage {
+    FilePage { known: true, mark: file.mark.clone(), why: file.why.clone(), picture: picture.clone(), lines: if file.why.is_empty() && picture.is_empty() { code_of(file.text, gush.core.language_of(path)) } else { [] }, asked_ms }
+}
+
+/// A whole file in lines with their colours. The colours depend on everything above, so they're found once and kept.
+fn code_of(text: str, lang: str) -> Vec<CodeLine> {
+    let out: Vec<CodeLine> = []
+    if text.is_empty() { return out }
+    let lexer = syntax.start(lang)
+    let bare = lang.is_empty()
+    for raw in text.split("\n") {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+        if out.is_empty() && line.starts_with("\u{feff}") { line = line[3..line.len()].clone() }
+        if line.contains("\t") { line = line.replace("\t", "    ") }
+        let (cells, spacing) = measured(line)
+        let spans: Vec<syntax.Span> = []
+        if !bare && line.len() <= PLAIN_FROM { syntax.lex_line(mut lexer, line, mut spans) }
+        out.push(CodeLine { text: line, cells, spacing, spans })
+    }
+    // The line break at the end of a file begins no line of its own.
+    if out.len() > 1 && out[out.len() - 1].text.is_empty() { let _ = out.pop() ?? return out }
+    out
+}
+
+priv fn measured(line: str) -> (u64, Spacing) {
+    let bytes = std.bytes.of_str(line)
+    if !bytes.any({ b => b >= 0x80 || b < 0x20 }) { return (line.len(), .Plain) }
+    let cells: u64 = 0
+    let even = true
+    for c in line.chars() {
+        // What the code font has itself, and is as wide as its other letters.
+        if c < 0x20 || c >= 0x500 && !(c >= 0x2010 && c <= 0x203a) { even = false }
+        cells += places_of(c)
+    }
+    (cells, if even { .Even } else { .Loose })
+}
+
+/// Chinese, Japanese and Korean letters and small pictures are as wide as two others.
+priv fn places_of(c: u32) -> u64 { if c >= 0x1100 && c < 0xfe00 && !(c >= 0x1e00 && c < 0x2e80) || c >= 0x1f000 { 2 } else { 1 } }
+
+// A long line goes on below itself
+
+/// How many rows a line takes when `cols` letters fit beside each other.
+pub fn CodeLine.rows(c: CodeLine, cols: u64) -> u64 { if c.cells <= cols { 1 } else if c.by_words() { c.starts(cols).len() } else { (c.cells + cols - 1) / cols } }
+
+/// Whether it breaks between words. Very long lines break anywhere, so they stay quick.
+priv fn CodeLine.by_words(c: CodeLine) -> bool { c.spacing != .Loose && c.cells <= PLAIN_FROM && c.text.contains(" ") }
+
+/// How many cells its later rows are moved in: a little more than the line itself, so they don't look like lines of their own.
+pub fn CodeLine.hang(c: CodeLine, cols: u64) -> u64 {
+    if c.cells <= cols || !c.by_words() { return 0 }
+    let n: u64 = 0
+    for ch in c.text.chars() { if ch != ' ' { break }; n += 1 }
+    std.num.min(n + 2, cols / 3)
+}
+
+/// Where each of its rows begins. A word that's longer than a row is broken.
+priv fn CodeLine.starts(c: CodeLine, cols: u64) -> Vec<u64> {
+    let later = cols - c.hang(cols)
+    let out: Vec<u64> = [0]
+    let room = cols
+    let at: u64 = 0
+    let used: u64 = 0
+    // After the last space, where a new row may begin.
+    let gap: Option<(u64, u64)> = .None
+    let begun = false
+    for ch in c.text.chars() {
+        let wide = places_of(ch)
+        if ch != ' ' && used + wide > room {
+            let to = at
+            let over: u64 = 0
+            if gap is .Some((byte, cells)) && used - cells + wide <= later { to = byte; over = used - cells }
+            out.push(to)
+            used = over
+            gap = .None
+            room = later
+        }
+        used += wide
+        at += if ch < 0x80 { 1 } else if ch < 0x800 { 2 } else if ch < 0x10000 { 3 } else { 4 }
+        if ch != ' ' { begun = true } else if begun { gap = .Some((at, used)) }
+    }
+    out
+}
+
+/// The stretch of it that's in one of its rows.
+pub fn CodeLine.part(c: CodeLine, row: u64, cols: u64) -> (u64, u64) {
+    if c.cells <= cols { return if row == 0 { (0, c.text.len()) } else { (c.text.len(), c.text.len()) } }
+    if c.by_words() {
+        let all = c.starts(cols)
+        let end = c.text.len()
+        return (if row < all.len() { all[row] } else { end }, if row + 1 < all.len() { all[row + 1] } else { end })
+    }
+    let last = row + 1 >= c.rows(cols)
+    if c.spacing == .Plain { return (std.num.min(row * cols, c.text.len()), if last { c.text.len() } else { (row + 1) * cols }) }
+    (c.byte_at(row * cols), if last { c.text.len() } else { c.byte_at((row + 1) * cols) })
+}
+
+/// Where the letter begins that has so many cells before it.
+pub fn CodeLine.byte_at(c: CodeLine, cells: u64) -> u64 {
+    if c.spacing == .Plain { return std.num.min(cells, c.text.len()) }
+    let at: u64 = 0
+    let n: u64 = 0
+    for ch in c.text.chars() {
+        if n >= cells { break }
+        n += places_of(ch)
+        at += if ch < 0x80 { 1 } else if ch < 0x800 { 2 } else if ch < 0x10000 { 3 } else { 4 }
+    }
+    at
+}
+
+/// How many cells a stretch of it takes.
+pub fn CodeLine.cells_in(c: CodeLine, from: u64, upto: u64) -> u64 {
+    if c.spacing == .Plain { return upto - from }
+    let n: u64 = 0
+    for ch in c.text[from..upto].chars() { n += places_of(ch) }
+    n
+}
+
+/// The line that's at a row of the whole file, and which of its own rows that is. Past the end it's the last one.
+pub fn row_line(lines: Vec<CodeLine>, row: u64, cols: u64) -> (u64, u64) {
+    let left = row
+    for i in 0..lines.len() { let n = lines[i].rows(cols); if left < n { return (i, left) }; left -= n }
+    if lines.is_empty() { (0, 0) } else { (lines.len() - 1, lines[lines.len() - 1].rows(cols) - 1) }
+}
+
+// What people do
+
+pub fn State.read_file(mut s: State, thread: u64, path: str) {
+    let i = s.browse_in(thread)
+    s.browses[i].reading = path.clone()
+    s.browses[i].turn += 1
+    s.browses[i].page = FilePage {}
+    if s.pick is .Some(p) && p.file == .Some(thread) { s.pick = .None }
+    if s.live || path.is_empty() { return }
+    let text = ""
+    for x in s.texts { if x.0 == path { text = x.1.clone() } }
+    s.browses[i].page = page_of(path, gush.core.FileText { text, why: if text.is_empty() { "This is a made-up project, and this file is only a name." } else { "" } }, "", 0)
+}
+
+pub fn State.find_file(mut s: State, thread: u64, move text: str) {
+    let i = s.browse_in(thread)
+    s.browses[i].finding = move text
+    s.find_again(i)
+}
+
+priv fn State.find_again(mut s: State, i: u64) { s.browses[i].hits = if s.files_for(s.browses[i].thread) is .Some(k) { gush.core.files_with(s.known_files[k].files.view_of(), s.browses[i].finding) } else { [] } }
+
+pub fn State.fold_folder(mut s: State, thread: u64, path: str) {
+    let i = s.browse_in(thread)
+    if s.browses[i].open.contains(path) { s.browses[i].open.retain({ f => f != path }) } else { s.browses[i].open.push(path.clone()) }
+}
+
+/// A list is another one now.
+fn State.files_changed(mut s: State, key: str) {
+    for i in 0..s.browses.len() {
+        let t = s.threads[s.browses[i].thread]
+        if !s.browses[i].finding.trim().is_empty() && t.project < s.projects.len() && s.files_key(t.project, t.computer) == key { s.find_again(i) }
+    }
+}
+
+/// The whole path of a file, as its own computer writes it.
+pub fn State.full_path(s: State, thread: u64, path: str) -> str {
+    let t = s.threads[thread]
+    let folder = s.folder_on(t.project, t.computer)
+    if folder.is_empty() { path.clone() } else if folder.contains("\\") { "$folder\\${path.replace("/", "\\")}" } else { "$folder/$path" }
+}
+
+/// Made-up projects have their files at once.
+fn State.know_sample_files(mut s: State) {
+    for p in 0..s.projects.len() {
+        let files = s.projects[p].files.clone()
+        s.known_files.push(KnownFiles { key: "sample$p", asked_ms: 0, tree: gush.core.tree_of(files.view_of()), files, known: true })
+    }
+}
+
+// On screen
+
+/// Where the files of a thread are drawn: in a part of their own, or on the right side.
+fn State.files_root(s: State, thread: u64) -> ui.Id {
+    let parts = ui.Id.root().child("window").child("parts")
+    if s.beside_of(thread, .Files) is .Some(at) { parts.child("panes").child("pane$at").child("body") } else { parts.child("panel").child("full").child("body").child("Files$thread") }
+}
+
+/// What scrolls in there.
+fn State.files_scroll(s: State, b: Browse) -> ui.Id {
+    let root = s.files_root(b.thread)
+    if b.reading.is_empty() { root.child("all").child("files") } else { root.child("one").child("text${b.turn}") }
+}
+
+/// What's near enough to the view to be drawn, from the top of what scrolls.
+fn State.near(s: State, b: Browse) -> (f32, f32) {
+    let id = s.files_scroll(b)
+    for x in s.file_sights { if x.id == id { return (x.at - x.high, x.at + 2.0 * x.high) } }
+    (0.0, std.num.max(900.0, s.win_h) * 1.5)
+}
+
+/// Remembers what's in view. True when that has moved so far that another part has to be drawn.
+pub fn see_files(w: ui.Scene<Msg>, mut s: State) -> bool {
+    let far = false
+    let now: Vec<FileSight> = []
+    for b in s.browses {
+        if !s.shows_files(b.thread) { continue }
+        let id = s.files_scroll(b)
+        let range = w.scroll_range_of(id) ?? continue
+        let at = w.eph.scroll_at(id, w.now_ns).x
+        let had = s.file_sights.find_index({ x => x.id == id })
+        if had is .Some(i) && std.f32.abs(s.file_sights[i].at - at) < range.height / 2.0 && s.file_sights[i].high == range.height { now.push(s.file_sights[i]); continue }
+        now.push(FileSight { id, at, high: range.height })
+        if had is .Some(_) || at > 0.0 || range.height > s.win_h { far = true }
+    }
+    s.file_sights = move now
+    far
+}

@@ -15,8 +15,8 @@ What it does that Gush doesn't, best first. Features only: no code or branding i
 11. Done 2026-12-31: notifications and a sound from the system, while Gush is behind another window. Not tried by hand on Mac and Linux.
 
 12. Tabs and splits for each project (`core/board.blood` has the rules, `app/tabs.blood` the row). Done 2026-12-31: tabs, and chats
-    beside and below each other. Done 2027-01-01: a terminal and changes as parts (`app/beside.blood`); closing one leaves what runs
-    in it alone. Next: files.
+    beside and below each other. Done 2027-01-01: a terminal, changes and files as parts (`app/beside.blood`); closing one leaves what
+    runs in it alone.
 
 13. Done 2026-12-31: a sidebar that can be resized and collapses to a strip with the projects' logos (`app/rail.blood`). Scenes are
     drawn 452 points wide with 80 points of sky above, in a picture of their own; what shows is a part of that, never stretched.

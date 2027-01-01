@@ -1,0 +1,51 @@
+/// What's in a file of a thread's folder, for a window. It only ever reads ordinary files that are really inside that folder, and
+/// does it beside the engine's own loop.
+namespace gush.engine
+
+struct ReadOne { thread: str, path: str, had: str }
+
+fn read_one(folder: str, path: str, had: str) -> gush.core.FileText needs { std.sys.Fs } {
+    if folder.is_empty() || !gush.core.stays_inside(path, on_windows()) { return no("This isn't a file in the project's folder.") }
+    // Links are followed first, so what counts is where the file really is.
+    let root = std.sys.Fs.resolve(folder) catch { std.sys.IoError { .. } => return no("The project's folder isn't there any more.") }
+    let full = std.sys.Fs.resolve(gush.link.join(root, path)) catch { std.sys.IoError { .. } => return no("This file isn't there any more.") }
+    if !is_under(full, root) { return no("This is a link to somewhere outside the project's folder, so Gush doesn't open it.") }
+    let it = std.sys.Fs.lstat(full) catch { std.sys.IoError { kind, .. } => return no(if kind is .Denied { "Gush isn't allowed to read this file." } else { "This file isn't there any more." }) }
+    if it.kind is .Dir { return no("This is a folder.") }
+    if !(it.kind is .File) { return no("This isn't an ordinary file.") }
+    let mark = "${it.len}-${it.modified.ns}"
+    if mark == had { return gush.core.FileText { mark, same: true } }
+    let picture = gush.core.is_picture(path)
+    if it.len > (if picture { MOST_FILE } else { gush.core.MOST_READ }) { return gush.core.FileText { mark, why: "This file is too large to show here (${size_said(it.len)})." } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(full, MOST_FILE) catch { std.sys.IoError { kind, .. } => return no(if kind is .Denied { "Gush isn't allowed to read this file." } else { "This file can't be read right now." }) }
+    if picture {
+        let (copy, _, _) = small_copy(bytes.view_of()) ?? return gush.core.FileText { mark, why: "Gush can't show this picture." }
+        return gush.core.FileText { mark, picture: std.enc.base64_str(copy.view_of(), .Standard) }
+    }
+    // It can have grown since.
+    if bytes.len() > gush.core.MOST_READ { return gush.core.FileText { mark, why: "This file is too large to show here (${size_said(bytes.len())})." } }
+    if bytes.view_of().any({ b => b == 0 }) { return gush.core.FileText { mark, why: "This isn't a text file." } }
+    gush.core.FileText { mark, text: std.text.from_utf8_lossy(bytes.view_of()) }
+}
+
+priv fn no(why: str) -> gush.core.FileText { gush.core.FileText { why: why.clone() } }
+
+/// Whether one path is inside the other. Both have been resolved.
+fn is_under(path: str, root: str) -> bool {
+    let (p, r) = (path.replace("\\", "/"), root.replace("\\", "/"))
+    if !on_windows() { p = path.clone(); r = root.clone() }
+    if !r.ends_with("/") { r.push("/") }
+    if std.os.target() is .Linux { p.starts_with(r) } else { p.lower().starts_with(r.lower()) }
+}
+
+priv fn size_said(bytes: u64) -> str { let tenths = bytes * 10 / 1_048_576; "${tenths / 10}.${tenths % 10} MB" }
+
+/// Only threads the engine knows, so an id can't lead to another folder.
+fn Hub.want_file(mut h: Hub, conn: u64, thread: str, path: str, had: str) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = h.find(thread) else {
+        h.say(conn, .File { thread: thread.clone(), path: path.clone(), file: gush.core.FileText { why: "The engine doesn't know this thread." } })
+        return
+    }
+    // Someone is waiting for it, so it goes before the lists.
+    h.finds.insert(0, FilesJob { folder: h.threads[at].setup.folder.clone(), conn, env: [], data: "", read: .Some(ReadOne { thread: thread.clone(), path: path.clone(), had: had.clone() }) }) ?? ()
+}

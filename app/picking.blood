@@ -18,6 +18,8 @@ pub struct Pick {
     pub press: Option<ChatPress> = .None
     /// The link it began on, which opens when nothing gets selected.
     pub link: str = ""
+    /// It's in the file that this thread's Files show. Then an item is a line of it. See `reading.blood`.
+    pub file: Option<u64> = .None
 }
 
 /// Which places come first.
@@ -42,7 +44,7 @@ pub fn Marks.of(h: Marks, part: u64, long: u64) -> Option<(u64, u64)> {
 
 pub fn State.shade(s: State, thread: u64, item: u64) -> Marks {
     let .Some(p) = s.pick else { return Marks {} }
-    if p.press is .Some(_) || p.from == p.to || s.threads[thread].id != p.thread { return Marks {} }
+    if p.press is .Some(_) || p.from == p.to || p.file is .Some(_) || s.threads[thread].id != p.thread { return Marks {} }
     let (from, upto) = p.ends()
     if item < from.item || item > upto.item { Marks {} } else { Marks { on: true, item, from, upto } }
 }
@@ -74,6 +76,7 @@ pub fn parts_of(it: gush.core.Item) -> Vec<Piece> {
 /// What's selected, as plain text.
 pub fn State.picked_text(s: State) -> str {
     let .Some(p) = s.pick else { return "" }
+    if p.file is .Some(at) { return s.picked_code(at, p) }
     let at = s.threads.find_index({ t => t.id == p.thread }) ?? return ""
     let (from, upto) = p.ends()
     let out = ""
@@ -109,7 +112,7 @@ pub fn State.pick_press(mut s: State, pane: u64, press: ChatPress) {
     if !s.is_chat(pane) { return }
     s.focus = pane
     let thread = s.threads[s.thread_on(pane)].id.clone()
-    let had = s.pick is .Some(p) && p.thread == thread
+    let had = s.pick is .Some(p) && p.thread == thread && p.file is .None
     if press.extend && had { if s.pick is .Some(p) { s.pick = .Some(Pick { thread, from: p.from, to: p.to, held: true, press: .Some(press) }) } }
     else { s.pick = .Some(Pick { thread, held: true, press: .Some(ChatPress { extend: false, ..press }) }) }
 }
@@ -118,7 +121,7 @@ pub fn State.pick_press(mut s: State, pane: u64, press: ChatPress) {
 pub fn State.pick_let_go(mut s: State) {
     if s.pick is .Some(p) {
         if p.held && p.from == p.to && p.press is .None && !p.link.is_empty() { s.open_link = p.link.clone() }
-        s.pick = .Some(Pick { thread: p.thread.clone(), from: p.from, to: p.to, press: p.press })
+        s.pick = .Some(Pick { thread: p.thread.clone(), from: p.from, to: p.to, press: p.press, file: p.file })
     }
     s.to_field = true
 }
@@ -137,7 +140,7 @@ pub fn picks(mut v: ui.View<Msg>, pane: u64) {
 // On screen
 
 /// How much closer to the edge than this the chat begins to scroll along.
-priv const NEAR_EDGE: f32 = 6.0
+const NEAR_EDGE: f32 = 6.0
 
 fn State.lines_id(s: State, pane: u64) -> ui.Id { s.talk_id(pane).child("mid").child("lines${s.panes[pane]}") }
 fn State.block_id(s: State, pane: u64, block: u64) -> ui.Id { s.lines_id(pane).child("b$block") }
@@ -190,6 +193,7 @@ pub fn State.link_under(s: State, w: ui.Scene<Msg>, host: u64, x: f32, y: f32) -
 /// Whether the pointer is on text that can be selected.
 pub fn State.over_text(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     if s.page != .Threads { return false }
+    if s.over_code(w, x, y) { return true }
     for pane in 0..s.panes.len() {
         let .Some(view) = w.rect_of(s.talk_id(pane)) else { continue }
         if x < view.x || x >= view.x + view.w || y < view.y || y >= view.y + view.h { continue }
@@ -208,6 +212,7 @@ pub fn State.over_text(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
 pub fn follow_pick(mut w: ui.Scene<Msg>, mut s: State, host: u64) -> bool needs { ui.WindowHost } {
     let .Some(p) = s.pick else { return false }
     if !p.held && p.press is .None { return false }
+    if p.file is .Some(at) { let now = Pick { thread: p.thread.clone(), from: p.from, to: p.to, held: p.held, press: p.press, file: p.file }; return follow_code(mut w, mut s, host, at, now) }
     let (thread, press, had) = (p.thread.clone(), p.press, p.to)
     let pane = s.panes.find_index({ t => gush.core.kind_of(t) == .Chat && s.threads[t].id == thread }) ?? { s.pick = .None; return true }
     if press is .Some(d) {

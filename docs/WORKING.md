@@ -109,6 +109,17 @@ Things that cost time already:
   `--old ENGINE` it starts with an older engine running. Its pictures of the list are compared, so a list that's stale fails.
 - Projects are awake once opened, until their last thread is closed or they're put to sleep.
 
+## Files
+
+- `engine/files.blood` lists a project's files (also for naming one in a message), and `engine/reading.blood` reads one: by thread, never by
+  folder, after following links, and only what's really inside. Lists and files have a mark, so what's the same isn't sent again.
+- `app/browse.blood` has the rules and asks only while Files is on screen: a file every 5 s and the list every 15, sooner after the agent did
+  something. What's open belongs to the thread (`State.browses`), so two parts can show different files.
+- Thousands of rows and lines are only drawn near the view (`see_files`, `State.near`). Long lines go on below themselves, so a place in
+  a file is a line and a row of it. Names in the list aren't measured unless they may not fit: Blood only remembers so many widths.
+- `python tools/live_check.py out\gush-window.exe out\files --chat --files` goes through all of it. A check inside another repository needs
+  `GIT_CEILING_DIRECTORIES`, or git lists that one's files.
+
 ## Terminals
 
 - `engine/terminal.blood` runs each one on a task of its own with Blood's `pty` and `vt`, and hands on only the rows that

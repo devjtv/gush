@@ -1,0 +1,46 @@
+namespace gush.engine
+
+test "only ordinary files that are really inside the folder are read" {
+    provide { std.sys.MemFs } {
+        for d in ["/work/ferry/src", "/work/ferry-secret"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/work/ferry/src/boat.ts", "export const seats = 40;\n")?
+        std.sys.write_text("/work/ferry-secret/key.txt", "harbour")?
+        std.sys.Fs.symlink("/work/ferry-secret", "/work/ferry/out")?
+        std.sys.Fs.symlink("/work/ferry-secret/key.txt", "/work/ferry/key.txt")?
+        std.sys.Fs.symlink("/work/ferry/src", "/work/ferry/code")?
+        let good = read_one("/work/ferry", "src/boat.ts", "")
+        assert good.text == "export const seats = 40;\n" && good.why.is_empty() && !good.mark.is_empty()
+        // A link that stays inside is fine.
+        assert read_one("/work/ferry", "code/boat.ts", "").text == good.text
+        for p in ["out/key.txt", "key.txt", "../ferry-secret/key.txt", "/work/ferry-secret/key.txt", "src/../../ferry-secret/key.txt", "", "src", "src/gone.ts", "gone/gone.ts"] {
+            let no = read_one("/work/ferry", p, "")
+            assert no.text.is_empty() && !no.why.is_empty() && !no.why.contains("harbour")
+        }
+        assert read_one("", "src/boat.ts", "").why.contains("project's folder") && read_one("/nowhere", "src/boat.ts", "").text.is_empty()
+    }
+}
+
+test "what's too large or isn't text says so, and what's the same isn't sent again" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/big.txt", "x".repeat(gush.core.MOST_READ + 1))?
+        std.sys.write_text("/w/full.txt", "x".repeat(gush.core.MOST_READ))?
+        std.sys.write_text("/w/data.bin", "ab\u{0}cd")?
+        std.sys.write_text("/w/boat.png", "not a picture")?
+        std.sys.write_text("/w/empty.txt", "")?
+        assert read_one("/w", "big.txt", "").why == "This file is too large to show here (1.0 MB)."
+        assert read_one("/w", "full.txt", "").text.len() == gush.core.MOST_READ
+        assert read_one("/w", "data.bin", "").why == "This isn't a text file."
+        assert read_one("/w", "boat.png", "").why == "Gush can't show this picture."
+        let empty = read_one("/w", "empty.txt", "")
+        assert empty.why.is_empty() && empty.text.is_empty()
+        let again = read_one("/w", "empty.txt", empty.mark)
+        assert again.same && again.mark == empty.mark
+        std.sys.write_text("/w/empty.txt", "boats")?
+        assert read_one("/w", "empty.txt", empty.mark).text == "boats"
+    }
+}
+
+test "a folder with a name that begins the same is another folder" {
+    assert is_under("/work/ferry/a", "/work/ferry") && !is_under("/work/ferry-secret/a", "/work/ferry") && !is_under("/work/ferry", "/work/ferry") && is_under("/a", "/")
+}

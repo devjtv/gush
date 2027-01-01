@@ -266,7 +266,7 @@ fn Piece.letter_at(p: Piece, measure: |str, ui.Font| -> f32, width: f32, x: f32,
     best
 }
 
-priv fn nearest_letter(measure: |str, ui.Font| -> f32, text: str, font: ui.Font, x: f32) -> u64 {
+fn nearest_letter(measure: |str, ui.Font| -> f32, text: str, font: ui.Font, x: f32) -> u64 {
     if x <= 0.0 || text.is_empty() { return 0 }
     // The last place that starts at or before `x`, and then whichever side of that letter is nearer.
     let low: u64 = 0
@@ -424,7 +424,7 @@ pub fn prose(s: State, mut v: ui.View<Msg>, key: str, text: str, width: f32, sha
 }
 
 /// Quiet colours that go with every theme: a little of what the theme has already, in its ink.
-priv fn Look.tone(l: Look, t: syntax.Tone) -> ui.Color {
+fn Look.tone(l: Look, t: syntax.Tone) -> ui.Color {
     match t {
         .Comment | .Info => l.faint
         .Keyword | .Operator => ui.Color.mix_srgb(l.working, l.ink, 0.25)

@@ -6,8 +6,8 @@ pub enum Tab { Changes, Terminal, Files, Site }
 
 pub const TABS: [Tab; 4] = [.Changes, .Files, .Site, .Terminal]
 
-/// Files and the site come later for real projects.
-pub fn State.tabs(s: State) -> Vec<Tab> { if s.live { [.Changes, .Terminal] } else { [t for t in TABS] } }
+/// The site comes later for real projects.
+pub fn State.tabs(s: State) -> Vec<Tab> { if s.live { [.Changes, .Files, .Terminal] } else { [t for t in TABS] } }
 
 pub fn Tab.title(t: Tab) -> str { match t { .Changes => "Changes", .Terminal => "Terminal", .Files => "Files", .Site => "Site" } }
 
@@ -30,7 +30,7 @@ pub fn panel(s: State, mut v: ui.View<Msg>, shown: f32, full: f32) {
                     match s.tab {
                         .Changes => if s.beside(.Changes) is .Some(at) { is_beside(s, mut v, at, full) } else { changes(s, mut v, s.shown(), full) }
                         .Terminal => if s.panes.is_empty() {} else if s.beside(.Terminal) is .Some(at) { is_beside(s, mut v, at, full) } else { terminal(s, mut v, s.shown(), .Shell) }
-                        .Files => files(s, mut v, full)
+                        .Files => if s.panes.is_empty() {} else if s.beside(.Files) is .Some(at) { is_beside(s, mut v, at, full) } else { files(s, mut v, s.shown(), full) }
                         .Site => site_panel(s, mut v, full)
                     }
                 }
